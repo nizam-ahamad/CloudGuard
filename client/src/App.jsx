@@ -43,6 +43,12 @@ import {
 } from './utils/downloadHelper';
 import { HeaderDownloadButton, useDownload } from './context/DownloadContext';
 import { HeaderUploadButton, useUpload, UploadProvider } from './context/UploadContext';
+import {
+  NotificationProvider,
+  DesktopHeaderNotificationButton,
+  NotificationFeedList,
+  useNotifications,
+} from './context/NotificationContext';
 import { getCachedAccessUrl, fetchAccessUrl, prefetchAccessUrl } from './utils/accessUrlCache';
 import { Folder, FolderInput, X, Search, MoreVertical, Pencil, Info, LayoutGrid, List, Check, Trash2, Image, Play, ChevronLeft, ChevronRight, Download, Clock, UploadCloud, FolderPlus, Menu, Sun, Moon, Loader2, FileText, ChevronDown, FileUp, FolderUp, ArrowUp, ArrowDown, ShieldCheck, Users, Share2 } from 'lucide-react';
 import { extractDroppedItems, createFolderHierarchy } from './utils/folderUpload';
@@ -160,10 +166,22 @@ function SharedPdfCardPreview({ file, fileName }) {
 // Module-level storage cache to persist storage meter state across tab navigation
 let globalStorageStatsCache = null;
 
-// Global axios defaults & request interceptor to guarantee withCredentials and strip invalid Authorization headers
+// Global axios defaults & request interceptor to attach valid tokens, guarantee withCredentials, and strip invalid Authorization headers
 axios.defaults.withCredentials = true;
 axios.interceptors.request.use((config) => {
   config.withCredentials = true;
+  const storedToken = localStorage.getItem('token') || sessionStorage.getItem('token');
+  if (
+    storedToken &&
+    storedToken !== 'null' &&
+    storedToken !== 'undefined' &&
+    storedToken !== 'cookie-session' &&
+    !config.headers?.Authorization &&
+    !config.headers?.authorization
+  ) {
+    config.headers = config.headers || {};
+    config.headers.Authorization = `Bearer ${storedToken}`;
+  }
   const authHeader = config.headers?.Authorization || config.headers?.authorization;
   if (typeof authHeader === 'string') {
     const trimmed = authHeader.trim();
@@ -186,11 +204,14 @@ axios.interceptors.response.use(
   (response) => response,
   (error) => {
     const requestUrl = error.config?.url || '';
-    const isAuthRoute = requestUrl.includes('/api/auth/');
-    const isStatsRoute = requestUrl.includes('storage-stats');
+    const isNonSessionRoute =
+      requestUrl.includes('/api/auth/') ||
+      requestUrl.includes('storage-stats') ||
+      requestUrl.includes('/api/notifications') ||
+      requestUrl.includes('/api/payments/');
 
-    // Never force redirect to /login if the error originated from an auth route or background stats sync
-    if (error.response?.status === 401 && !isAuthRoute && !isStatsRoute) {
+    // Never force redirect to /login if the error originated from auth, stats, notifications, or payments routes
+    if (error.response?.status === 401 && !isNonSessionRoute) {
       console.error('[Auth Redirect Trigger]', {
         source: 'axios.interceptors.response',
         status: error.response?.status,
@@ -201,7 +222,7 @@ axios.interceptors.response.use(
       localStorage.removeItem('user');
       sessionStorage.removeItem('token');
       sessionStorage.removeItem('user');
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/login/') {
+      if (!window.location.pathname.startsWith('/login')) {
         window.location.href = '/login?expired=true';
       }
     }
@@ -871,9 +892,10 @@ function AuthenticatedLoginRedirect() {
   return <Navigate to={dest} replace />;
 }
 
-function App() {
+function AppContent() {
   const toast = useToast();
   const { triggerDownload, startDownload, runTrackedDownload } = useDownload();
+  const { unreadCount, refreshNotifications, clearNotifications } = useNotifications();
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -2665,6 +2687,42 @@ function App() {
       fetchSharedByMe();
     }
   }, [viewMode, searchParams, fetchSharedItems, fetchSharedByMe]);
+
+  useEffect(() => {
+    if (token && user) {
+      refreshNotifications();
+    } else if (!token) {
+      clearNotifications();
+    }
+  }, [token, user, refreshNotifications, clearNotifications]);
+
+  useEffect(() => {
+    const handleSharesUpdated = () => {
+      if (viewMode === 'shared' || searchParams.get('tab') === 'shared') {
+        fetchSharedItems(sharedFolderId);
+        fetchSharedByMe();
+      }
+    };
+    const handleCloseProfileMenu = () => setShowProfileMenu(false);
+    window.addEventListener('cloudguard:shares-updated', handleSharesUpdated);
+    window.addEventListener('cloudguard:notification-tray-opened', handleCloseProfileMenu);
+    window.addEventListener('cloudguard:upload-tray-opened', handleCloseProfileMenu);
+    window.addEventListener('cloudguard:download-tray-opened', handleCloseProfileMenu);
+    window.addEventListener('cloudguard:close-all-trays', handleCloseProfileMenu);
+    return () => {
+      window.removeEventListener('cloudguard:shares-updated', handleSharesUpdated);
+      window.removeEventListener('cloudguard:notification-tray-opened', handleCloseProfileMenu);
+      window.removeEventListener('cloudguard:upload-tray-opened', handleCloseProfileMenu);
+      window.removeEventListener('cloudguard:download-tray-opened', handleCloseProfileMenu);
+      window.removeEventListener('cloudguard:close-all-trays', handleCloseProfileMenu);
+    };
+  }, [viewMode, searchParams, sharedFolderId, fetchSharedItems, fetchSharedByMe]);
+
+  const handleNavigateToSharedInbox = useCallback(() => {
+    setShowProfileMenu(false);
+    setSharedSubTab('with-me');
+    handleNavClick('shared');
+  }, [handleNavClick]);
 
   const handleSortByName = () => {
     if (sortBy === 'name') {
@@ -4707,10 +4765,18 @@ function App() {
                 : 'text-on-surface-variant dark:text-[#c4c7c5] hover:text-on-surface hover:bg-surface-container-high dark:hover:bg-[#333538] dark:hover:text-[#e3e3e3]'
             }`}
           >
-            <span className="w-5 h-5 shrink-0 flex items-center justify-center">
+            <span className="relative w-5 h-5 shrink-0 flex items-center justify-center">
               <Users className="w-4 h-4 shrink-0" />
+              {isCollapsed && unreadCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500" />
+              )}
             </span>
             <span className={`font-semibold text-[13px] sm:text-sm whitespace-nowrap overflow-hidden transition-[max-width,opacity,transform,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${isCollapsed ? 'max-w-0 opacity-0 -translate-x-1 ml-0 pointer-events-none' : 'max-w-[160px] opacity-100 translate-x-0 ml-3'}`}>Shared with me</span>
+            {!isCollapsed && unreadCount > 0 && (
+              <span className="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            )}
           </button>
           
           <button 
@@ -4862,6 +4928,9 @@ function App() {
             {/* Header Download Tray */}
             <HeaderDownloadButton />
 
+            {/* Desktop-Only Header Notifications Bell */}
+            <DesktopHeaderNotificationButton onNavigateToShared={handleNavigateToSharedInbox} />
+
             {/* Theme Toggle Button */}
             <button
               type="button"
@@ -4880,16 +4949,45 @@ function App() {
             {/* User Profile Avatar with dropdown */}
             <div className="relative">
               <div 
-                onClick={(e) => { e.stopPropagation(); setShowProfileMenu(!showProfileMenu); }}
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-600 flex items-center justify-center text-white text-xs sm:text-sm font-semibold shadow-sm select-none shrink-0 cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const nextOpen = !showProfileMenu;
+                  if (nextOpen) {
+                    window.dispatchEvent(new CustomEvent('cloudguard:user-menu-opened'));
+                  }
+                  setShowProfileMenu(nextOpen);
+                }}
+                className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-600 flex items-center justify-center text-white text-xs sm:text-sm font-semibold shadow-sm select-none shrink-0 cursor-pointer"
               >
                 {user?.name ? user.name.charAt(0).toUpperCase() : 'S'}
+                {unreadCount > 0 && (
+                  <span
+                    className="sm:hidden absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center shadow ring-2 ring-white dark:ring-[#131314] pointer-events-none"
+                    aria-label={`${unreadCount} unread notifications`}
+                  >
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
+                )}
               </div>
-              <div className={`absolute right-0 mt-2 w-48 bg-white dark:bg-[#1e1f20] border border-neutral-200 dark:border-zinc-800 shadow-xl rounded-xl overflow-hidden z-50 transition-all duration-200 ease-out origin-top-right ${showProfileMenu ? 'opacity-100 scale-100 visible translate-y-0' : 'opacity-0 scale-95 invisible -translate-y-2 pointer-events-none'}`}>
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className={`absolute right-0 mt-2 ${
+                  unreadCount > 0 ? 'w-72 max-w-[calc(100vw-1.5rem)] sm:w-48' : 'w-48'
+                } bg-white dark:bg-[#1e1f20] border border-neutral-200 dark:border-zinc-800 shadow-xl rounded-xl overflow-hidden z-50 transition-all duration-200 ease-out origin-top-right ${showProfileMenu ? 'opacity-100 scale-100 visible translate-y-0' : 'opacity-0 scale-95 invisible -translate-y-2 pointer-events-none'}`}
+              >
                 <div className="px-4 py-3 border-b border-neutral-200 dark:border-zinc-800 bg-neutral-50 dark:bg-[#131314] cursor-default">
                   <p className="text-sm font-bold text-neutral-900 dark:text-[#e3e3e3] truncate">{user?.name || 'User'}</p>
                   <p className="text-xs text-neutral-500 dark:text-[#c4c7c5] truncate">{user?.email || ''}</p>
                 </div>
+                {unreadCount > 0 && (
+                  <div className="sm:hidden">
+                    <NotificationFeedList
+                      onNavigateToShared={handleNavigateToSharedInbox}
+                      onItemClick={() => setShowProfileMenu(false)}
+                    />
+                    <div className="w-full h-px bg-neutral-200 dark:bg-zinc-800" />
+                  </div>
+                )}
                 <button 
                   type="button"
                   onClick={() => { 
@@ -7552,4 +7650,10 @@ function App() {
   );
 }
 
-export default App;
+export default function App() {
+  return (
+    <NotificationProvider>
+      <AppContent />
+    </NotificationProvider>
+  );
+}

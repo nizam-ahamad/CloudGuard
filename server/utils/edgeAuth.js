@@ -15,9 +15,40 @@ function signEdgePayload(userId, ttlSeconds = 86400) {
 }
 
 /**
+ * Detects whether the incoming HTTP request originates from localhost / 127.0.0.1
+ * (and is not proxied from a cloudguard.site host/origin).
+ */
+function isLocalhostRequest(res) {
+  const req = res?.req;
+  if (!req) return false;
+  const host = (req.headers?.host || (typeof req.get === 'function' ? req.get('host') : '') || req.hostname || '').toLowerCase();
+  const origin = (req.headers?.origin || (typeof req.get === 'function' ? req.get('origin') : '') || '').toLowerCase();
+  const forwardedHost = (req.headers?.['x-forwarded-host'] || (typeof req.get === 'function' ? req.get('x-forwarded-host') : '') || '').toLowerCase();
+
+  if (
+    host.includes('cloudguard.site') ||
+    origin.includes('cloudguard.site') ||
+    forwardedHost.includes('cloudguard.site')
+  ) {
+    return false;
+  }
+
+  return (
+    host.includes('localhost') ||
+    host.startsWith('127.0.0.1') ||
+    origin.includes('localhost') ||
+    origin.startsWith('http://127.0.0.1')
+  );
+}
+
+/**
  * Detects whether the current environment or request context is production (.cloudguard.site).
  */
 function isProdDomain(res) {
+  if (isLocalhostRequest(res)) {
+    return false;
+  }
+
   const req = res?.req;
   const reqHost = req?.headers?.host || (typeof req?.get === 'function' ? req.get('host') : '') || '';
   const reqOrigin = req?.headers?.origin || (typeof req?.get === 'function' ? req.get('origin') : '') || '';
@@ -45,7 +76,7 @@ function attachVaultEdgeCookie(res, userId) {
   const isProd = isProdDomain(res);
   const cookieOptions = isProd
     ? { httpOnly: true, secure: true, sameSite: 'none', domain: '.cloudguard.site', path: '/', maxAge: 86400 * 1000 }
-    : { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 86400 * 1000 };
+    : { httpOnly: true, secure: false, sameSite: 'lax', path: '/', maxAge: 86400 * 1000 };
   res.cookie('cg_vault_session', token, cookieOptions);
 }
 
@@ -57,6 +88,8 @@ function clearVaultEdgeCookie(res) {
   const isProd = isProdDomain(res);
   if (isProd) {
     res.clearCookie('cg_vault_session', { httpOnly: true, secure: true, sameSite: 'none', domain: '.cloudguard.site', path: '/' });
+  } else {
+    res.clearCookie('cg_vault_session', { httpOnly: true, secure: false, sameSite: 'lax', path: '/' });
   }
   res.clearCookie('cg_vault_session', { path: '/' });
 }
@@ -69,7 +102,7 @@ function attachAuthCookie(res, jwtToken) {
   const isProd = isProdDomain(res);
   const cookieOptions = isProd
     ? { httpOnly: true, secure: true, sameSite: 'none', domain: '.cloudguard.site', path: '/', maxAge: 7 * 24 * 60 * 60 * 1000 }
-    : { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 7 * 24 * 60 * 60 * 1000 };
+    : { httpOnly: true, secure: false, sameSite: 'lax', path: '/', maxAge: 7 * 24 * 60 * 60 * 1000 };
   res.cookie('cg_auth_token', jwtToken, cookieOptions);
 }
 
@@ -81,6 +114,8 @@ function clearAuthCookie(res) {
   const isProd = isProdDomain(res);
   if (isProd) {
     res.clearCookie('cg_auth_token', { httpOnly: true, secure: true, sameSite: 'none', domain: '.cloudguard.site', path: '/' });
+  } else {
+    res.clearCookie('cg_auth_token', { httpOnly: true, secure: false, sameSite: 'lax', path: '/' });
   }
   res.clearCookie('cg_auth_token', { path: '/' });
 }

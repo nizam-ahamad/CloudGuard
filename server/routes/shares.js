@@ -7,6 +7,7 @@ const Share = require('../models/Share');
 const File = require('../models/File');
 const Folder = require('../models/Folder');
 const User = require('../models/User');
+const Notification = require('../models/Notification');
 const authMiddleware = require('../middleware/auth');
 const { buildTenantQuery } = require('../utils/tenantQuery');
 
@@ -162,7 +163,7 @@ router.post('/', authMiddleware, async (req, res) => {
 
     const item =
       itemType === 'file'
-        ? await File.findOne(itemQuery).select('_id name').lean()
+        ? await File.findOne(itemQuery).select('_id name originalName').lean()
         : await Folder.findOne(itemQuery).select('_id name').lean();
 
     if (!item) {
@@ -201,6 +202,30 @@ router.post('/', authMiddleware, async (req, res) => {
       itemId: item._id,
       permission: 'viewer',
     });
+
+    // Non-blocking in-app share notification (no email)
+    if (String(recipient._id) !== String(rawUserId)) {
+      try {
+        let senderName = req.user?.name || req.user?.email || '';
+        if (!senderName) {
+          const senderUser = await User.findById(rawUserId).select('name email').lean();
+          senderName = senderUser?.name || senderUser?.email || 'Someone';
+        }
+        const itemName =
+          item.originalName || item.name || (itemType === 'folder' ? 'Folder' : 'File');
+        await Notification.create({
+          recipientId: recipient._id,
+          senderId: rawUserId,
+          senderName,
+          type: 'share',
+          itemType,
+          itemId: item._id,
+          itemName,
+        });
+      } catch (notifyErr) {
+        console.warn('[Shares] Failed to create share notification:', notifyErr?.message || notifyErr);
+      }
+    }
 
     const populatedShare = await Share.findById(share._id)
       .populate('recipientId', 'name email')
