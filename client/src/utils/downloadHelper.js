@@ -91,6 +91,7 @@ export function triggerDirectDownload(url, fileName) {
   a.style.display = 'none';
   a.href = targetUrl;
   a.download = fileName || 'download';
+  a.rel = 'noopener noreferrer';
   document.body.appendChild(a);
   a.click();
   setTimeout(() => {
@@ -144,7 +145,8 @@ export async function downloadBatchZipWithProgress(
   selectedFiles,
   onProgress,
   registerAbort,
-  onNotice
+  onNotice,
+  options = {}
 ) {
   // 1. Declare abort state and current XHR at the root of the function
   let isAborted = false;
@@ -227,6 +229,7 @@ export async function downloadBatchZipWithProgress(
     const rawUrl = await getFreshDownloadUrl(file);
     const targetUrl = resolveFetchUrl(rawUrl);
     const fileName = file.name || `file_${i + 1}`;
+    const entryPath = file.archivePath ? String(file.archivePath).replace(/^\/+/, '') : fileName;
 
     await new Promise((resolve, reject) => {
       if (isAborted) {
@@ -278,7 +281,7 @@ export async function downloadBatchZipWithProgress(
         currentXhr = null;
         if (isAborted) return reject(new Error('DOWNLOAD_CANCELLED'));
         if (xhr.status >= 200 && xhr.status < 300) {
-          zip.file(fileName, xhr.response);
+          zip.file(entryPath, xhr.response);
           resolve();
         } else {
           console.warn(`Skipping ${fileName}: HTTP ${xhr.status}`);
@@ -327,7 +330,8 @@ export async function downloadBatchZipWithProgress(
       throw new Error('DOWNLOAD_CANCELLED');
     }
 
-    saveAs(zipBlob, `CloudGuard_Batch_${Date.now()}.zip`);
+    const zipFileName = options?.zipFileName || `CloudGuard_Batch_${Date.now()}.zip`;
+    saveAs(zipBlob, zipFileName);
     return { mode: 'zip', count: zipFileCount };
   } else {
     // If CORS or network restrictions prevented in-memory ZIP creation, fallback to sequential direct download

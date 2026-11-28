@@ -401,7 +401,7 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
       : rawUserId;
 
     // Match either user or userId to resolve 404 on existing test files
-    const file = await File.findOne({
+    let file = await File.findOne({
       _id: req.params.id,
       isTrash: { $ne: true },
       $or: [
@@ -411,6 +411,57 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
         { user: String(rawUserId) },
       ],
     }).lean();
+
+    let isSharedRecipientAccess = false;
+    if (!file && mongoose.Types.ObjectId.isValid(String(req.params.id))) {
+      const candidate = await File.findOne({
+        _id: req.params.id,
+        isTrash: { $ne: true },
+        isDeleted: { $ne: true },
+      }).lean();
+
+      if (candidate) {
+        const directShare = await Share.findOne({
+          recipientId: rawUserId,
+          itemType: 'file',
+          itemId: candidate._id,
+        }).lean();
+
+        if (directShare) {
+          file = candidate;
+          isSharedRecipientAccess = true;
+        } else {
+          // Walk up ancestor folders to verify active inherited folder share
+          let currentFolderId = candidate.folderId || candidate.folder || null;
+          const visited = new Set();
+          let depth = 0;
+          while (currentFolderId && depth < 50) {
+            const folderIdStr = String(currentFolderId);
+            if (visited.has(folderIdStr) || !mongoose.Types.ObjectId.isValid(folderIdStr)) break;
+            visited.add(folderIdStr);
+            depth++;
+
+            const folder = await Folder.findById(folderIdStr)
+              .select('_id parentId parentFolder isTrash')
+              .lean();
+            if (!folder || folder.isTrash === true) break;
+
+            const folderShare = await Share.findOne({
+              recipientId: rawUserId,
+              itemType: 'folder',
+              itemId: folder._id,
+            }).lean();
+
+            if (folderShare) {
+              file = candidate;
+              isSharedRecipientAccess = true;
+              break;
+            }
+            currentFolderId = folder.parentId || folder.parentFolder || null;
+          }
+        }
+      }
+    }
 
     if (!file) {
       return res.status(404).json({ error: 'File not found or unauthorized' });
@@ -435,7 +486,7 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
     const isDownload = req.query.download === 'true';
     const cacheKey = `${file._id}:${targetKey}`;
 
-    if (!isDownload) {
+    if (!isDownload && !isSharedRecipientAccess) {
       const cached = accessUrlCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now()) {
         return res.json({
@@ -466,7 +517,8 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
     // Presigned GET expiry: 60s for explicit download, 300s (5m) for preview
     const expiresIn = isDownload ? 60 : 300;
     const rawUrl = await getSignedUrl(s3Client, command, { expiresIn });
-    const accessUrl = formatCdnDownloadUrl(rawUrl, req, rawUserId);
+    // Shared recipients must receive direct presigned B2 URLs (cg_vault_session isolates CDN paths per tenant)
+    const accessUrl = isSharedRecipientAccess ? rawUrl : formatCdnDownloadUrl(rawUrl, req, rawUserId);
 
     let thumbnailUrl = null;
     if (file.thumbnailKey && bucket) {
@@ -479,13 +531,13 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
           }),
           { expiresIn: 300 }
         );
-        thumbnailUrl = formatCdnDownloadUrl(thumbUrl, req, rawUserId);
+        thumbnailUrl = isSharedRecipientAccess ? thumbUrl : formatCdnDownloadUrl(thumbUrl, req, rawUserId);
       } catch (e) {
         console.warn(`Failed to sign thumbnail URL in access for ${file.name}:`, e.message);
       }
     }
 
-    if (!isDownload) {
+    if (!isDownload && !isSharedRecipientAccess) {
       accessUrlCache.set(cacheKey, {
         url: accessUrl,
         thumbnailUrl,
@@ -2458,12 +2510,12 @@ const handleGetDownloadUrl = async (req, res) => {
     });
 
     attachVaultEdgeCookie(res, rawUserId);
+    // Direct Backblaze B2 presigned attachment URL (no CDN_DOWNLOAD_URL rewrite to prevent SigV4 SignatureDoesNotMatch)
     const downloadUrl = await getSignedUrl(s3Client, command, { expiresIn: 60 });
-    const formattedUrl = formatCdnDownloadUrl(downloadUrl, req, rawUserId);
     return res.json({
       success: true,
-      downloadUrl: formattedUrl,
-      url: formattedUrl,
+      downloadUrl,
+      url: downloadUrl,
       name: fileName,
       size: file.size || 0
     });
