@@ -223,6 +223,29 @@ export const DownloadProvider = ({ children }) => {
     []
   );
 
+  const recordBlobDownload = useCallback(
+    ({ name, size = 0 } = {}) => {
+      const displayName = name || 'File Download';
+      const downloadId = `blob-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      toast?.info?.(`Downloading started in browser: ${displayName}`);
+
+      setDownloadHistory((prev) => [
+        {
+          id: downloadId,
+          name: displayName,
+          size: Number(size) || 0,
+          completedAt: Date.now(),
+          status: 'completed',
+        },
+        ...prev.slice(0, 9),
+      ]);
+
+      return downloadId;
+    },
+    [toast]
+  );
+
   return (
     <DownloadContext.Provider
       value={{
@@ -234,6 +257,7 @@ export const DownloadProvider = ({ children }) => {
         startDownload,
         triggerDownload,
         runTrackedDownload,
+        recordBlobDownload,
         clearHistory: () => setDownloadHistory([]),
       }}
     >
@@ -253,6 +277,7 @@ export const useDownload = () => {
     startDownload: async () => {},
     triggerDownload: async () => {},
     runTrackedDownload: async () => {},
+    recordBlobDownload: () => null,
     clearHistory: () => {},
   };
 };

@@ -9,10 +9,13 @@ import {
   Eye,
   Download,
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Loader2,
   AlertTriangle,
 } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
+import { useDownload } from '../context/DownloadContext';
 import { API_BASE_URL } from '../config';
 
 const INNER_ENTRY_MAX_BYTES = 100 * 1024 * 1024; // 100 MB uncompressed safety guard
@@ -62,6 +65,7 @@ function getPreviewMimeForExt(ext) {
 
 export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize, onDownloadFull }) {
   const toast = useToast();
+  const { recordBlobDownload } = useDownload();
 
   // Captured once on mount so resizing viewport does not disrupt an open archive
   const [autoPreviewLimit] = useState(() =>
@@ -74,6 +78,7 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [entries, setEntries] = useState([]);
+  const [currentPath, setCurrentPath] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [busyPath, setBusyPath] = useState(null);
   const [activeInnerPreview, setActiveInnerPreview] = useState(null); // { path, name, ext, objectUrl, textContent }
@@ -91,6 +96,7 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
   useEffect(() => {
     setManualLoadRequested(false);
     setEntries([]);
+    setCurrentPath('');
     setErrorMsg('');
     setSearchQuery('');
     setBusyPath(null);
@@ -99,7 +105,7 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
     return () => {
       revokeInnerObjectUrl();
     };
-  }, [fileUrl, fileName]);
+  }, [fileId, fileUrl, fileName]);
 
   const exceedsAutoLimit = Number(fileSize || 0) > autoPreviewLimit;
   const shouldAutoLoad = !exceedsAutoLimit || manualLoadRequested;
@@ -206,31 +212,78 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
           return;
         }
 
-        const parsed = allEntries.map((zipEntry) => {
-          const normalizedPath = String(zipEntry.name || '').replace(/\\/g, '/');
-          const trimmedPath = normalizedPath.replace(/\/+$/, '');
-          const baseName = trimmedPath.split('/').pop() || trimmedPath;
-          const ext = zipEntry.dir ? '' : getExtension(trimmedPath);
-          const uncompressedSize = Number(zipEntry?._data?.uncompressedSize || 0);
+        const folderMap = new Map();
+        const fileItems = [];
 
-          return {
-            path: normalizedPath,
-            displayPath: trimmedPath || normalizedPath,
+        const ensureFolderNode = (dirFullPath) => {
+          if (!dirFullPath || folderMap.has(dirFullPath)) return;
+          const parts = dirFullPath.split('/');
+          if (parts.length > 1) {
+            ensureFolderNode(parts.slice(0, -1).join('/'));
+          }
+          const parentPath = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+          const baseName = parts[parts.length - 1];
+          folderMap.set(dirFullPath, {
+            key: `dir:${dirFullPath}`,
+            path: `${dirFullPath}/`,
+            fullPath: dirFullPath,
+            displayPath: dirFullPath,
+            parentPath,
             baseName,
-            ext,
-            isDir: Boolean(zipEntry.dir),
-            uncompressedSize,
-            entry: zipEntry,
-          };
-        });
+            ext: '',
+            isDir: true,
+            uncompressedSize: 0,
+            entry: null,
+          });
+        };
 
+        for (const zipEntry of allEntries) {
+          const normalizedPath = String(zipEntry.name || '')
+            .replace(/\\/g, '/')
+            .replace(/^\/+/, '');
+          const trimmedPath = normalizedPath.replace(/\/+$/, '');
+          if (!trimmedPath) continue;
+
+          if (zipEntry.dir) {
+            ensureFolderNode(trimmedPath);
+            continue;
+          }
+
+          const parts = trimmedPath.split('/').filter(Boolean);
+          if (parts.length === 0) continue;
+
+          const parentPath = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+          if (parentPath) {
+            ensureFolderNode(parentPath);
+          }
+
+          const baseName = parts[parts.length - 1];
+          fileItems.push({
+            key: `file:${trimmedPath}`,
+            path: normalizedPath,
+            fullPath: trimmedPath,
+            displayPath: trimmedPath,
+            parentPath,
+            baseName,
+            ext: getExtension(trimmedPath),
+            isDir: false,
+            uncompressedSize: Number(zipEntry?._data?.uncompressedSize || 0),
+            entry: zipEntry,
+          });
+        }
+
+        const parsed = [...folderMap.values(), ...fileItems];
         parsed.sort((a, b) => {
           if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-          return a.displayPath.localeCompare(b.displayPath);
+          return a.baseName.localeCompare(b.baseName, undefined, {
+            numeric: true,
+            sensitivity: 'base',
+          });
         });
 
         if (isMounted) {
           setEntries(parsed);
+          setCurrentPath('');
         }
       } catch (err) {
         if (err?.name === 'AbortError' || controller.signal.aborted || !isMounted) return;
@@ -271,11 +324,36 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
     return { fileCount, folderCount, totalUncompressedBytes };
   }, [entries]);
 
-  const filteredEntries = useMemo(() => {
+  const isSearching = searchQuery.trim().length > 0;
+
+  const visibleEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter((item) => item.displayPath.toLowerCase().includes(q));
-  }, [entries, searchQuery]);
+    if (q) {
+      return entries.filter(
+        (item) =>
+          item.baseName.toLowerCase().includes(q) ||
+          item.fullPath.toLowerCase().includes(q)
+      );
+    }
+    return entries.filter((item) => item.parentPath === currentPath);
+  }, [entries, currentPath, searchQuery]);
+
+  const breadcrumbSegments = useMemo(
+    () => (currentPath ? currentPath.split('/').filter(Boolean) : []),
+    [currentPath]
+  );
+
+  const handleStepUp = () => {
+    if (!currentPath) return;
+    const parts = currentPath.split('/').filter(Boolean);
+    parts.pop();
+    setCurrentPath(parts.join('/'));
+  };
+
+  const handleOpenFolder = (folderFullPath) => {
+    setSearchQuery('');
+    setCurrentPath(folderFullPath);
+  };
 
   const extractSafeEntryBlob = async (entry) => {
     const declaredSize = Number(entry?._data?.uncompressedSize || 0);
@@ -336,11 +414,14 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
       const blob = await extractSafeEntryBlob(item.entry);
       if (!blob) return;
 
+      const entryName = item.baseName || 'extracted-file';
+      recordBlobDownload?.({ name: entryName, size: blob.size });
+
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.style.display = 'none';
       anchor.href = url;
-      anchor.download = item.baseName || 'extracted-file';
+      anchor.download = entryName;
       document.body.appendChild(anchor);
       anchor.click();
       setTimeout(() => {
@@ -502,21 +583,94 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
         </div>
       </div>
 
+      {/* Explorer Breadcrumb Navigation Bar */}
+      <div className="flex items-center gap-1.5 px-3.5 py-2 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] shrink-0 overflow-x-auto">
+        {currentPath !== '' && (
+          <button
+            type="button"
+            onClick={handleStepUp}
+            title="Up one folder"
+            aria-label="Up one folder"
+            className="p-1 rounded-md text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        )}
+
+        <nav aria-label="Archive folder breadcrumbs" className="flex items-center gap-1 min-w-0 text-xs">
+          <button
+            type="button"
+            onClick={() => handleOpenFolder('')}
+            className={`px-1.5 py-0.5 rounded-md truncate max-w-[180px] transition-colors cursor-pointer ${
+              currentPath === '' && !isSearching
+                ? 'font-semibold text-neutral-900 dark:text-neutral-100 bg-neutral-100 dark:bg-neutral-800'
+                : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+            }`}
+            title={fileName || 'Archive Root'}
+          >
+            {fileName || 'Archive'}
+          </button>
+
+          {breadcrumbSegments.map((segment, index) => {
+            const segmentPath = breadcrumbSegments.slice(0, index + 1).join('/');
+            const isLast = index === breadcrumbSegments.length - 1;
+            return (
+              <React.Fragment key={segmentPath}>
+                <ChevronRight className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => handleOpenFolder(segmentPath)}
+                  className={`px-1.5 py-0.5 rounded-md truncate max-w-[180px] transition-colors cursor-pointer ${
+                    isLast && !isSearching
+                      ? 'font-semibold text-neutral-900 dark:text-neutral-100 bg-neutral-100 dark:bg-neutral-800'
+                      : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                  title={segment}
+                >
+                  {segment}
+                </button>
+              </React.Fragment>
+            );
+          })}
+        </nav>
+      </div>
+
       {/* Entry List */}
       <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800/70">
-        {filteredEntries.length === 0 ? (
+        {visibleEntries.length === 0 ? (
           <div className="h-full min-h-[180px] flex items-center justify-center text-xs text-neutral-500 dark:text-neutral-400 px-4">
-            {entries.length === 0 ? 'This ZIP archive is empty.' : 'No matching entries found.'}
+            {isSearching
+              ? 'No matching entries found.'
+              : entries.length === 0
+                ? 'This ZIP archive is empty.'
+                : 'This folder is empty'}
           </div>
         ) : (
-          filteredEntries.map((item) => {
+          visibleEntries.map((item) => {
             const canPreview = !item.isDir && isPreviewableExt(item.ext);
             const isBusy = busyPath === item.path;
 
             return (
               <div
-                key={item.path}
-                className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors"
+                key={item.key || item.path}
+                role={item.isDir ? 'button' : undefined}
+                tabIndex={item.isDir ? 0 : undefined}
+                onClick={item.isDir ? () => handleOpenFolder(item.fullPath) : undefined}
+                onKeyDown={
+                  item.isDir
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleOpenFolder(item.fullPath);
+                        }
+                      }
+                    : undefined
+                }
+                className={`flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors ${
+                  item.isDir
+                    ? 'hover:bg-neutral-50 dark:hover:bg-neutral-800/60 cursor-pointer focus:outline-none focus-visible:bg-neutral-100 dark:focus-visible:bg-neutral-800/80'
+                    : 'hover:bg-neutral-50 dark:hover:bg-neutral-800/40'
+                }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   {item.isDir ? (
@@ -527,16 +681,32 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
                     <FileText className="w-4 h-4 text-neutral-400 dark:text-neutral-500 shrink-0" />
                   )}
 
-                  <span
-                    className="text-xs sm:text-sm text-neutral-800 dark:text-neutral-200 truncate"
-                    title={item.displayPath}
-                  >
-                    {item.displayPath}
-                  </span>
+                  <div className="min-w-0 flex-1 flex flex-col">
+                    <span
+                      className={`text-xs sm:text-sm truncate ${
+                        item.isDir
+                          ? 'font-medium text-neutral-900 dark:text-neutral-100'
+                          : 'text-neutral-800 dark:text-neutral-200'
+                      }`}
+                      title={item.fullPath}
+                    >
+                      {item.baseName}
+                    </span>
+                    {isSearching && item.parentPath && (
+                      <span
+                        className="text-[11px] text-neutral-400 dark:text-neutral-500 truncate"
+                        title={item.parentPath}
+                      >
+                        {item.parentPath}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  {!item.isDir && (
+                  {item.isDir ? (
+                    <ChevronRight className="w-4 h-4 text-neutral-400 dark:text-neutral-500" />
+                  ) : (
                     <>
                       <span className="text-[11px] text-neutral-400 dark:text-neutral-500 tabular-nums hidden xs:inline sm:inline">
                         {formatBytes(item.uncompressedSize)}
@@ -558,12 +728,12 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleExtractInnerEntry(item)}
-                        title="Extract & download"
-                        aria-label={`Extract ${item.baseName}`}
+                        title="Download file"
+                        aria-label={`Download ${item.baseName}`}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
                       >
                         <Download className="w-3 h-3" />
-                        <span className="hidden sm:inline">Extract</span>
+                        <span className="hidden sm:inline">Download</span>
                       </button>
                     </>
                   )}
