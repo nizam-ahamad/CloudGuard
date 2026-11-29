@@ -327,6 +327,73 @@ router.delete('/:shareId', authMiddleware, async (req, res) => {
   }
 });
 
+/**
+ * Validates whether a recipient user has an active vault/subscription/trial
+ * permitted to view or download incoming "Shared with Me" items.
+ * Preserves existing beta accounts (`plan === 'free'`, `subscription.status === 'active'`, `trialExpiresAt === null`).
+ */
+function checkRecipientShareAccess(user) {
+  if (!user) {
+    return { allowed: false, status: 401, error: 'Authentication required', code: 'UNAUTHORIZED' };
+  }
+
+  const sub = user.subscription || {};
+  const now = new Date();
+
+  if (sub.status === 'past_due') {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Your vault is in a read-only grace period. Renew your plan to access Shared with Me.',
+      code: 'SUBSCRIPTION_PAST_DUE',
+    };
+  }
+
+  if (sub.status === 'expired') {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Your subscription has expired. Choose a plan to access Shared with Me.',
+      code: 'SUBSCRIPTION_EXPIRED',
+    };
+  }
+
+  if (
+    (user.plan === 'trial' || sub.planId === 'trial') &&
+    user.trialExpiresAt &&
+    new Date(user.trialExpiresAt) <= now
+  ) {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Your 14-day free trial has ended. Choose a plan to access Shared with Me.',
+      code: 'TRIAL_EXPIRED',
+    };
+  }
+
+  if (
+    ['tier_50gb', 'tier_100gb', 'tier_200gb'].includes(user.plan) &&
+    sub.expiresAt &&
+    new Date(sub.expiresAt) <= now
+  ) {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Your subscription has expired. Choose a plan to access Shared with Me.',
+      code: 'SUBSCRIPTION_EXPIRED',
+    };
+  }
+
+  return { allowed: true };
+}
+
+async function verifyRecipientVaultActive(userId) {
+  const user = await User.findById(userId)
+    .select('plan trialExpiresAt subscription')
+    .lean();
+  return checkRecipientShareAccess(user);
+}
+
 // -------------------------------------------------------------
 // 4. GET /api/shares/with-me — List active items shared with current user
 // -------------------------------------------------------------
@@ -335,6 +402,11 @@ router.get('/with-me', authMiddleware, async (req, res) => {
     const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
     if (!rawUserId || !mongoose.Types.ObjectId.isValid(String(rawUserId))) {
       return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const accessGate = await verifyRecipientVaultActive(rawUserId);
+    if (!accessGate.allowed) {
+      return res.status(accessGate.status).json({ error: accessGate.error, code: accessGate.code });
     }
 
     const shareDocs = await Share.find({ recipientId: rawUserId })
@@ -435,6 +507,11 @@ router.get('/folder/:folderId/contents', authMiddleware, async (req, res) => {
     const { folderId } = req.params;
     if (!folderId || !mongoose.Types.ObjectId.isValid(String(folderId))) {
       return res.status(400).json({ error: 'Valid folderId is required' });
+    }
+
+    const accessGate = await verifyRecipientVaultActive(rawUserId);
+    if (!accessGate.allowed) {
+      return res.status(accessGate.status).json({ error: accessGate.error, code: accessGate.code });
     }
 
     const access = await verifySharedFolderAccess(folderId, rawUserId);
@@ -631,6 +708,11 @@ router.get('/file/:fileId/access', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'Valid fileId is required' });
     }
 
+    const accessGate = await verifyRecipientVaultActive(rawUserId);
+    if (!accessGate.allowed) {
+      return res.status(accessGate.status).json({ error: accessGate.error, code: accessGate.code });
+    }
+
     const file = await File.findById(fileId).lean();
     if (
       !file ||
@@ -731,6 +813,10 @@ router.get('/folder/:folderId/download-manifest', authMiddleware, async (req, re
       (rootFolder.user && String(rootFolder.user) === String(rawUserId));
 
     if (!isOwner) {
+      const accessGate = await verifyRecipientVaultActive(rawUserId);
+      if (!accessGate.allowed) {
+        return res.status(accessGate.status).json({ error: accessGate.error, code: accessGate.code });
+      }
       const access = await verifySharedFolderAccess(folderId, rawUserId);
       if (!access.authorized) {
         return res.status(403).json({ error: 'Access denied to shared folder' });
@@ -868,4 +954,5 @@ router.get('/folder/:folderId/download-manifest', authMiddleware, async (req, re
   }
 });
 
+router.checkRecipientShareAccess = checkRecipientShareAccess;
 module.exports = router;

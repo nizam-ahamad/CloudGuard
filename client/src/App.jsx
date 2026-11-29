@@ -16,6 +16,7 @@ import MobilePdfViewer from './components/MobilePdfViewer';
 import DeleteConfirmModal from './components/DeleteConfirmModal';
 import ProfileSettings from './components/ProfileSettings';
 import ShareModal from './components/ShareModal';
+import ZipArchivePreview from './components/ZipArchivePreview';
 import CookieConsent from './components/CookieConsent';
 import GoogleAnalytics from './components/GoogleAnalytics';
 import RouteSeo from './components/RouteSeo';
@@ -50,7 +51,7 @@ import {
   useNotifications,
 } from './context/NotificationContext';
 import { getCachedAccessUrl, fetchAccessUrl, prefetchAccessUrl } from './utils/accessUrlCache';
-import { Folder, FolderInput, X, Search, MoreVertical, Pencil, Info, LayoutGrid, List, Check, Trash2, Image, Play, ChevronLeft, ChevronRight, Download, Clock, UploadCloud, FolderPlus, Menu, Sun, Moon, Loader2, FileText, ChevronDown, FileUp, FolderUp, ArrowUp, ArrowDown, ShieldCheck, Users, Share2 } from 'lucide-react';
+import { Folder, FolderInput, X, Search, MoreVertical, Pencil, Info, LayoutGrid, List, Check, Trash2, Image, Play, ChevronLeft, ChevronRight, Download, Clock, UploadCloud, FolderPlus, Menu, Sun, Moon, Loader2, FileText, ChevronDown, FileUp, FolderUp, ArrowUp, ArrowDown, ShieldCheck, Users, Share2, Lock } from 'lucide-react';
 import { extractDroppedItems, createFolderHierarchy } from './utils/folderUpload';
 
 import { API_BASE_URL } from "./config";
@@ -576,6 +577,13 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
     ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac'].includes(fileExt)
   );
   const isText = ['txt', 'md', 'json', 'js', 'jsx', 'ts', 'tsx', 'html', 'css', 'py', 'java', 'c', 'cpp', 'log', 'xml', 'yaml', 'yml'].includes(fileExt);
+  const isZipFile = Boolean(
+    fileExt === 'zip' ||
+    previewFile?.mimeType === 'application/zip' ||
+    previewFile?.mimeType === 'application/x-zip-compressed' ||
+    previewFile?.mimetype === 'application/zip' ||
+    previewFile?.mimetype === 'application/x-zip-compressed'
+  );
 
   const displayThumbnail = previewFile.thumbnailUrl || previewFile.thumbnail || null;
   const targetUrl = previewUrl || previewFile.url || previewFile.accessUrl || previewFile.downloadUrl || '';
@@ -640,6 +648,8 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
               <span className="material-symbols-outlined text-red-600 dark:text-red-400 text-[20px] shrink-0">picture_as_pdf</span>
             ) : isAudio ? (
               <span className="material-symbols-outlined text-emerald-600 dark:text-emerald-400 text-[20px] shrink-0">music_note</span>
+            ) : isZipFile ? (
+              <span className="material-symbols-outlined text-amber-600 dark:text-amber-400 text-[20px] shrink-0">folder_zip</span>
             ) : (
               <span className="material-symbols-outlined text-neutral-500 dark:text-neutral-400 text-[20px] shrink-0">description</span>
             )}
@@ -852,6 +862,14 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
                 className="w-full max-w-md"
               />
             </div>
+          ) : isZipFile ? (
+            <ZipArchivePreview
+              fileId={previewFile._id || previewFile.id}
+              fileName={previewFile.originalName || previewFile.name}
+              fileSize={previewFile.size}
+              fileUrl={targetUrl}
+              onDownloadFull={() => handleDownload && handleDownload(previewFile)}
+            />
           ) : (
             <div className="relative z-10 bg-white/90 dark:bg-neutral-900/90 border border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 rounded-2xl flex flex-col items-center gap-3 p-8 text-center shadow-xl">
               <span className="material-symbols-outlined text-4xl text-neutral-500 dark:text-neutral-400">visibility_off</span>
@@ -1345,6 +1363,8 @@ function AppContent() {
   const [pendingFolderUpload, setPendingFolderUpload] = useState(null);
   const [excludeDevFolders, setExcludeDevFolders] = useState(false);
   const [isReadingFolder, setIsReadingFolder] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragCounterRef = useRef(0);
   const desktopUploadMenuRef = useRef(null);
   const mobileUploadMenuRef = useRef(null);
 
@@ -1419,6 +1439,7 @@ function AppContent() {
   const [shareModalTarget, setShareModalTarget] = useState(null);
   const [sharedItems, setSharedItems] = useState({ folders: [], files: [] });
   const [sharedLoading, setSharedLoading] = useState(false);
+  const [sharedAccessLock, setSharedAccessLock] = useState(null);
   const [sharedFolderId, setSharedFolderId] = useState(null);
   const [sharedBreadcrumbs, setSharedBreadcrumbs] = useState([]);
   const [sharedMenuState, setSharedMenuState] = useState(null);
@@ -2631,6 +2652,7 @@ function AppContent() {
         });
         setSharedBreadcrumbs([]);
         setSharedFolderId(null);
+        setSharedAccessLock(null);
       } else {
         const res = await axios.get(`${API_BASE_URL}/api/shares/folder/${targetFolderId}/contents`, {
           headers,
@@ -2642,10 +2664,26 @@ function AppContent() {
         });
         setSharedBreadcrumbs(Array.isArray(res.data?.breadcrumbs) ? res.data.breadcrumbs : []);
         setSharedFolderId(targetFolderId);
+        setSharedAccessLock(null);
       }
     } catch (err) {
-      console.error('Failed to load shared items:', err);
-      addToast('error', err.response?.data?.error || 'Failed to load shared items');
+      const errStatus = err.response?.status;
+      const errCode = err.response?.data?.code;
+      const lockCodes = ['SUBSCRIPTION_PAST_DUE', 'SUBSCRIPTION_EXPIRED', 'TRIAL_EXPIRED'];
+
+      if (errStatus === 403 && lockCodes.includes(errCode)) {
+        setSharedAccessLock({
+          code: errCode,
+          message: err.response?.data?.error || 'Choose a plan to access Shared with Me.',
+        });
+        setSharedItems({ folders: [], files: [] });
+        setSharedBreadcrumbs([]);
+        setSharedFolderId(null);
+      } else {
+        setSharedAccessLock(null);
+        console.error('Failed to load shared items:', err);
+        addToast('error', err.response?.data?.error || 'Failed to load shared items');
+      }
     } finally {
       setSharedLoading(false);
     }
@@ -3429,57 +3467,109 @@ function AppContent() {
     }
   };
 
-  const onDrop = async (e) => {
+  const onDragEnter = (e) => {
     e.preventDefault();
-    try {
-      const items = e.dataTransfer?.items;
-      setIsReadingFolder(true);
-      await new Promise((r) => setTimeout(r, 0));
-
-      const extracted = await extractDroppedItems(items);
-      if (extracted && extracted.length > 0) {
-        const hasDirectory = extracted.some((item) => {
-          const rawPath = item.relativePath || item.file?.name || '';
-          return rawPath.replace(/\\/g, '/').includes('/');
-        });
-
-        if (hasDirectory) {
-          const totalBytes = extracted.reduce((sum, item) => sum + (item.file?.size || 0), 0);
-          const firstDirItem = extracted.find((item) => (item.relativePath || '').replace(/\\/g, '/').includes('/'));
-          const folderName = firstDirItem
-            ? firstDirItem.relativePath.replace(/\\/g, '/').split('/')[0]
-            : 'Folder';
-
-          setExcludeDevFolders(false);
-          setIsReadingFolder(false);
-          setPendingFolderUpload({
-            folderName,
-            fileCount: extracted.length,
-            totalBytes,
-            items: extracted,
-          });
-          return;
-        }
-
-        setIsReadingFolder(false);
-        await processFolderUpload(extracted);
-      } else if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-        const flatFiles = Array.from(e.dataTransfer.files).map((file) => ({
-          file,
-          relativePath: file.name,
-        }));
-        setIsReadingFolder(false);
-        await processFolderUpload(flatFiles);
-      }
-    } catch (err) {
-      console.error('Drop error:', err);
-    } finally {
-      setIsReadingFolder(false);
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
     }
+    setIsDragging(true);
   };
 
   const onDragOver = (e) => {
     e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    setIsDragging(true);
+  };
+
+  const onDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (!e.currentTarget.contains(e.relatedTarget) || dragCounterRef.current === 0) {
+      dragCounterRef.current = 0;
+      setIsDragging(false);
+    }
+  };
+
+  const onDrop = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDragging(false);
+
+    // Synchronously capture DataTransfer files and FileSystemEntry handles before any await
+    const rawFiles = Array.from(e.dataTransfer?.files || []);
+    const rawEntries = Array.from(e.dataTransfer?.items || [])
+      .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
+      .filter(Boolean);
+
+    if (rawFiles.length === 0 && rawEntries.length === 0) {
+      return;
+    }
+
+    try {
+      setIsReadingFolder(true);
+      const items = await extractDroppedItems(rawEntries, rawFiles);
+      if (!items || items.length === 0) {
+        toast.error('No readable files found in dropped item.');
+        return;
+      }
+
+      const hasFolderStructure = items.some((item) => {
+        const rawPath = item.relativePath || item.file?.name || '';
+        return rawPath.replace(/\\/g, '/').includes('/');
+      });
+
+      if (hasFolderStructure) {
+        const totalBytes = items.reduce((sum, item) => sum + (item.file?.size || 0), 0);
+        const firstDirItem = items.find((item) => (item.relativePath || '').replace(/\\/g, '/').includes('/'));
+        const folderName = firstDirItem
+          ? firstDirItem.relativePath.replace(/\\/g, '/').split('/')[0]
+          : 'Folder';
+
+        setExcludeDevFolders(false);
+        setPendingFolderUpload({
+          folderName,
+          fileCount: items.length,
+          totalBytes,
+          items,
+        });
+        return;
+      }
+
+      // Flat file drop: pre-flight quota check and immediate enqueue into activeFolderId
+      const flatFiles = items.map((item) => item.file).filter(Boolean);
+      if (flatFiles.length === 0) {
+        toast.error('No readable files found in dropped item.');
+        return;
+      }
+
+      const totalBatchBytes = flatFiles.reduce((sum, file) => sum + (file.size || 0), 0);
+      const storageUsed = storageStats?.storageUsed || storageStats?.usedBytes || storageStats?.used || 0;
+      const storageLimit = storageStats?.storageLimit || storageStats?.totalLimitBytes || storageStats?.limit || defaultStorageLimit || 5368709120;
+
+      if (storageUsed + totalBatchBytes > storageLimit) {
+        toast.error('Storage quota exceeded. Not enough space in your vault for these files.');
+        return;
+      }
+
+      const activeFolderId = currentFolderId || new URLSearchParams(window.location.search).get('folder') || null;
+      if (typeof enqueueFiles === 'function') {
+        enqueueFiles(flatFiles, activeFolderId);
+      } else {
+        await handleFileUpload(flatFiles);
+      }
+    } catch (err) {
+      console.error('Drop error:', err);
+      toast.error(err?.message || 'Failed to read dropped files.');
+    } finally {
+      setIsReadingFolder(false);
+    }
   };
 
   const onFileInputChange = async (e) => {
@@ -5462,6 +5552,25 @@ function AppContent() {
                 <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
                 <span className="text-xs font-medium">Loading shared items...</span>
               </div>
+            ) : sharedAccessLock ? (
+              <div className="rounded-2xl border border-neutral-200 dark:border-zinc-800 bg-white dark:bg-[#1e1f20] py-16 px-6 text-center flex flex-col items-center justify-center shadow-sm dark:shadow-none">
+                <div className="w-12 h-12 rounded-full bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/20 flex items-center justify-center mb-4">
+                  <Lock className="w-6 h-6 text-amber-600 dark:text-amber-400" />
+                </div>
+                <h3 className="text-base sm:text-lg font-semibold text-neutral-900 dark:text-[#e3e3e3] mb-1.5">
+                  Shared Vaults Locked
+                </h3>
+                <p className="text-xs sm:text-sm text-neutral-600 dark:text-zinc-400 max-w-md mb-6">
+                  {sharedAccessLock.message}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => navigate('/pricing')}
+                  className="px-5 py-2.5 rounded-xl bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity shadow-sm cursor-pointer"
+                >
+                  View Plans
+                </button>
+              </div>
             ) : sharedItems.folders.length === 0 && sharedItems.files.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-neutral-300 dark:border-zinc-800 bg-neutral-50/70 dark:bg-[#1e1f20]/60 py-16 px-6 text-center flex flex-col items-center justify-center">
                 <div className="w-12 h-12 rounded-full bg-neutral-200/70 dark:bg-zinc-800/80 flex items-center justify-center mb-4">
@@ -5913,10 +6022,16 @@ function AppContent() {
             />
             {/* Desktop Drag-and-Drop Area (Hidden on mobile) */}
             <div 
+              onDragEnter={onDragEnter}
+              onDragOver={onDragOver}
+              onDragLeave={onDragLeave}
               onDrop={onDrop} 
-              onDragOver={onDragOver} 
               onClick={triggerFileInput}
-              className="hidden sm:flex flex-col items-center justify-center p-8 border-2 border-dashed border-neutral-200 dark:border-neutral-800 rounded-2xl bg-neutral-50/50 dark:bg-neutral-900/30 text-center mb-6 cursor-pointer group hover:bg-neutral-100/50 dark:hover:bg-neutral-800/30 transition-colors"
+              className={`hidden sm:flex flex-col items-center justify-center p-8 border-2 border-dashed rounded-2xl text-center mb-6 cursor-pointer group transition-colors ${
+                isDragging
+                  ? 'border-emerald-500 bg-emerald-500/10 dark:bg-emerald-500/10 ring-2 ring-emerald-500/30'
+                  : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/30 hover:bg-neutral-100/50 dark:hover:bg-neutral-800/30'
+              }`}
             >
               <div className="p-3 rounded-full bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 mb-3 group-hover:scale-110 transition-transform">
                 <UploadCloud className="w-6 h-6"/>

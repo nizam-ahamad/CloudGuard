@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
+import axios from 'axios';
 import { Sparkles, ArrowRight, X } from 'lucide-react';
+import { API_BASE_URL } from '../config';
 
 /**
  * Safely parses the stored user object from localStorage / sessionStorage
@@ -26,7 +28,12 @@ export const isFreeTrialAccount = (user) => {
     return true;
   }
 
-  // 1. Quota check: 50 GB or higher is an active paid tier
+  // 1. Hide immediately if free trial was already used
+  if (Boolean(user.trialAlreadyUsed || user.subscription?.trialAlreadyUsed)) {
+    return false;
+  }
+
+  // 2. Quota check: 50 GB or higher is an active paid tier
   const FIFTY_GB = 50 * 1024 * 1024 * 1024;
   const storageLimit = Number(
     user.storageLimit ||
@@ -38,7 +45,7 @@ export const isFreeTrialAccount = (user) => {
     return false;
   }
 
-  // 2. Status check: Any active subscription means paid
+  // 3. Status check: Hide expired / past_due accounts (handled by SubscriptionAlertBanner)
   const subStatus = String(
     user.subscriptionStatus ||
     user.status ||
@@ -46,11 +53,21 @@ export const isFreeTrialAccount = (user) => {
     ''
   ).toLowerCase().trim();
 
-  if (subStatus === 'active') {
+  if (['expired', 'past_due'].includes(subStatus)) {
     return false;
   }
 
-  // 3. Tier/Plan check: Any non-free/non-trial keyword means paid
+  // 4. Trial expiration date check
+  const rawTrialEnd =
+    user.trialEndsAt ||
+    user.trialExpiresAt ||
+    user.subscription?.trialExpiresAt ||
+    user.trialExpiry;
+  if (rawTrialEnd && new Date(rawTrialEnd) <= new Date()) {
+    return false;
+  }
+
+  // 5. Tier/Plan check: Any non-free/non-trial keyword means paid
   const rawTier = String(
     user.subscriptionTier ||
     user.tier ||
@@ -60,6 +77,10 @@ export const isFreeTrialAccount = (user) => {
     user.subscription?.tier ||
     ''
   ).toLowerCase().trim();
+
+  if (subStatus === 'active' && rawTier !== 'trial' && rawTier !== 'free') {
+    return false;
+  }
 
   const paidKeywords = [
     '50gb',
@@ -145,23 +166,85 @@ export function TrialBanner({ user }) {
       return false;
     }
   });
+  const [subData, setSubData] = useState(null);
+  const [subLoaded, setSubLoaded] = useState(false);
+
+  const fetchSubscriptionState = useCallback(async () => {
+    const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+    const hasValidToken = Boolean(
+      token && token !== 'null' && token !== 'undefined' && token !== 'cookie-session'
+    );
+    const hasCookieSession =
+      typeof localStorage !== 'undefined' && localStorage.getItem('cg_session_active') === '1';
+
+    if (!hasValidToken && !hasCookieSession) {
+      setSubLoaded(true);
+      return;
+    }
+
+    try {
+      const headers = hasValidToken ? { Authorization: `Bearer ${token}` } : {};
+      const res = await axios.get(`${API_BASE_URL}/api/payments/subscription-status`, {
+        headers,
+        withCredentials: true,
+      });
+      if (res.data?.success) {
+        setSubData(res.data);
+      }
+    } catch {
+      // Fail silently; rely on activeUser checks below
+    } finally {
+      setSubLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchSubscriptionState();
+    window.addEventListener('cloudguard:subscription-updated', fetchSubscriptionState);
+    return () => {
+      window.removeEventListener('cloudguard:subscription-updated', fetchSubscriptionState);
+    };
+  }, [fetchSubscriptionState]);
 
   if (isDismissed) {
     return null;
   }
 
   const activeUser = user || getStoredUser();
-
-  // Immediately return null for any paid, active, or non-free account
-  if (!isFreeTrialAccount(activeUser)) {
-    return null;
-  }
+  const mergedSubStatus = String(
+    subData?.subscription?.status ||
+    activeUser?.subscription?.status ||
+    activeUser?.subscriptionStatus ||
+    ''
+  ).toLowerCase().trim();
 
   const rawTrialEnd =
+    subData?.trialExpiresAt ||
     activeUser?.trialEndsAt ||
     activeUser?.trialExpiresAt ||
     activeUser?.subscription?.trialExpiresAt ||
     activeUser?.trialExpiry;
+
+  // Hide immediately if user or live subscription state indicates used, expired, or past_due trial
+  if (
+    Boolean(activeUser?.trialAlreadyUsed || subData?.trialAlreadyUsed) ||
+    ['expired', 'past_due'].includes(mergedSubStatus) ||
+    (rawTrialEnd && new Date(rawTrialEnd) <= new Date())
+  ) {
+    return null;
+  }
+
+  // Wait for initial subscription status lookup to avoid brief banner flicker for trialAlreadyUsed accounts
+  if (!subLoaded) {
+    return null;
+  }
+
+  const evaluationTarget = subData ? { ...activeUser, ...subData } : activeUser;
+
+  // Immediately return null for any paid, active, or non-free account
+  if (!isFreeTrialAccount(evaluationTarget)) {
+    return null;
+  }
 
   let daysRemaining = null;
   if (rawTrialEnd) {

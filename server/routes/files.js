@@ -21,6 +21,7 @@ const User = require('../models/User');
 const File = require('../models/File');
 const Folder = require('../models/Folder');
 const Share = require('../models/Share');
+const { checkRecipientShareAccess } = require('./shares');
 const { buildTenantQuery } = require('../utils/tenantQuery');
 const { permanentlyDeleteS3Keys, purgeAllVersionsUnderPrefix } = require('../utils/s3Delete');
 const { applyCdnToUrl } = require('../utils/cdnHelper');
@@ -389,6 +390,112 @@ async function checkMalwareBazaarNode(sha256) {
   return { isMalicious: false };
 }
 
+const MAX_ZIP_PROXY_BYTES = 50 * 1024 * 1024; // 50 MB hard cap for zero-RAM CORS pipe fallback
+
+function resolveS3FileKey(file) {
+  let targetKey = file?.s3Key || file?.key;
+  if (!targetKey && file?.location) {
+    try {
+      const urlObj = new URL(file.location);
+      targetKey = decodeURIComponent(urlObj.pathname.substring(1).replace(/\+/g, '%20'));
+    } catch (e) {}
+  }
+  return targetKey || null;
+}
+
+/**
+ * Resolves a non-trashed file for either its owner or an active shared recipient
+ * (direct file share or inherited ancestor folder share), enforcing recipient subscription gating.
+ */
+async function resolveAccessibleFileForUser(rawUserId, fileId) {
+  const userIdObj = mongoose.Types.ObjectId.isValid(rawUserId)
+    ? new mongoose.Types.ObjectId(rawUserId)
+    : rawUserId;
+
+  // Match either user or userId to resolve 404 on existing test files
+  let file = await File.findOne({
+    _id: fileId,
+    isTrash: { $ne: true },
+    $or: [
+      { userId: userIdObj },
+      { user: userIdObj },
+      { userId: String(rawUserId) },
+      { user: String(rawUserId) },
+    ],
+  }).lean();
+
+  let isSharedRecipientAccess = false;
+  if (!file && mongoose.Types.ObjectId.isValid(String(fileId))) {
+    const candidate = await File.findOne({
+      _id: fileId,
+      isTrash: { $ne: true },
+      isDeleted: { $ne: true },
+    }).lean();
+
+    if (candidate) {
+      const directShare = await Share.findOne({
+        recipientId: rawUserId,
+        itemType: 'file',
+        itemId: candidate._id,
+      }).lean();
+
+      if (directShare) {
+        file = candidate;
+        isSharedRecipientAccess = true;
+      } else {
+        // Walk up ancestor folders to verify active inherited folder share
+        let currentFolderId = candidate.folderId || candidate.folder || null;
+        const visited = new Set();
+        let depth = 0;
+        while (currentFolderId && depth < 50) {
+          const folderIdStr = String(currentFolderId);
+          if (visited.has(folderIdStr) || !mongoose.Types.ObjectId.isValid(folderIdStr)) break;
+          visited.add(folderIdStr);
+          depth++;
+
+          const folder = await Folder.findById(folderIdStr)
+            .select('_id parentId parentFolder isTrash')
+            .lean();
+          if (!folder || folder.isTrash === true) break;
+
+          const folderShare = await Share.findOne({
+            recipientId: rawUserId,
+            itemType: 'folder',
+            itemId: folder._id,
+          }).lean();
+
+          if (folderShare) {
+            file = candidate;
+            isSharedRecipientAccess = true;
+            break;
+          }
+          currentFolderId = folder.parentId || folder.parentFolder || null;
+        }
+      }
+    }
+  }
+
+  if (!file) {
+    return { file: null, isSharedRecipientAccess: false, accessGateError: null };
+  }
+
+  if (isSharedRecipientAccess) {
+    const recipientUser = await User.findById(rawUserId)
+      .select('plan trialExpiresAt subscription')
+      .lean();
+    const accessGate = checkRecipientShareAccess(recipientUser);
+    if (!accessGate.allowed) {
+      return {
+        file: null,
+        isSharedRecipientAccess: true,
+        accessGateError: { status: accessGate.status, error: accessGate.error, code: accessGate.code },
+      };
+    }
+  }
+
+  return { file, isSharedRecipientAccess, accessGateError: null };
+}
+
 // -------------------------------------------------------------
 // 1. SECURE FILE ACCESS / PREVIEW URL (Fixes 404 on /:id/access)
 // -------------------------------------------------------------
@@ -396,71 +503,17 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
   try {
     const rawUserId = req.user.id || req.user._id || req.user.userId;
     attachVaultEdgeCookie(res, rawUserId);
-    const userIdObj = mongoose.Types.ObjectId.isValid(rawUserId)
-      ? new mongoose.Types.ObjectId(rawUserId)
-      : rawUserId;
 
-    // Match either user or userId to resolve 404 on existing test files
-    let file = await File.findOne({
-      _id: req.params.id,
-      isTrash: { $ne: true },
-      $or: [
-        { userId: userIdObj },
-        { user: userIdObj },
-        { userId: String(rawUserId) },
-        { user: String(rawUserId) },
-      ],
-    }).lean();
+    const { file, isSharedRecipientAccess, accessGateError } = await resolveAccessibleFileForUser(
+      rawUserId,
+      req.params.id
+    );
 
-    let isSharedRecipientAccess = false;
-    if (!file && mongoose.Types.ObjectId.isValid(String(req.params.id))) {
-      const candidate = await File.findOne({
-        _id: req.params.id,
-        isTrash: { $ne: true },
-        isDeleted: { $ne: true },
-      }).lean();
-
-      if (candidate) {
-        const directShare = await Share.findOne({
-          recipientId: rawUserId,
-          itemType: 'file',
-          itemId: candidate._id,
-        }).lean();
-
-        if (directShare) {
-          file = candidate;
-          isSharedRecipientAccess = true;
-        } else {
-          // Walk up ancestor folders to verify active inherited folder share
-          let currentFolderId = candidate.folderId || candidate.folder || null;
-          const visited = new Set();
-          let depth = 0;
-          while (currentFolderId && depth < 50) {
-            const folderIdStr = String(currentFolderId);
-            if (visited.has(folderIdStr) || !mongoose.Types.ObjectId.isValid(folderIdStr)) break;
-            visited.add(folderIdStr);
-            depth++;
-
-            const folder = await Folder.findById(folderIdStr)
-              .select('_id parentId parentFolder isTrash')
-              .lean();
-            if (!folder || folder.isTrash === true) break;
-
-            const folderShare = await Share.findOne({
-              recipientId: rawUserId,
-              itemType: 'folder',
-              itemId: folder._id,
-            }).lean();
-
-            if (folderShare) {
-              file = candidate;
-              isSharedRecipientAccess = true;
-              break;
-            }
-            currentFolderId = folder.parentId || folder.parentFolder || null;
-          }
-        }
-      }
+    if (accessGateError) {
+      return res.status(accessGateError.status).json({
+        error: accessGateError.error,
+        code: accessGateError.code,
+      });
     }
 
     if (!file) {
@@ -471,13 +524,7 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
       return res.status(403).json({ error: 'Access denied: File flagged as threat.' });
     }
 
-    let targetKey = file.s3Key || file.key;
-    if (!targetKey && file.location) {
-      try {
-        const urlObj = new URL(file.location);
-        targetKey = decodeURIComponent(urlObj.pathname.substring(1).replace(/\+/g, '%20'));
-      } catch (e) {}
-    }
+    const targetKey = resolveS3FileKey(file);
 
     if (!targetKey) {
       return res.status(400).json({ error: 'S3 Key missing' });
@@ -567,6 +614,93 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
   } catch (err) {
     console.error('Error generating access URL:', err);
     return res.status(500).json({ error: 'Failed to generate secure access URL' });
+  }
+});
+
+// -------------------------------------------------------------
+// 1b. ZERO-RAM ZIP STREAM FALLBACK (CORS fallback for localhost / browser fetch)
+// -------------------------------------------------------------
+router.get('/:id/stream-zip', authMiddleware, async (req, res) => {
+  try {
+    const rawUserId = req.user.id || req.user._id || req.user.userId;
+    const { file, accessGateError } = await resolveAccessibleFileForUser(rawUserId, req.params.id);
+
+    if (accessGateError) {
+      return res.status(accessGateError.status).json({
+        error: accessGateError.error,
+        code: accessGateError.code,
+      });
+    }
+
+    if (!file) {
+      return res.status(404).json({ error: 'File not found or unauthorized' });
+    }
+
+    if (file.isMalicious || file.securityStatus === 'threat_purged') {
+      return res.status(403).json({ error: 'Access denied: File flagged as threat.' });
+    }
+
+    if ((Number(file.size) || 0) > MAX_ZIP_PROXY_BYTES) {
+      return res.status(413).json({
+        error: 'Archive exceeds 50 MB inline preview limit. Download the file directly.',
+      });
+    }
+
+    const targetKey = resolveS3FileKey(file);
+    if (!targetKey) {
+      return res.status(400).json({ error: 'S3 Key missing' });
+    }
+
+    const bucket =
+      process.env.AWS_S3_BUCKET ||
+      process.env.AWS_BUCKET_NAME ||
+      process.env.AWS_S3_BUCKET_NAME ||
+      process.env.B2_BUCKET_NAME;
+
+    if (!bucket) {
+      return res.status(500).json({ error: 'Storage bucket not configured' });
+    }
+
+    const s3Response = await s3Client.send(
+      new GetObjectCommand({
+        Bucket: bucket,
+        Key: targetKey,
+      })
+    );
+
+    const bodyStream = s3Response?.Body;
+    if (!bodyStream || typeof bodyStream.pipe !== 'function') {
+      return res.status(502).json({ error: 'Invalid archive stream returned by storage' });
+    }
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Cache-Control', 'no-store');
+    if (Number.isFinite(s3Response.ContentLength)) {
+      res.setHeader('Content-Length', String(s3Response.ContentLength));
+    }
+
+    const cleanupStream = () => {
+      try {
+        bodyStream.destroy?.();
+      } catch (_) {}
+    };
+
+    req.on('close', cleanupStream);
+    bodyStream.on('error', (streamErr) => {
+      console.error('[stream-zip] Upstream B2 stream error:', streamErr);
+      if (!res.headersSent) {
+        return res.status(502).json({ error: 'Failed to stream archive' });
+      }
+      res.destroy(streamErr);
+    });
+
+    return bodyStream.pipe(res);
+  } catch (err) {
+    console.error('[stream-zip] Error streaming archive:', err);
+    if (!res.headersSent) {
+      return res.status(500).json({ error: 'Failed to stream archive' });
+    }
+    return undefined;
   }
 });
 

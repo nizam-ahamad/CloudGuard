@@ -1294,35 +1294,12 @@ router.delete('/account', authMiddleware, async (req, res) => {
     }
 
     const userIdStr = String(rawUserId);
-    const prefixes = [
-      `uploads/${userIdStr}/`,
-      `thumbnails/${userIdStr}/`,
-      `${userIdStr}/`,
-    ];
-
-    // Purge AWS S3 objects in batches of 1,000
-    for (const prefix of prefixes) {
-      let token = null;
-      do {
-        const listRes = await s3Client.send(new ListObjectsV2Command({
-          Bucket: process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME,
-          Prefix: prefix,
-          ContinuationToken: token,
-        }));
-
-        const items = listRes.Contents || [];
-        if (items.length > 0) {
-          const keys = items.map((i) => i.Key).filter(Boolean);
-          const bucket = process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME;
-          await permanentlyDeleteS3Keys(s3Client, bucket, keys).catch((e) => console.warn(`[Auth S3 Purge Warning] ${e.message}`));
-        }
-        token = listRes.NextContinuationToken;
-      } while (token);
-    }
-
     const userIdObj = mongoose.Types.ObjectId.isValid(rawUserId)
       ? new mongoose.Types.ObjectId(rawUserId)
       : rawUserId;
+
+    const Share = require('../models/Share');
+    const Notification = require('../models/Notification');
 
     const userMatch = {
       $or: [
@@ -1334,10 +1311,6 @@ router.delete('/account', authMiddleware, async (req, res) => {
         { user: userIdStr },
       ],
     };
-
-    // Purge database records
-    await File.deleteMany(userMatch);
-    await Folder.deleteMany(userMatch);
 
     const emailHash = hashDeletedEmail(user.email);
     const refundedPaymentsCount = await Payment.countDocuments({
@@ -1366,14 +1339,75 @@ router.delete('/account', authMiddleware, async (req, res) => {
     const userEmail = user.email;
     const userName = user.name || 'User';
 
+    // Purge database records first so account erasure completes reliably
+    await Promise.all([
+      File.deleteMany(userMatch),
+      Folder.deleteMany(userMatch),
+      Share.deleteMany({
+        $or: [
+          { ownerId: userIdObj },
+          { recipientId: userIdObj },
+          { ownerId: userIdStr },
+          { recipientId: userIdStr },
+        ],
+      }),
+      Notification.deleteMany({
+        $or: [
+          { recipientId: userIdObj },
+          { senderId: userIdObj },
+          { recipientId: userIdStr },
+          { senderId: userIdStr },
+        ],
+      }),
+    ]);
+
     await User.findByIdAndDelete(rawUserId);
 
     clearAuthCookie(res);
     clearVaultEdgeCookie(res);
 
-    sendAccountDeletedEmail(userEmail, userName).catch((err) =>
-      console.error('[Account Deleted Email Error]', err.message)
-    );
+    // Purge Backblaze B2 objects with a strict 5s timeout so slow storage calls never hang deletion
+    const prefixes = [
+      `uploads/${userIdStr}/`,
+      `thumbnails/${userIdStr}/`,
+      `${userIdStr}/`,
+    ];
+    const bucket = process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME;
+    if (bucket) {
+      const s3PurgePromise = (async () => {
+        for (const prefix of prefixes) {
+          let token = null;
+          do {
+            const listRes = await s3Client.send(new ListObjectsV2Command({
+              Bucket: bucket,
+              Prefix: prefix,
+              ContinuationToken: token,
+            }));
+
+            const items = listRes.Contents || [];
+            if (items.length > 0) {
+              const keys = items.map((i) => i.Key).filter(Boolean);
+              await permanentlyDeleteS3Keys(s3Client, bucket, keys).catch((e) =>
+                console.warn(`[Auth S3 Purge Warning] ${e.message}`)
+              );
+            }
+            token = listRes.NextContinuationToken;
+          } while (token);
+        }
+      })();
+
+      await Promise.race([
+        s3PurgePromise.catch((e) => console.warn(`[Auth S3 Purge Warning] ${e.message}`)),
+        new Promise((resolve) =>
+          setTimeout(() => {
+            console.warn(`[Auth S3 Purge Timeout] Exceeded 5s limit for user ${userIdStr}; continuing response.`);
+            resolve();
+          }, 5000)
+        ),
+      ]);
+    }
+
+    sendAccountDeletedEmail(userEmail, userName).catch(() => {});
 
     return res.status(200).json({
       success: true,

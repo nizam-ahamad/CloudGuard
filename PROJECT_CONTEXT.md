@@ -106,7 +106,8 @@ CloudGuard/
 │   │   │   ├── ShareModal.jsx            # Owner email sharing, recipient list, and viewer revocation modal
 │   │   │   ├── StorageQuotaBanner.jsx    # Quota threshold warning banner
 │   │   │   ├── SubscriptionAlertBanner.jsx # Billing and expiration alerts
-│   │   │   ├── TrialBanner.jsx           # 14-day evaluation countdown banner
+│   │   │   ├── TrialBanner.jsx           # 14-day evaluation countdown banner (hidden when trial used/expired)
+│   │   │   ├── ZipArchivePreview.jsx     # Client-side JSZip archive explorer with zip-bomb guards
 │   │   │   └── ProfileSettings.jsx       # Profile, password, 2FA management & account controls
 │   │   ├── pages/
 │   │   │   ├── PhotosView.jsx            # High-performance media gallery & photo lightbox
@@ -129,7 +130,7 @@ CloudGuard/
 ├── server/                               # Backend Gateway (Node.js + Express + MongoDB)
 │   ├── server.js                         # Application entry point, global middleware, and route mounting
 │   ├── routes/
-│   │   ├── files.js                      # Uploads, multipart chunking, presigning, trash, and permanent purge
+│   │   ├── files.js                      # Uploads, multipart chunking, presigning, ZIP stream proxy, trash, and permanent purge
 │   │   ├── folders.js                    # Hierarchical directory CRUD and single-query BFS subtree lookups
 │   │   ├── photos.js                     # Media-specific presigned thumbnail and preview indexing
 │   │   ├── shares.js                     # Tenant-isolated read-only file/folder sharing and direct B2 access URLs
@@ -225,3 +226,7 @@ CloudGuard/
    - `server/routes/notifications.js` (`/api/notifications`) exposes `GET /`, `PATCH /mark-toasted`, `PATCH /read-all`, and `PATCH /:id/read` protected by `authMiddleware`, triggered non-blockingly inside `POST /api/shares` (`server/routes/shares.js`) without sending emails.
    - `client/src/context/NotificationContext.jsx` polls `GET /api/notifications` when authenticated off public/auth routes, triggers a one-time floating toast (`PATCH /mark-toasted` + `cloudguard:shares-updated`), hides `<DesktopHeaderNotificationButton />` and `<NotificationFeedList />` automatically when `unreadCount === 0`, renders mobile-only unread notifications (`sm:hidden`) inside the User Avatar dropdown + avatar badge + sidebar pill in `App.jsx`, and coordinates mutual closing across Upload/Download/Bell/Avatar trays (`cloudguard:user-menu-opened`, `cloudguard:notification-tray-opened`).
    - `App.jsx` exempts `/api/notifications`, `/api/payments/`, `/api/auth/`, and `storage-stats` from global 401 logout redirects, `SubscriptionAlertBanner.jsx` checks session validity cleanly, and `server/utils/edgeAuth.js` detects `localhost`/`127.0.0.1` requests (`isLocalhostRequest`) to issue host-only `secure: false; sameSite: 'lax'` cookies locally while preserving `.cloudguard.site` production cookies.
+16. **ZIP Archive Viewer, Shared-with-Me Vault Gating & Lifecycle Fixes:**
+   - `client/src/components/ZipArchivePreview.jsx` provides client-side `JSZip` archive exploration with zip-bomb limits (`1,000` max entries, `500 MB` cumulative declared size, `100 MB` per-entry declared/decompressed check, no nested inline `.zip` preview), `PK` magic-byte verification, and automatic fallback to `GET /api/files/:id/stream-zip` (`server/routes/files.js`, zero-RAM S3 pipe capped at `50 MB`).
+   - `checkRecipientShareAccess` (`server/routes/shares.js` and `server/routes/files.js`) gates `past_due` and expired recipients (`403`) across incoming share routes while preserving beta accounts (`plan === 'free'`, `subscription.status === 'active'`, `trialExpiresAt === null`), paired with a locked upgrade card in `App.jsx`.
+   - `DELETE /api/auth/account` (`server/routes/auth.js`) and `ProfileSettings.jsx` enforce bounded purge cleanup and immediate client session reset; `TrialBanner.jsx` hides duplicate trial banners when `trialAlreadyUsed` or expired; `Pricing.jsx` labels used/ended trials cleanly (`Trial Already Used` / `Trial Ended`); and `App.jsx` / `folderUpload.js` synchronously capture `e.dataTransfer.files` and `webkitGetAsEntry()` before async work during drag-and-drop.

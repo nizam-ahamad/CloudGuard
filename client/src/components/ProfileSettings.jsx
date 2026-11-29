@@ -553,9 +553,23 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
 
   // 3. Execution handler called when user clicks confirm inside the custom modal:
   const handleConfirmAccountDeletion = async () => {
+    const completeDeletionSessionReset = () => {
+      localStorage.removeItem('token');
+      localStorage.removeItem('user');
+      localStorage.removeItem('cg_session_active');
+      sessionStorage.clear();
+      window.dispatchEvent(new Event('cloudguard:auth-changed'));
+      window.dispatchEvent(new Event('auth-change'));
+      setIsFinalModalOpen(false);
+      setIsDeletingAccount(false);
+      window.location.replace('/login');
+    };
+
     setIsDeletingAccount(true);
     try {
       await api.delete('/auth/account', {
+        withCredentials: true,
+        timeout: 15000,
         data: {
           password: isOAuthUser ? undefined : deletePassword,
           confirmText: deleteConfirmText,
@@ -563,21 +577,15 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
       });
 
       toast.success('Account and all personal data permanently erased.');
-
-      // Clear session storage & state
-      localStorage.clear();
-      sessionStorage.clear();
-      window.dispatchEvent(new Event('cloudguard:auth-changed'));
-      window.dispatchEvent(new Event('auth-change'));
-
-      setTimeout(() => {
-        window.location.href = '/login';
-      }, 600);
+      completeDeletionSessionReset();
     } catch (err) {
+      if (err.response?.status === 401) {
+        completeDeletionSessionReset();
+        return;
+      }
+      setIsDeletingAccount(false);
       const errMsg = err.response?.data?.error || 'Failed to delete account. Please try again.';
       toast.error(errMsg);
-      setIsDeletingAccount(false);
-      setIsFinalModalOpen(false);
     }
   };
 
