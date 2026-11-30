@@ -9,6 +9,7 @@ const {
   GetObjectCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
+  ListObjectVersionsCommand,
   HeadObjectCommand,
   CreateMultipartUploadCommand,
   UploadPartCommand,
@@ -1864,7 +1865,7 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
       console.log(`[CloudGuard Threat Alert] Purging malicious object from S3: ${file.s3Key} (${threatReason})`);
 
       try {
-        await permanentlyDeleteS3Keys([file.s3Key, file.thumbnailKey].filter(Boolean), rawUserId);
+        await permanentlyPurgeKeysFromB2(rawUserId, [file.s3Key, file.thumbnailKey]);
       } catch (delErr) {
         console.error('[S3 Delete Error]:', delErr.message);
       }
@@ -2034,6 +2035,9 @@ const handleSingleFileDelete = async (req, res) => {
   }
 };
 
+router.delete('/permanent', authMiddleware, (req, res, next) => handleBinPermanentDelete(req, res, next));
+router.delete('/bin/permanent', authMiddleware, (req, res, next) => handleBinPermanentDelete(req, res, next));
+router.post('/bin/permanent', authMiddleware, (req, res, next) => handleBinPermanentDelete(req, res, next));
 router.delete('/:id', authMiddleware, handleSingleFileDelete);
 
 // -------------------------------------------------------------
@@ -2400,24 +2404,197 @@ const handleBinRestore = async (req, res) => {
 };
 
 /**
- * DELETE /api/files/bin/permanent
- * Permanently deletes items from Backblaze B2, drops MongoDB docs, and decrements quota
+ * Version-aware Backblaze B2 / S3 purge helper.
+ * Enumerates versions and delete markers under tenant-scoped prefixes via ListObjectVersionsCommand
+ * and batch-deletes `{ Key, VersionId }` pairs in chunks of 1,000 so zero 0-byte Hide Markers remain.
+ */
+async function permanentlyPurgeKeysFromB2(userId, rawKeys) {
+  const bucket =
+    process.env.AWS_S3_BUCKET ||
+    process.env.AWS_BUCKET_NAME ||
+    process.env.AWS_S3_BUCKET_NAME ||
+    process.env.B2_BUCKET_NAME;
+
+  if (!userId || !bucket || !Array.isArray(rawKeys) || rawKeys.length === 0) return;
+
+  const userIdStr = String(userId);
+  const userPrefix = `uploads/${userIdStr}/`;
+  const thumbPrefix = `thumbnails/${userIdStr}/`;
+
+  const targetKeys = new Set();
+  for (const item of rawKeys) {
+    let rawKey = '';
+    if (typeof item === 'string') {
+      rawKey = item;
+    } else if (item && typeof item === 'object') {
+      rawKey = item.Key || resolveS3FileKey(item) || item.s3Key || item.key || '';
+    }
+    const normalized = typeof rawKey === 'string' ? rawKey.trim().replace(/^\/+/, '') : '';
+    if (normalized && (normalized.startsWith(userPrefix) || normalized.startsWith(thumbPrefix))) {
+      targetKeys.add(normalized);
+    }
+  }
+
+  if (targetKeys.size === 0) return;
+
+  const activePrefixes = [];
+  let hasUploadKeys = false;
+  let hasThumbKeys = false;
+  for (const key of targetKeys) {
+    if (key.startsWith(userPrefix)) hasUploadKeys = true;
+    else if (key.startsWith(thumbPrefix)) hasThumbKeys = true;
+    if (hasUploadKeys && hasThumbKeys) break;
+  }
+  if (hasUploadKeys) activePrefixes.push(userPrefix);
+  if (hasThumbKeys) activePrefixes.push(thumbPrefix);
+
+  const objectsToDelete = [];
+  const seenVersionPairs = new Set();
+  const addVersionPair = (Key, VersionId) => {
+    if (!Key || !VersionId) return;
+    const composite = `${Key}\0${VersionId}`;
+    if (!seenVersionPairs.has(composite)) {
+      seenVersionPairs.add(composite);
+      objectsToDelete.push({ Key, VersionId });
+    }
+  };
+
+  for (const prefix of activePrefixes) {
+    const activeLatestKeys = new Set();
+    const deleteMarkers = [];
+    let keyMarker;
+    let versionIdMarker;
+    let isTruncated = true;
+
+    while (isTruncated) {
+      const listRes = await s3Client.send(
+        new ListObjectVersionsCommand({
+          Bucket: bucket,
+          Prefix: prefix,
+          KeyMarker: keyMarker,
+          VersionIdMarker: versionIdMarker,
+        }),
+        { abortSignal: AbortSignal.timeout(10000) }
+      );
+
+      if (Array.isArray(listRes.Versions)) {
+        for (const v of listRes.Versions) {
+          if (!v?.Key) continue;
+          if (v.IsLatest === true) {
+            activeLatestKeys.add(v.Key);
+          }
+          if (targetKeys.has(v.Key) && v.VersionId) {
+            addVersionPair(v.Key, v.VersionId);
+          }
+        }
+      }
+
+      if (Array.isArray(listRes.DeleteMarkers)) {
+        for (const dm of listRes.DeleteMarkers) {
+          if (dm?.Key && dm?.VersionId) {
+            deleteMarkers.push(dm);
+          }
+        }
+      }
+
+      isTruncated = Boolean(listRes.IsTruncated);
+      if (isTruncated) {
+        keyMarker = listRes.NextKeyMarker;
+        versionIdMarker = listRes.NextVersionIdMarker;
+      }
+    }
+
+    // Purge both target delete markers and any stale 0-byte Hide Markers with no active IsLatest version
+    for (const dm of deleteMarkers) {
+      if (targetKeys.has(dm.Key) || !activeLatestKeys.has(dm.Key)) {
+        addVersionPair(dm.Key, dm.VersionId);
+      }
+    }
+  }
+
+  if (objectsToDelete.length === 0) return;
+
+  const CHUNK_SIZE = 1000;
+  for (let i = 0; i < objectsToDelete.length; i += CHUNK_SIZE) {
+    const chunk = objectsToDelete.slice(i, i + CHUNK_SIZE);
+    await s3Client.send(
+      new DeleteObjectsCommand({
+        Bucket: bucket,
+        Delete: {
+          Objects: chunk,
+          Quiet: true,
+        },
+      }),
+      { abortSignal: AbortSignal.timeout(10000) }
+    );
+  }
+}
+
+/**
+ * DELETE /api/files/bin/permanent & DELETE /api/files/permanent
+ * Purges MongoDB records + resyncs quota immediately (<300ms), then fires version-aware B2 cleanup in background
  */
 const handleBinPermanentDelete = async (req, res) => {
+  const reqStartedAt = Date.now();
   try {
     const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
-    const userMatch = { $or: [{ userId: rawUserId }, { user: rawUserId }] };
-    const { fileIds = [], folderIds = [], emptyAll = false } = req.body;
+    const userIdObj = mongoose.Types.ObjectId.isValid(rawUserId)
+      ? new mongoose.Types.ObjectId(rawUserId)
+      : rawUserId;
+    const userMatch = {
+      $or: [
+        { userId: userIdObj },
+        { user: userIdObj },
+        { userId: String(rawUserId) },
+        { user: String(rawUserId) },
+      ],
+    };
+    const { fileIds = [], folderIds = [], emptyAll = false } = req.body || {};
 
     let filesToDelete = [];
     let foldersToDelete = [];
 
     if (emptyAll) {
-      // Empty entire Bin for user
-      [filesToDelete, foldersToDelete] = await Promise.all([
-        File.find({ ...userMatch, isTrash: true }).select('_id s3Key thumbnailKey size').lean(),
+      // Bulk fetch trashed folders and trashed files concurrently (zero sequential waits)
+      const [trashedFolders, trashedFiles] = await Promise.all([
         Folder.find({ ...userMatch, isTrash: true }).select('_id').lean(),
+        File.find({ ...userMatch, isTrash: true })
+          .select('_id s3Key key location thumbnailKey size')
+          .lean(),
       ]);
+
+      foldersToDelete = trashedFolders;
+      filesToDelete = trashedFiles;
+
+      // Include any files nested inside trashed folders that might not carry isTrash: true
+      if (trashedFolders.length > 0) {
+        const trashedFolderIds = trashedFolders.map((f) => f._id);
+        const trashedFolderStrIds = trashedFolderIds.map((id) => String(id));
+        const trashedFileIdSet = new Set(trashedFiles.map((f) => String(f._id)));
+
+        const nestedFiles = await File.find({
+          $and: [
+            userMatch,
+            {
+              $or: [
+                { folder: { $in: trashedFolderIds } },
+                { folderId: { $in: trashedFolderIds } },
+                { folder: { $in: trashedFolderStrIds } },
+                { folderId: { $in: trashedFolderStrIds } },
+              ],
+            },
+          ],
+        })
+          .select('_id s3Key key location thumbnailKey size')
+          .lean();
+
+        for (const nf of nestedFiles) {
+          if (!trashedFileIdSet.has(String(nf._id))) {
+            trashedFileIdSet.add(String(nf._id));
+            filesToDelete.push(nf);
+          }
+        }
+      }
     } else {
       const validFileIds = toValidObjectIds(fileIds);
       const validFolderIds = toValidObjectIds(folderIds);
@@ -2425,20 +2602,60 @@ const handleBinPermanentDelete = async (req, res) => {
       if (validFileIds.length === 0 && validFolderIds.length === 0) {
         return res.status(200).json({
           success: true,
+          message: 'Bin emptied',
           deletedFiles: 0,
           deletedFolders: 0,
           freedBytes: 0,
         });
       }
 
-      // Resolve all descendant folders
-      const allFolderObjectIds = [...validFolderIds];
-      for (const fId of validFolderIds) {
-        const descendants = await getDescendantFolderIds(fId, userMatch, true);
-        allFolderObjectIds.push(...descendants);
+      // Resolve all descendant folders in a single bulk query + in-memory BFS (no per-folder await loop)
+      let uniqueFolderObjectIds = [];
+      let uniqueFolderStringIds = [];
+      if (validFolderIds.length > 0) {
+        const allTrashedFolders = await Folder.find({ ...userMatch, isTrash: true })
+          .select('_id parentId parentFolder')
+          .lean();
+
+        const childrenByParent = new Map();
+        const trashedFolderIdSet = new Set();
+        for (const fol of allTrashedFolders) {
+          const folIdStr = String(fol._id);
+          trashedFolderIdSet.add(folIdStr);
+          const parentVal = fol.parentId || fol.parentFolder;
+          if (parentVal) {
+            const pKey = String(parentVal);
+            if (!childrenByParent.has(pKey)) childrenByParent.set(pKey, []);
+            childrenByParent.get(pKey).push(fol._id);
+          }
+        }
+
+        const collectedIds = new Set();
+        const queue = [];
+        for (const fId of validFolderIds) {
+          const fStr = String(fId);
+          if (trashedFolderIdSet.has(fStr) && !collectedIds.has(fStr)) {
+            collectedIds.add(fStr);
+            queue.push(fStr);
+          }
+        }
+        let cursor = 0;
+        while (cursor < queue.length) {
+          const curr = queue[cursor++];
+          const kids = childrenByParent.get(curr) || [];
+          for (const kid of kids) {
+            const kidStr = String(kid);
+            if (!collectedIds.has(kidStr)) {
+              collectedIds.add(kidStr);
+              queue.push(kidStr);
+            }
+          }
+        }
+
+        uniqueFolderObjectIds = toValidObjectIds(Array.from(collectedIds));
+        uniqueFolderStringIds = uniqueFolderObjectIds.map((id) => String(id));
+        foldersToDelete = uniqueFolderObjectIds.map((_id) => ({ _id }));
       }
-      const uniqueFolderObjectIds = toValidObjectIds(allFolderObjectIds);
-      const uniqueFolderStringIds = uniqueFolderObjectIds.map((id) => String(id));
 
       const fileConditions = [];
       if (validFileIds.length > 0) {
@@ -2455,72 +2672,96 @@ const handleBinPermanentDelete = async (req, res) => {
 
       filesToDelete = await File.find({
         $and: [userMatch, { isTrash: true }, { $or: fileConditions }],
-      }).select('_id s3Key thumbnailKey size').lean();
-
-      if (uniqueFolderObjectIds.length > 0) {
-        foldersToDelete = await Folder.find({
-          _id: { $in: uniqueFolderObjectIds },
-          ...userMatch,
-          isTrash: true,
-        }).select('_id').lean();
-      }
+      })
+        .select('_id s3Key key location thumbnailKey size')
+        .lean();
     }
 
-    // 1. Collect all S3 / B2 keys to permanently erase
-    const keysToPurge = filesToDelete
-      .flatMap((f) => [f.s3Key, f.thumbnailKey])
-      .filter(Boolean);
-
-    if (keysToPurge.length > 0) {
-      try {
-        await permanentlyDeleteS3Keys(keysToPurge, rawUserId);
-      } catch (s3Err) {
-        console.warn('[Bin Permanent Delete S3 Warning]:', s3Err.message);
-      }
+    // 1. Collect normalized target keys (uploads + thumbnails) before deleting DB documents
+    const keysToDelete = [];
+    for (const f of filesToDelete) {
+      const primaryKey = resolveS3FileKey(f) || f.s3Key || f.key;
+      if (primaryKey) keysToDelete.push(primaryKey);
+      if (f.thumbnailKey) keysToDelete.push(f.thumbnailKey);
     }
 
-    // 2. Sum freed bytes
-    const freedBytes = filesToDelete.reduce((sum, f) => sum + (f.size || 0), 0);
-
-    // 3. Delete records from MongoDB
+    // 2. Execute bulk MongoDB deletes & Share cleanup in parallel
+    const freedBytes = filesToDelete.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
     const fileIdsToDelete = filesToDelete.map((f) => f._id);
     const folderIdsToDelete = foldersToDelete.map((f) => f._id);
 
+    const dbOps = [];
     if (fileIdsToDelete.length > 0) {
-      await File.deleteMany({ _id: { $in: fileIdsToDelete } });
-      await Share.deleteMany({ itemType: 'file', itemId: { $in: fileIdsToDelete } });
+      dbOps.push(
+        File.deleteMany({ _id: { $in: fileIdsToDelete } }),
+        Share.deleteMany({ itemType: 'file', itemId: { $in: fileIdsToDelete } })
+      );
     }
     if (folderIdsToDelete.length > 0) {
-      await Folder.deleteMany({ _id: { $in: folderIdsToDelete } });
-      await Share.deleteMany({ itemType: 'folder', itemId: { $in: folderIdsToDelete } });
+      dbOps.push(
+        Folder.deleteMany({ _id: { $in: folderIdsToDelete } }),
+        Share.deleteMany({ itemType: 'folder', itemId: { $in: folderIdsToDelete } })
+      );
+    }
+    if (dbOps.length > 0) {
+      await Promise.all(dbOps);
     }
 
-    // 4. Decrement user.storageUsed
-    if (freedBytes > 0) {
-      const u = await User.findById(rawUserId);
-      if (u) {
-        u.storageUsed = Math.max(0, (u.storageUsed || 0) - freedBytes);
-        await u.save();
-      }
-    }
+    // 3. Recalculate exact non-negative storageUsed from remaining active vault files
+    const storageAgg = await File.aggregate([
+      {
+        $match: {
+          ...userMatch,
+          ...(emptyAll ? { isTrash: { $ne: true } } : {}),
+          securityStatus: { $nin: ['threat_purged', 'pending_scan'] },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: { $ifNull: ['$size', 0] } },
+        },
+      },
+    ]);
+    const storageUsed = Math.max(0, Number(storageAgg[0]?.total) || 0);
+    await User.findByIdAndUpdate(rawUserId, { $set: { storageUsed } });
 
-    return res.status(200).json({
+    // 4. Send 200 OK strictly BEFORE kicking off background version-aware B2 purge
+    console.log('[Bin Permanent Delete]', {
+      deletedFiles: fileIdsToDelete.length,
+      deletedFolders: folderIdsToDelete.length,
+      freedBytes,
+      elapsedMs: Date.now() - reqStartedAt,
+    });
+    res.status(200).json({
       success: true,
-      message: 'Items permanently deleted',
+      message: 'Bin emptied',
       deletedFiles: fileIdsToDelete.length,
       deletedFolders: folderIdsToDelete.length,
       deletedCount: fileIdsToDelete.length + folderIdsToDelete.length,
       freedBytes,
+      storageUsed,
     });
+
+    if (keysToDelete.length > 0) {
+      setImmediate(() => {
+        permanentlyPurgeKeysFromB2(rawUserId, keysToDelete).catch((err) => {
+          console.warn('[B2 Background Purge]', err.message);
+        });
+      });
+    }
+    return undefined;
   } catch (err) {
     console.error('Permanent delete error:', err);
-    return res.status(500).json({ error: 'Failed to permanently delete items' });
+    if (!res.headersSent) {
+      return res.status(500).json({ error: 'Failed to permanently delete items' });
+    }
+    return undefined;
   }
 };
 
 router.get('/bin', authMiddleware, handleGetBin);
 router.post('/bin/restore', authMiddleware, handleBinRestore);
-router.delete('/bin/permanent', authMiddleware, handleBinPermanentDelete);
 router.post('/restore-batch', authMiddleware, handleBinRestore);
 router.post('/batch-restore', authMiddleware, handleBinRestore);
 
