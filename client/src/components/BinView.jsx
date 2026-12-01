@@ -725,7 +725,7 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
           onClick={() => !actionLoading && setModal(null)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#1e1f20] border border-neutral-200 dark:border-zinc-800 p-5 sm:p-6 shadow-2xl space-y-4 animate-in zoom-in-95 duration-150 text-left"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#1e1f20] border border-neutral-200 dark:border-zinc-800 p-5 sm:p-6 shadow-2xl space-y-4 animate-in zoom-in-95 duration-150 text-left overflow-hidden"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
@@ -736,11 +736,14 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-base sm:text-lg font-bold text-neutral-900 dark:text-white leading-tight">
+                <h3
+                  className="text-base sm:text-lg font-bold text-neutral-900 dark:text-white leading-tight break-words [overflow-wrap:anywhere] line-clamp-2"
+                  title={modal.type === 'delete_single' ? (modal.target?.name || modal.target?.originalName) : undefined}
+                >
                   {modal.type === 'empty'
                     ? 'Empty Bin Forever?'
                     : modal.type === 'delete_single'
-                    ? `Permanently delete "${modal.target?.name}"?`
+                    ? `Permanently delete "${modal.target?.name || modal.target?.originalName || 'item'}"?`
                     : `Permanently delete ${totalSelected} items?`}
                 </h3>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 leading-relaxed">
@@ -804,7 +807,7 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
           onClick={() => !actionLoading && setModal(null)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#1e1f20] border border-neutral-200 dark:border-zinc-800 p-5 sm:p-6 shadow-2xl space-y-4 animate-in zoom-in-95 duration-150 text-left"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#1e1f20] border border-neutral-200 dark:border-zinc-800 p-5 sm:p-6 shadow-2xl space-y-4 animate-in zoom-in-95 duration-150 text-left overflow-hidden"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
@@ -815,7 +818,7 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
                 <RotateCcw className="w-5 h-5" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-base sm:text-lg font-bold text-neutral-900 dark:text-white leading-tight">
+                <h3 className="text-base sm:text-lg font-bold text-neutral-900 dark:text-white leading-tight break-words [overflow-wrap:anywhere] line-clamp-2">
                   Restore all items from Bin?
                 </h3>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 leading-relaxed">
