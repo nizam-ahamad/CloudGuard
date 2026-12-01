@@ -23,7 +23,111 @@ import DeleteConfirmModal from '../components/DeleteConfirmModal';
 import { API_BASE_URL } from '../config';
 import { getCachedAccessUrl, fetchAccessUrl, prefetchAccessUrl } from '../utils/accessUrlCache';
 import { isHeicFile } from '../utils/thumbnailHelper';
-import { HeicPreviewImage, preloadMediaItem, prefetchMediaUrl, getCachedPreviewEntry, putCachedPreviewEntry, PreviewVideo } from '../components/FilePreviewModal';
+import { HeicPreviewImage, preloadMediaItem, prefetchMediaUrl, getCachedPreviewEntry, putCachedPreviewEntry } from '../components/FilePreviewModal';
+
+/**
+ * Isolated lightbox <video> player so parent polling or hover state changes never reset Chrome's media buffer mid-stream.
+ */
+const MemoizedLightboxVideo = React.memo(
+  function MemoizedLightboxVideo({ src, poster, className, crossOrigin, onReady, onError }) {
+    const videoRef = useRef(null);
+
+    useEffect(() => {
+      const videoEl = videoRef.current;
+      return () => {
+        if (videoEl) {
+          try {
+            videoEl.pause();
+            videoEl.removeAttribute('src');
+            videoEl.load();
+          } catch (_) {}
+        }
+      };
+    }, [src]);
+
+    return (
+      <video
+        ref={videoRef}
+        src={src}
+        poster={poster || undefined}
+        controls
+        playsInline
+        preload="auto"
+        crossOrigin={crossOrigin}
+        onLoadedData={(e) => {
+          onReady?.();
+          const p = e.currentTarget.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }}
+        onCanPlay={() => onReady?.()}
+        onPlaying={() => onReady?.()}
+        onError={onError}
+        className={className}
+      >
+        Your browser does not support the video tag.
+      </video>
+    );
+  },
+  (prev, next) => prev.src === next.src && prev.poster === next.poster
+);
+
+function PhotosLightboxVideo({ src, poster, onDownload }) {
+  const [isLoading, setIsLoading] = useState(true);
+  const [hasError, setHasError] = useState(false);
+
+  const crossOrigin =
+    typeof src === 'string' &&
+    (src.startsWith('https://files.cloudguard.site') || src.includes('files.cloudguard.site'))
+      ? 'use-credentials'
+      : undefined;
+
+  if (hasError) {
+    return (
+      <div className="relative z-10 max-w-sm w-full mx-auto rounded-2xl bg-white/90 dark:bg-neutral-900/90 backdrop-blur-xl border border-neutral-200 dark:border-neutral-800 p-6 text-center shadow-2xl flex flex-col items-center gap-3 text-neutral-800 dark:text-neutral-200">
+        <span className="material-symbols-outlined text-4xl text-amber-500 dark:text-amber-400">videocam_off</span>
+        <p className="text-sm font-medium text-neutral-800 dark:text-neutral-200">
+          This video format couldn&apos;t stream inline
+        </p>
+        {typeof onDownload === 'function' && (
+          <button
+            type="button"
+            onClick={onDownload}
+            className="mt-1 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            <span>Download Video</span>
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative flex items-center justify-center w-full h-full">
+      <MemoizedLightboxVideo
+        key={src}
+        src={src}
+        poster={poster}
+        crossOrigin={crossOrigin}
+        onReady={() => {
+          setIsLoading(false);
+          setHasError(false);
+        }}
+        onError={() => {
+          setIsLoading(false);
+          setHasError(true);
+        }}
+        className="max-h-[80vh] w-auto max-w-full rounded-lg shadow-2xl bg-black"
+      />
+      {isLoading && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white pointer-events-none z-20">
+          <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
+          <span className="text-xs font-medium drop-shadow">Loading video...</span>
+        </div>
+      )}
+    </div>
+  );
+}
 
 // --------------------------------------------------------------------------
 // MODULE-LEVEL CACHES: Persist across tab switching to prevent network refetching
@@ -1453,13 +1557,11 @@ export default function PhotosView({ token: propToken }) {
           <div className="max-w-5xl max-h-[82vh] w-full flex items-center justify-center p-2">
             {(currentPreviewItem.mediaType === 'video' || currentPreviewItem.mimeType?.startsWith('video/') || currentPreviewItem.name?.match(/\.(mp4|webm|mov|mkv)$/i)) ? (
               (fullMediaUrl || currentPreviewItem.url) ? (
-                <PreviewVideo
+                <PhotosLightboxVideo
                   key={fullMediaUrl || currentPreviewItem.url}
                   src={fullMediaUrl || currentPreviewItem.url}
-                  posterUrl={currentPreviewItem.thumbnailUrl || currentPreviewItem.thumbnail || undefined}
                   poster={currentPreviewItem.thumbnailUrl || currentPreviewItem.thumbnail || undefined}
-                  playsInline
-                  className="max-h-[80vh] w-auto max-w-full rounded-lg shadow-2xl bg-black"
+                  onDownload={(e) => handleDownloadMedia(currentPreviewItem, e)}
                 />
               ) : (
                 <div className="relative flex items-center justify-center max-h-[80vh] w-full min-h-[300px]">

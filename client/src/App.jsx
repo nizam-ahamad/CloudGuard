@@ -541,6 +541,52 @@ function DocxPreviewModalInner({ previewFile, previewUrl, closePreview, handleDo
 }
 
 /**
+ * Isolated lightbox <video> player so parent polling or hover state changes never reset Chrome's media buffer mid-stream.
+ */
+const MemoizedLightboxVideo = React.memo(
+  function MemoizedLightboxVideo({ src, poster, className, crossOrigin, onReady, onError }) {
+    const videoRef = useRef(null);
+
+    useEffect(() => {
+      const videoEl = videoRef.current;
+      return () => {
+        if (videoEl) {
+          try {
+            videoEl.pause();
+            videoEl.removeAttribute('src');
+            videoEl.load();
+          } catch (_) {}
+        }
+      };
+    }, [src]);
+
+    return (
+      <video
+        ref={videoRef}
+        src={src}
+        poster={poster || undefined}
+        controls
+        playsInline
+        preload="auto"
+        crossOrigin={crossOrigin}
+        onLoadedData={(e) => {
+          onReady?.();
+          const p = e.currentTarget.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }}
+        onCanPlay={() => onReady?.()}
+        onPlaying={() => onReady?.()}
+        onError={onError}
+        className={className}
+      >
+        Your browser does not support the video tag.
+      </video>
+    );
+  },
+  (prev, next) => prev.src === next.src && prev.poster === next.poster
+);
+
+/**
  * Unified Media & Document File Preview Modal for My Files, Recents, and Bin
  * Matches PhotosView.jsx mobile header geometry, pinned controls, blurred video posters, and single loader.
  */
@@ -555,7 +601,6 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
   const [mediaLoaded, setMediaLoaded] = useState(false);
   const [isVideoLoading, setIsVideoLoading] = useState(true);
   const [videoError, setVideoError] = useState(false);
-  const videoRef = useRef(null);
 
   const fileExt = (previewFile.type || (previewFile.name || '').split('.').pop() || '').toLowerCase();
   const isVideo = Boolean(
@@ -602,21 +647,6 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
     setIsVideoLoading(true);
     setVideoError(false);
   }, [previewFile?._id || previewFile?.id, targetUrl]);
-
-  useEffect(() => {
-    if (!isVideo || !targetUrl) return undefined;
-
-    const videoEl = videoRef.current;
-    return () => {
-      if (videoEl) {
-        try {
-          videoEl.pause();
-          videoEl.removeAttribute('src');
-          videoEl.load();
-        } catch (_) {}
-      }
-    };
-  }, [isVideo, targetUrl]);
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -728,25 +758,12 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
               ) : (
                 <div className="relative flex items-center justify-center w-full h-full">
                   {targetUrl && (
-                    <video
-                      ref={videoRef}
+                    <MemoizedLightboxVideo
+                      key={targetUrl}
                       src={targetUrl}
                       poster={displayThumbnail || undefined}
-                      controls
-                      playsInline
-                      preload="metadata"
                       crossOrigin={typeof targetUrl === 'string' && (targetUrl.startsWith('https://files.cloudguard.site') || targetUrl.includes('files.cloudguard.site')) ? 'use-credentials' : undefined}
-                      onLoadedData={(e) => {
-                        setIsVideoLoading(false);
-                        setVideoError(false);
-                        const p = e.currentTarget.play();
-                        if (p && typeof p.catch === 'function') p.catch(() => {});
-                      }}
-                      onCanPlay={() => {
-                        setIsVideoLoading(false);
-                        setVideoError(false);
-                      }}
-                      onPlaying={() => {
+                      onReady={() => {
                         setIsVideoLoading(false);
                         setVideoError(false);
                       }}
@@ -755,9 +772,7 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
                         setVideoError(true);
                       }}
                       className="max-h-[75vh] w-auto max-w-full rounded-lg shadow-2xl bg-black relative z-10"
-                    >
-                      Your browser does not support the video tag.
-                    </video>
+                    />
                   )}
 
                   {isVideoLoading && (
