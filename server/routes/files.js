@@ -633,20 +633,22 @@ router.get('/cleaner', authMiddleware, async (req, res) => {
     const groupedFileIds = new Set();
     const duplicateGroups = [];
 
-    // Pass 1: Exact Content Hash (catches renamed duplicates like "file (2).mp4" vs "file (3).mp4")
+    // Pass 1: Exact Content Hash + Byte Size (catches renamed duplicates while preventing >50 MB prefix collisions)
     const shaBuckets = new Map();
     for (const fileDoc of activeFiles) {
       if (typeof fileDoc.sha256 === 'string' && fileDoc.sha256.trim()) {
         const hashKey = fileDoc.sha256.trim().toLowerCase();
-        if (!shaBuckets.has(hashKey)) {
-          shaBuckets.set(hashKey, []);
+        const compositeKey = `${hashKey}::${Number(fileDoc.size)}`;
+        if (!shaBuckets.has(compositeKey)) {
+          shaBuckets.set(compositeKey, []);
         }
-        shaBuckets.get(hashKey).push(fileDoc);
+        shaBuckets.get(compositeKey).push(fileDoc);
       }
     }
 
-    for (const [hashKey, bucketItems] of shaBuckets.entries()) {
+    for (const [compositeKey, bucketItems] of shaBuckets.entries()) {
       if (bucketItems.length >= 2) {
+        const hashKey = compositeKey.split('::')[0];
         for (const item of bucketItems) {
           groupedFileIds.add(String(item._id));
         }
@@ -1839,10 +1841,24 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
     if (!file) return res.status(404).json({ error: 'File record not found' });
     if (!file.s3Key) return res.status(400).json({ error: 'File storage key not found' });
 
+    const normalizedSha256 =
+      typeof sha256 === 'string' && /^[a-f0-9]{64}$/i.test(sha256.trim())
+        ? sha256.trim().toLowerCase()
+        : '';
+    if (normalizedSha256) {
+      file.sha256 = normalizedSha256;
+    }
+
     const bucket = process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME || process.env.AWS_S3_BUCKET_NAME;
 
     // 1. Idempotency Guard: If already clean & non-malicious, return immediately without re-scanning or double-incrementing quota
     if (file.securityStatus === 'clean' && !file.isMalicious) {
+      if (normalizedSha256) {
+        await File.updateOne(
+          buildTenantQuery(rawUserId, { _id: file._id, $or: [{ sha256: null }, { sha256: { $exists: false } }] }),
+          { $set: { sha256: normalizedSha256 } }
+        );
+      }
       const enrichedClean = await attachSignedThumbnailUrl(file, req, rawUserId, bucket);
       return res.status(200).json({ success: true, isMalicious: false, file: enrichedClean });
     }
@@ -1929,8 +1945,8 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
 
     file.size = actualBytes;
 
-    if (typeof sha256 === 'string' && /^[a-f0-9]{64}$/i.test(sha256.trim())) {
-      file.sha256 = sha256.trim().toLowerCase();
+    if (normalizedSha256) {
+      file.sha256 = normalizedSha256;
     }
 
     // Normalize generic octet-stream MIME type for known image extensions (.heic, .heif, .avif, etc.)
@@ -1960,11 +1976,7 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
       }
     }
 
-    const normalizedHash =
-      file.sha256 ||
-      (typeof sha256 === 'string' && /^[a-f0-9]{64}$/i.test(sha256.trim())
-        ? sha256.trim().toLowerCase()
-        : '');
+    const normalizedHash = file.sha256 || normalizedSha256;
 
     // 0. STRICT CRYPTOGRAPHIC WHITELIST: Antigravity ONLY via verified SHA-256
     if (normalizedHash && ANTIGRAVITY_HASH_WHITELIST.has(normalizedHash)) {

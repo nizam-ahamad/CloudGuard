@@ -1514,11 +1514,7 @@ export function UploadProvider({ children }) {
         statusLabel: 'Assembling vault blocks...',
       });
 
-      const hashPromise = computeFileSHA256(file);
-      const sha256 = await Promise.race([
-        hashPromise,
-        new Promise((resolve) => setTimeout(() => resolve(null), 500)),
-      ]).catch(() => null);
+      const sha256 = await computeFileSHA256(file).catch(() => null);
 
       // 3. Complete multipart assembly on S3 / Backblaze B2 with offline-aware retry
       let completeAttempt = 0;
@@ -2026,10 +2022,7 @@ export function UploadProvider({ children }) {
         fileId = ticket.fileId;
         s3Key = ticket.s3Key;
 
-        sha256 = await Promise.race([
-          hashPromise,
-          new Promise((resolve) => setTimeout(() => resolve(null), 500)),
-        ]).catch(() => null);
+        sha256 = await hashPromise.catch(() => null);
 
         s3Uploaded = true;
         updateItem(id, { ticket, s3Uploaded: true, sha256, thumbnail });
