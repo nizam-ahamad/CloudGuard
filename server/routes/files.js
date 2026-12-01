@@ -9,6 +9,7 @@ const {
   GetObjectCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
+  ListObjectVersionsCommand,
   HeadObjectCommand,
   CreateMultipartUploadCommand,
   UploadPartCommand,
@@ -21,6 +22,7 @@ const User = require('../models/User');
 const File = require('../models/File');
 const Folder = require('../models/Folder');
 const Share = require('../models/Share');
+const { checkRecipientShareAccess } = require('./shares');
 const { buildTenantQuery } = require('../utils/tenantQuery');
 const { permanentlyDeleteS3Keys, purgeAllVersionsUnderPrefix } = require('../utils/s3Delete');
 const { applyCdnToUrl } = require('../utils/cdnHelper');
@@ -389,6 +391,112 @@ async function checkMalwareBazaarNode(sha256) {
   return { isMalicious: false };
 }
 
+const MAX_ZIP_PROXY_BYTES = 50 * 1024 * 1024; // 50 MB hard cap for zero-RAM CORS pipe fallback
+
+function resolveS3FileKey(file) {
+  let targetKey = file?.s3Key || file?.key;
+  if (!targetKey && file?.location) {
+    try {
+      const urlObj = new URL(file.location);
+      targetKey = decodeURIComponent(urlObj.pathname.substring(1).replace(/\+/g, '%20'));
+    } catch (e) {}
+  }
+  return targetKey || null;
+}
+
+/**
+ * Resolves a non-trashed file for either its owner or an active shared recipient
+ * (direct file share or inherited ancestor folder share), enforcing recipient subscription gating.
+ */
+async function resolveAccessibleFileForUser(rawUserId, fileId) {
+  const userIdObj = mongoose.Types.ObjectId.isValid(rawUserId)
+    ? new mongoose.Types.ObjectId(rawUserId)
+    : rawUserId;
+
+  // Match either user or userId to resolve 404 on existing test files
+  let file = await File.findOne({
+    _id: fileId,
+    isTrash: { $ne: true },
+    $or: [
+      { userId: userIdObj },
+      { user: userIdObj },
+      { userId: String(rawUserId) },
+      { user: String(rawUserId) },
+    ],
+  }).lean();
+
+  let isSharedRecipientAccess = false;
+  if (!file && mongoose.Types.ObjectId.isValid(String(fileId))) {
+    const candidate = await File.findOne({
+      _id: fileId,
+      isTrash: { $ne: true },
+      isDeleted: { $ne: true },
+    }).lean();
+
+    if (candidate) {
+      const directShare = await Share.findOne({
+        recipientId: rawUserId,
+        itemType: 'file',
+        itemId: candidate._id,
+      }).lean();
+
+      if (directShare) {
+        file = candidate;
+        isSharedRecipientAccess = true;
+      } else {
+        // Walk up ancestor folders to verify active inherited folder share
+        let currentFolderId = candidate.folderId || candidate.folder || null;
+        const visited = new Set();
+        let depth = 0;
+        while (currentFolderId && depth < 50) {
+          const folderIdStr = String(currentFolderId);
+          if (visited.has(folderIdStr) || !mongoose.Types.ObjectId.isValid(folderIdStr)) break;
+          visited.add(folderIdStr);
+          depth++;
+
+          const folder = await Folder.findById(folderIdStr)
+            .select('_id parentId parentFolder isTrash')
+            .lean();
+          if (!folder || folder.isTrash === true) break;
+
+          const folderShare = await Share.findOne({
+            recipientId: rawUserId,
+            itemType: 'folder',
+            itemId: folder._id,
+          }).lean();
+
+          if (folderShare) {
+            file = candidate;
+            isSharedRecipientAccess = true;
+            break;
+          }
+          currentFolderId = folder.parentId || folder.parentFolder || null;
+        }
+      }
+    }
+  }
+
+  if (!file) {
+    return { file: null, isSharedRecipientAccess: false, accessGateError: null };
+  }
+
+  if (isSharedRecipientAccess) {
+    const recipientUser = await User.findById(rawUserId)
+      .select('plan trialExpiresAt subscription')
+      .lean();
+    const accessGate = checkRecipientShareAccess(recipientUser);
+    if (!accessGate.allowed) {
+      return {
+        file: null,
+        isSharedRecipientAccess: true,
+        accessGateError: { status: accessGate.status, error: accessGate.error, code: accessGate.code },
+      };
+    }
+  }
+
+  return { file, isSharedRecipientAccess, accessGateError: null };
+}
+
 // -------------------------------------------------------------
 // 1. SECURE FILE ACCESS / PREVIEW URL (Fixes 404 on /:id/access)
 // -------------------------------------------------------------
@@ -396,21 +504,18 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
   try {
     const rawUserId = req.user.id || req.user._id || req.user.userId;
     attachVaultEdgeCookie(res, rawUserId);
-    const userIdObj = mongoose.Types.ObjectId.isValid(rawUserId)
-      ? new mongoose.Types.ObjectId(rawUserId)
-      : rawUserId;
 
-    // Match either user or userId to resolve 404 on existing test files
-    const file = await File.findOne({
-      _id: req.params.id,
-      isTrash: { $ne: true },
-      $or: [
-        { userId: userIdObj },
-        { user: userIdObj },
-        { userId: String(rawUserId) },
-        { user: String(rawUserId) },
-      ],
-    }).lean();
+    const { file, isSharedRecipientAccess, accessGateError } = await resolveAccessibleFileForUser(
+      rawUserId,
+      req.params.id
+    );
+
+    if (accessGateError) {
+      return res.status(accessGateError.status).json({
+        error: accessGateError.error,
+        code: accessGateError.code,
+      });
+    }
 
     if (!file) {
       return res.status(404).json({ error: 'File not found or unauthorized' });
@@ -420,13 +525,7 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
       return res.status(403).json({ error: 'Access denied: File flagged as threat.' });
     }
 
-    let targetKey = file.s3Key || file.key;
-    if (!targetKey && file.location) {
-      try {
-        const urlObj = new URL(file.location);
-        targetKey = decodeURIComponent(urlObj.pathname.substring(1).replace(/\+/g, '%20'));
-      } catch (e) {}
-    }
+    const targetKey = resolveS3FileKey(file);
 
     if (!targetKey) {
       return res.status(400).json({ error: 'S3 Key missing' });
@@ -435,7 +534,7 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
     const isDownload = req.query.download === 'true';
     const cacheKey = `${file._id}:${targetKey}`;
 
-    if (!isDownload) {
+    if (!isDownload && !isSharedRecipientAccess) {
       const cached = accessUrlCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now()) {
         return res.json({
@@ -466,7 +565,8 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
     // Presigned GET expiry: 60s for explicit download, 300s (5m) for preview
     const expiresIn = isDownload ? 60 : 300;
     const rawUrl = await getSignedUrl(s3Client, command, { expiresIn });
-    const accessUrl = formatCdnDownloadUrl(rawUrl, req, rawUserId);
+    // Shared recipients must receive direct presigned B2 URLs (cg_vault_session isolates CDN paths per tenant)
+    const accessUrl = isSharedRecipientAccess ? rawUrl : formatCdnDownloadUrl(rawUrl, req, rawUserId);
 
     let thumbnailUrl = null;
     if (file.thumbnailKey && bucket) {
@@ -479,13 +579,13 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
           }),
           { expiresIn: 300 }
         );
-        thumbnailUrl = formatCdnDownloadUrl(thumbUrl, req, rawUserId);
+        thumbnailUrl = isSharedRecipientAccess ? thumbUrl : formatCdnDownloadUrl(thumbUrl, req, rawUserId);
       } catch (e) {
         console.warn(`Failed to sign thumbnail URL in access for ${file.name}:`, e.message);
       }
     }
 
-    if (!isDownload) {
+    if (!isDownload && !isSharedRecipientAccess) {
       accessUrlCache.set(cacheKey, {
         url: accessUrl,
         thumbnailUrl,
@@ -515,6 +615,93 @@ router.get('/:id/access', authMiddleware, async (req, res) => {
   } catch (err) {
     console.error('Error generating access URL:', err);
     return res.status(500).json({ error: 'Failed to generate secure access URL' });
+  }
+});
+
+// -------------------------------------------------------------
+// 1b. ZERO-RAM ZIP STREAM FALLBACK (CORS fallback for localhost / browser fetch)
+// -------------------------------------------------------------
+router.get('/:id/stream-zip', authMiddleware, async (req, res) => {
+  try {
+    const rawUserId = req.user.id || req.user._id || req.user.userId;
+    const { file, accessGateError } = await resolveAccessibleFileForUser(rawUserId, req.params.id);
+
+    if (accessGateError) {
+      return res.status(accessGateError.status).json({
+        error: accessGateError.error,
+        code: accessGateError.code,
+      });
+    }
+
+    if (!file) {
+      return res.status(404).json({ error: 'File not found or unauthorized' });
+    }
+
+    if (file.isMalicious || file.securityStatus === 'threat_purged') {
+      return res.status(403).json({ error: 'Access denied: File flagged as threat.' });
+    }
+
+    if ((Number(file.size) || 0) > MAX_ZIP_PROXY_BYTES) {
+      return res.status(413).json({
+        error: 'Archive exceeds 50 MB inline preview limit. Download the file directly.',
+      });
+    }
+
+    const targetKey = resolveS3FileKey(file);
+    if (!targetKey) {
+      return res.status(400).json({ error: 'S3 Key missing' });
+    }
+
+    const bucket =
+      process.env.AWS_S3_BUCKET ||
+      process.env.AWS_BUCKET_NAME ||
+      process.env.AWS_S3_BUCKET_NAME ||
+      process.env.B2_BUCKET_NAME;
+
+    if (!bucket) {
+      return res.status(500).json({ error: 'Storage bucket not configured' });
+    }
+
+    const s3Response = await s3Client.send(
+      new GetObjectCommand({
+        Bucket: bucket,
+        Key: targetKey,
+      })
+    );
+
+    const bodyStream = s3Response?.Body;
+    if (!bodyStream || typeof bodyStream.pipe !== 'function') {
+      return res.status(502).json({ error: 'Invalid archive stream returned by storage' });
+    }
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Cache-Control', 'no-store');
+    if (Number.isFinite(s3Response.ContentLength)) {
+      res.setHeader('Content-Length', String(s3Response.ContentLength));
+    }
+
+    const cleanupStream = () => {
+      try {
+        bodyStream.destroy?.();
+      } catch (_) {}
+    };
+
+    req.on('close', cleanupStream);
+    bodyStream.on('error', (streamErr) => {
+      console.error('[stream-zip] Upstream B2 stream error:', streamErr);
+      if (!res.headersSent) {
+        return res.status(502).json({ error: 'Failed to stream archive' });
+      }
+      res.destroy(streamErr);
+    });
+
+    return bodyStream.pipe(res);
+  } catch (err) {
+    console.error('[stream-zip] Error streaming archive:', err);
+    if (!res.headersSent) {
+      return res.status(500).json({ error: 'Failed to stream archive' });
+    }
+    return undefined;
   }
 });
 
@@ -1250,6 +1437,81 @@ const handleCancelUpload = async (req, res) => {
 router.post('/cancel-upload', authMiddleware, handleCancelUpload);
 router.post('/multipart/abort', authMiddleware, handleCancelUpload);
 
+// POST /api/files/refresh-presigned-url — Re-sign single-PUT upload URL after offline recovery
+router.post('/refresh-presigned-url', authMiddleware, async (req, res) => {
+  try {
+    const { fileId } = req.body;
+    const userId = req.user.id || req.user._id;
+
+    if (!fileId) {
+      return res.status(400).json({ error: 'fileId is required' });
+    }
+    if (!mongoose.Types.ObjectId.isValid(String(fileId))) {
+      return res.status(400).json({ error: 'Invalid fileId' });
+    }
+
+    const file = await File.findOne({ _id: fileId, userId, securityStatus: 'pending_scan' }).lean();
+    if (!file) {
+      return res.status(404).json({ error: 'Pending upload record not found or already finalized' });
+    }
+
+    const bucket = process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME || process.env.AWS_S3_BUCKET_NAME;
+    const command = new PutObjectCommand({
+      Bucket: bucket,
+      Key: file.s3Key,
+      ContentType: file.mimeType || 'application/octet-stream',
+    });
+
+    const presignedUrl = await getSignedUrl(s3Client, command, { expiresIn: 900 });
+    return res.status(200).json({
+      presignedUrl,
+      fileId: file._id,
+      s3Key: file.s3Key,
+    });
+  } catch (err) {
+    console.error('[Refresh Presigned URL Error]:', err.message || err);
+    return res.status(502).json({ error: 'Failed to refresh presigned upload URL' });
+  }
+});
+
+// POST /api/files/multipart/refresh-part-url — Re-sign individual multipart chunk URL after offline recovery
+router.post('/multipart/refresh-part-url', authMiddleware, async (req, res) => {
+  try {
+    const { fileId, s3Key, uploadId, partNumber } = req.body;
+    const userId = req.user.id || req.user._id;
+    const parsedPartNumber = Number(partNumber);
+
+    if (!fileId || !s3Key || !uploadId || partNumber === undefined || partNumber === null || partNumber === '' || Number.isNaN(parsedPartNumber) || parsedPartNumber < 1 || parsedPartNumber > 10000) {
+      return res.status(400).json({ error: 'Missing or invalid multipart part refresh parameters' });
+    }
+    if (!mongoose.Types.ObjectId.isValid(String(fileId))) {
+      return res.status(400).json({ error: 'Invalid fileId' });
+    }
+
+    const file = await File.findOne({ _id: fileId, userId, s3Key, securityStatus: 'pending_scan' }).lean();
+    if (!file) {
+      return res.status(404).json({ error: 'Pending multipart upload record not found' });
+    }
+
+    const bucket = process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME || process.env.AWS_S3_BUCKET_NAME;
+    const partCmd = new UploadPartCommand({
+      Bucket: bucket,
+      Key: file.s3Key,
+      UploadId: uploadId,
+      PartNumber: parsedPartNumber,
+    });
+
+    const signedUrl = await getSignedUrl(s3Client, partCmd, { expiresIn: 14400 });
+    return res.status(200).json({
+      partNumber: parsedPartNumber,
+      signedUrl,
+    });
+  } catch (err) {
+    console.error('[Refresh Multipart Part URL Error]:', err.message || err);
+    return res.status(502).json({ error: 'Failed to refresh multipart part URL' });
+  }
+});
+
 // -------------------------------------------------------------
 // 4. FINALIZE UPLOAD & THREAT AUTO-DELETE PIPELINE
 // -------------------------------------------------------------
@@ -1603,7 +1865,7 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
       console.log(`[CloudGuard Threat Alert] Purging malicious object from S3: ${file.s3Key} (${threatReason})`);
 
       try {
-        await permanentlyDeleteS3Keys([file.s3Key, file.thumbnailKey].filter(Boolean), rawUserId);
+        await permanentlyPurgeKeysFromB2(rawUserId, [file.s3Key, file.thumbnailKey]);
       } catch (delErr) {
         console.error('[S3 Delete Error]:', delErr.message);
       }
@@ -1773,6 +2035,9 @@ const handleSingleFileDelete = async (req, res) => {
   }
 };
 
+router.delete('/permanent', authMiddleware, (req, res, next) => handleBinPermanentDelete(req, res, next));
+router.delete('/bin/permanent', authMiddleware, (req, res, next) => handleBinPermanentDelete(req, res, next));
+router.post('/bin/permanent', authMiddleware, (req, res, next) => handleBinPermanentDelete(req, res, next));
 router.delete('/:id', authMiddleware, handleSingleFileDelete);
 
 // -------------------------------------------------------------
@@ -2139,24 +2404,197 @@ const handleBinRestore = async (req, res) => {
 };
 
 /**
- * DELETE /api/files/bin/permanent
- * Permanently deletes items from Backblaze B2, drops MongoDB docs, and decrements quota
+ * Version-aware Backblaze B2 / S3 purge helper.
+ * Enumerates versions and delete markers under tenant-scoped prefixes via ListObjectVersionsCommand
+ * and batch-deletes `{ Key, VersionId }` pairs in chunks of 1,000 so zero 0-byte Hide Markers remain.
+ */
+async function permanentlyPurgeKeysFromB2(userId, rawKeys) {
+  const bucket =
+    process.env.AWS_S3_BUCKET ||
+    process.env.AWS_BUCKET_NAME ||
+    process.env.AWS_S3_BUCKET_NAME ||
+    process.env.B2_BUCKET_NAME;
+
+  if (!userId || !bucket || !Array.isArray(rawKeys) || rawKeys.length === 0) return;
+
+  const userIdStr = String(userId);
+  const userPrefix = `uploads/${userIdStr}/`;
+  const thumbPrefix = `thumbnails/${userIdStr}/`;
+
+  const targetKeys = new Set();
+  for (const item of rawKeys) {
+    let rawKey = '';
+    if (typeof item === 'string') {
+      rawKey = item;
+    } else if (item && typeof item === 'object') {
+      rawKey = item.Key || resolveS3FileKey(item) || item.s3Key || item.key || '';
+    }
+    const normalized = typeof rawKey === 'string' ? rawKey.trim().replace(/^\/+/, '') : '';
+    if (normalized && (normalized.startsWith(userPrefix) || normalized.startsWith(thumbPrefix))) {
+      targetKeys.add(normalized);
+    }
+  }
+
+  if (targetKeys.size === 0) return;
+
+  const activePrefixes = [];
+  let hasUploadKeys = false;
+  let hasThumbKeys = false;
+  for (const key of targetKeys) {
+    if (key.startsWith(userPrefix)) hasUploadKeys = true;
+    else if (key.startsWith(thumbPrefix)) hasThumbKeys = true;
+    if (hasUploadKeys && hasThumbKeys) break;
+  }
+  if (hasUploadKeys) activePrefixes.push(userPrefix);
+  if (hasThumbKeys) activePrefixes.push(thumbPrefix);
+
+  const objectsToDelete = [];
+  const seenVersionPairs = new Set();
+  const addVersionPair = (Key, VersionId) => {
+    if (!Key || !VersionId) return;
+    const composite = `${Key}\0${VersionId}`;
+    if (!seenVersionPairs.has(composite)) {
+      seenVersionPairs.add(composite);
+      objectsToDelete.push({ Key, VersionId });
+    }
+  };
+
+  for (const prefix of activePrefixes) {
+    const activeLatestKeys = new Set();
+    const deleteMarkers = [];
+    let keyMarker;
+    let versionIdMarker;
+    let isTruncated = true;
+
+    while (isTruncated) {
+      const listRes = await s3Client.send(
+        new ListObjectVersionsCommand({
+          Bucket: bucket,
+          Prefix: prefix,
+          KeyMarker: keyMarker,
+          VersionIdMarker: versionIdMarker,
+        }),
+        { abortSignal: AbortSignal.timeout(10000) }
+      );
+
+      if (Array.isArray(listRes.Versions)) {
+        for (const v of listRes.Versions) {
+          if (!v?.Key) continue;
+          if (v.IsLatest === true) {
+            activeLatestKeys.add(v.Key);
+          }
+          if (targetKeys.has(v.Key) && v.VersionId) {
+            addVersionPair(v.Key, v.VersionId);
+          }
+        }
+      }
+
+      if (Array.isArray(listRes.DeleteMarkers)) {
+        for (const dm of listRes.DeleteMarkers) {
+          if (dm?.Key && dm?.VersionId) {
+            deleteMarkers.push(dm);
+          }
+        }
+      }
+
+      isTruncated = Boolean(listRes.IsTruncated);
+      if (isTruncated) {
+        keyMarker = listRes.NextKeyMarker;
+        versionIdMarker = listRes.NextVersionIdMarker;
+      }
+    }
+
+    // Purge both target delete markers and any stale 0-byte Hide Markers with no active IsLatest version
+    for (const dm of deleteMarkers) {
+      if (targetKeys.has(dm.Key) || !activeLatestKeys.has(dm.Key)) {
+        addVersionPair(dm.Key, dm.VersionId);
+      }
+    }
+  }
+
+  if (objectsToDelete.length === 0) return;
+
+  const CHUNK_SIZE = 1000;
+  for (let i = 0; i < objectsToDelete.length; i += CHUNK_SIZE) {
+    const chunk = objectsToDelete.slice(i, i + CHUNK_SIZE);
+    await s3Client.send(
+      new DeleteObjectsCommand({
+        Bucket: bucket,
+        Delete: {
+          Objects: chunk,
+          Quiet: true,
+        },
+      }),
+      { abortSignal: AbortSignal.timeout(10000) }
+    );
+  }
+}
+
+/**
+ * DELETE /api/files/bin/permanent & DELETE /api/files/permanent
+ * Purges MongoDB records + resyncs quota immediately (<300ms), then fires version-aware B2 cleanup in background
  */
 const handleBinPermanentDelete = async (req, res) => {
+  const reqStartedAt = Date.now();
   try {
     const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
-    const userMatch = { $or: [{ userId: rawUserId }, { user: rawUserId }] };
-    const { fileIds = [], folderIds = [], emptyAll = false } = req.body;
+    const userIdObj = mongoose.Types.ObjectId.isValid(rawUserId)
+      ? new mongoose.Types.ObjectId(rawUserId)
+      : rawUserId;
+    const userMatch = {
+      $or: [
+        { userId: userIdObj },
+        { user: userIdObj },
+        { userId: String(rawUserId) },
+        { user: String(rawUserId) },
+      ],
+    };
+    const { fileIds = [], folderIds = [], emptyAll = false } = req.body || {};
 
     let filesToDelete = [];
     let foldersToDelete = [];
 
     if (emptyAll) {
-      // Empty entire Bin for user
-      [filesToDelete, foldersToDelete] = await Promise.all([
-        File.find({ ...userMatch, isTrash: true }).select('_id s3Key thumbnailKey size').lean(),
+      // Bulk fetch trashed folders and trashed files concurrently (zero sequential waits)
+      const [trashedFolders, trashedFiles] = await Promise.all([
         Folder.find({ ...userMatch, isTrash: true }).select('_id').lean(),
+        File.find({ ...userMatch, isTrash: true })
+          .select('_id s3Key key location thumbnailKey size')
+          .lean(),
       ]);
+
+      foldersToDelete = trashedFolders;
+      filesToDelete = trashedFiles;
+
+      // Include any files nested inside trashed folders that might not carry isTrash: true
+      if (trashedFolders.length > 0) {
+        const trashedFolderIds = trashedFolders.map((f) => f._id);
+        const trashedFolderStrIds = trashedFolderIds.map((id) => String(id));
+        const trashedFileIdSet = new Set(trashedFiles.map((f) => String(f._id)));
+
+        const nestedFiles = await File.find({
+          $and: [
+            userMatch,
+            {
+              $or: [
+                { folder: { $in: trashedFolderIds } },
+                { folderId: { $in: trashedFolderIds } },
+                { folder: { $in: trashedFolderStrIds } },
+                { folderId: { $in: trashedFolderStrIds } },
+              ],
+            },
+          ],
+        })
+          .select('_id s3Key key location thumbnailKey size')
+          .lean();
+
+        for (const nf of nestedFiles) {
+          if (!trashedFileIdSet.has(String(nf._id))) {
+            trashedFileIdSet.add(String(nf._id));
+            filesToDelete.push(nf);
+          }
+        }
+      }
     } else {
       const validFileIds = toValidObjectIds(fileIds);
       const validFolderIds = toValidObjectIds(folderIds);
@@ -2164,20 +2602,60 @@ const handleBinPermanentDelete = async (req, res) => {
       if (validFileIds.length === 0 && validFolderIds.length === 0) {
         return res.status(200).json({
           success: true,
+          message: 'Bin emptied',
           deletedFiles: 0,
           deletedFolders: 0,
           freedBytes: 0,
         });
       }
 
-      // Resolve all descendant folders
-      const allFolderObjectIds = [...validFolderIds];
-      for (const fId of validFolderIds) {
-        const descendants = await getDescendantFolderIds(fId, userMatch, true);
-        allFolderObjectIds.push(...descendants);
+      // Resolve all descendant folders in a single bulk query + in-memory BFS (no per-folder await loop)
+      let uniqueFolderObjectIds = [];
+      let uniqueFolderStringIds = [];
+      if (validFolderIds.length > 0) {
+        const allTrashedFolders = await Folder.find({ ...userMatch, isTrash: true })
+          .select('_id parentId parentFolder')
+          .lean();
+
+        const childrenByParent = new Map();
+        const trashedFolderIdSet = new Set();
+        for (const fol of allTrashedFolders) {
+          const folIdStr = String(fol._id);
+          trashedFolderIdSet.add(folIdStr);
+          const parentVal = fol.parentId || fol.parentFolder;
+          if (parentVal) {
+            const pKey = String(parentVal);
+            if (!childrenByParent.has(pKey)) childrenByParent.set(pKey, []);
+            childrenByParent.get(pKey).push(fol._id);
+          }
+        }
+
+        const collectedIds = new Set();
+        const queue = [];
+        for (const fId of validFolderIds) {
+          const fStr = String(fId);
+          if (trashedFolderIdSet.has(fStr) && !collectedIds.has(fStr)) {
+            collectedIds.add(fStr);
+            queue.push(fStr);
+          }
+        }
+        let cursor = 0;
+        while (cursor < queue.length) {
+          const curr = queue[cursor++];
+          const kids = childrenByParent.get(curr) || [];
+          for (const kid of kids) {
+            const kidStr = String(kid);
+            if (!collectedIds.has(kidStr)) {
+              collectedIds.add(kidStr);
+              queue.push(kidStr);
+            }
+          }
+        }
+
+        uniqueFolderObjectIds = toValidObjectIds(Array.from(collectedIds));
+        uniqueFolderStringIds = uniqueFolderObjectIds.map((id) => String(id));
+        foldersToDelete = uniqueFolderObjectIds.map((_id) => ({ _id }));
       }
-      const uniqueFolderObjectIds = toValidObjectIds(allFolderObjectIds);
-      const uniqueFolderStringIds = uniqueFolderObjectIds.map((id) => String(id));
 
       const fileConditions = [];
       if (validFileIds.length > 0) {
@@ -2194,72 +2672,96 @@ const handleBinPermanentDelete = async (req, res) => {
 
       filesToDelete = await File.find({
         $and: [userMatch, { isTrash: true }, { $or: fileConditions }],
-      }).select('_id s3Key thumbnailKey size').lean();
-
-      if (uniqueFolderObjectIds.length > 0) {
-        foldersToDelete = await Folder.find({
-          _id: { $in: uniqueFolderObjectIds },
-          ...userMatch,
-          isTrash: true,
-        }).select('_id').lean();
-      }
+      })
+        .select('_id s3Key key location thumbnailKey size')
+        .lean();
     }
 
-    // 1. Collect all S3 / B2 keys to permanently erase
-    const keysToPurge = filesToDelete
-      .flatMap((f) => [f.s3Key, f.thumbnailKey])
-      .filter(Boolean);
-
-    if (keysToPurge.length > 0) {
-      try {
-        await permanentlyDeleteS3Keys(keysToPurge, rawUserId);
-      } catch (s3Err) {
-        console.warn('[Bin Permanent Delete S3 Warning]:', s3Err.message);
-      }
+    // 1. Collect normalized target keys (uploads + thumbnails) before deleting DB documents
+    const keysToDelete = [];
+    for (const f of filesToDelete) {
+      const primaryKey = resolveS3FileKey(f) || f.s3Key || f.key;
+      if (primaryKey) keysToDelete.push(primaryKey);
+      if (f.thumbnailKey) keysToDelete.push(f.thumbnailKey);
     }
 
-    // 2. Sum freed bytes
-    const freedBytes = filesToDelete.reduce((sum, f) => sum + (f.size || 0), 0);
-
-    // 3. Delete records from MongoDB
+    // 2. Execute bulk MongoDB deletes & Share cleanup in parallel
+    const freedBytes = filesToDelete.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
     const fileIdsToDelete = filesToDelete.map((f) => f._id);
     const folderIdsToDelete = foldersToDelete.map((f) => f._id);
 
+    const dbOps = [];
     if (fileIdsToDelete.length > 0) {
-      await File.deleteMany({ _id: { $in: fileIdsToDelete } });
-      await Share.deleteMany({ itemType: 'file', itemId: { $in: fileIdsToDelete } });
+      dbOps.push(
+        File.deleteMany({ _id: { $in: fileIdsToDelete } }),
+        Share.deleteMany({ itemType: 'file', itemId: { $in: fileIdsToDelete } })
+      );
     }
     if (folderIdsToDelete.length > 0) {
-      await Folder.deleteMany({ _id: { $in: folderIdsToDelete } });
-      await Share.deleteMany({ itemType: 'folder', itemId: { $in: folderIdsToDelete } });
+      dbOps.push(
+        Folder.deleteMany({ _id: { $in: folderIdsToDelete } }),
+        Share.deleteMany({ itemType: 'folder', itemId: { $in: folderIdsToDelete } })
+      );
+    }
+    if (dbOps.length > 0) {
+      await Promise.all(dbOps);
     }
 
-    // 4. Decrement user.storageUsed
-    if (freedBytes > 0) {
-      const u = await User.findById(rawUserId);
-      if (u) {
-        u.storageUsed = Math.max(0, (u.storageUsed || 0) - freedBytes);
-        await u.save();
-      }
-    }
+    // 3. Recalculate exact non-negative storageUsed from remaining active vault files
+    const storageAgg = await File.aggregate([
+      {
+        $match: {
+          ...userMatch,
+          ...(emptyAll ? { isTrash: { $ne: true } } : {}),
+          securityStatus: { $nin: ['threat_purged', 'pending_scan'] },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: { $ifNull: ['$size', 0] } },
+        },
+      },
+    ]);
+    const storageUsed = Math.max(0, Number(storageAgg[0]?.total) || 0);
+    await User.findByIdAndUpdate(rawUserId, { $set: { storageUsed } });
 
-    return res.status(200).json({
+    // 4. Send 200 OK strictly BEFORE kicking off background version-aware B2 purge
+    console.log('[Bin Permanent Delete]', {
+      deletedFiles: fileIdsToDelete.length,
+      deletedFolders: folderIdsToDelete.length,
+      freedBytes,
+      elapsedMs: Date.now() - reqStartedAt,
+    });
+    res.status(200).json({
       success: true,
-      message: 'Items permanently deleted',
+      message: 'Bin emptied',
       deletedFiles: fileIdsToDelete.length,
       deletedFolders: folderIdsToDelete.length,
       deletedCount: fileIdsToDelete.length + folderIdsToDelete.length,
       freedBytes,
+      storageUsed,
     });
+
+    if (keysToDelete.length > 0) {
+      setImmediate(() => {
+        permanentlyPurgeKeysFromB2(rawUserId, keysToDelete).catch((err) => {
+          console.warn('[B2 Background Purge]', err.message);
+        });
+      });
+    }
+    return undefined;
   } catch (err) {
     console.error('Permanent delete error:', err);
-    return res.status(500).json({ error: 'Failed to permanently delete items' });
+    if (!res.headersSent) {
+      return res.status(500).json({ error: 'Failed to permanently delete items' });
+    }
+    return undefined;
   }
 };
 
 router.get('/bin', authMiddleware, handleGetBin);
 router.post('/bin/restore', authMiddleware, handleBinRestore);
-router.delete('/bin/permanent', authMiddleware, handleBinPermanentDelete);
 router.post('/restore-batch', authMiddleware, handleBinRestore);
 router.post('/batch-restore', authMiddleware, handleBinRestore);
 
@@ -2383,12 +2885,12 @@ const handleGetDownloadUrl = async (req, res) => {
     });
 
     attachVaultEdgeCookie(res, rawUserId);
+    // Direct Backblaze B2 presigned attachment URL (no CDN_DOWNLOAD_URL rewrite to prevent SigV4 SignatureDoesNotMatch)
     const downloadUrl = await getSignedUrl(s3Client, command, { expiresIn: 60 });
-    const formattedUrl = formatCdnDownloadUrl(downloadUrl, req, rawUserId);
     return res.json({
       success: true,
-      downloadUrl: formattedUrl,
-      url: formattedUrl,
+      downloadUrl,
+      url: downloadUrl,
       name: fileName,
       size: file.size || 0
     });

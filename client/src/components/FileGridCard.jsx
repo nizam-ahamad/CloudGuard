@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Check, MoreVertical, FolderInput, Pencil, Info, Trash2, Play, FileText } from 'lucide-react';
+import { Check, MoreVertical, FolderInput, Pencil, Info, Trash2, Play, FileText, Share2 } from 'lucide-react';
 import JSZip from 'jszip';
 import { fetchAccessUrl } from '../utils/accessUrlCache';
 import { generateCardPreview, getCachedCardPreview, getMediaThumbnail, pdfThumbnailCache } from '../utils/cardPreviewGenerator';
@@ -374,6 +374,7 @@ export default function FileGridCard({
   onToggleSelect,
   onPreview,
   onDownload,
+  onShare,
   onMove,
   onRename,
   onDetails,
@@ -474,6 +475,21 @@ export default function FileGridCard({
               >
                 <span className="material-symbols-outlined text-[16px] text-neutral-400 dark:text-zinc-400 shrink-0">download</span>
                 <span>Download</span>
+              </button>
+            )}
+
+            {!file.isMalicious && file.status !== 'Malicious' && file.status !== 'malware' && file.securityStatus !== 'threat_purged' && onShare && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveMenuId && setActiveMenuId(null);
+                  onShare(file);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer text-left"
+              >
+                <Share2 className="w-4 h-4 text-neutral-400 dark:text-zinc-400 shrink-0" />
+                <span>Share</span>
               </button>
             )}
 

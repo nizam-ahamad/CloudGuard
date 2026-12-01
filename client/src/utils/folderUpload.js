@@ -56,23 +56,33 @@ async function traverseEntry(entry, currentPath = '') {
 }
 
 /**
- * 1. extractDroppedItems(dataTransferItems):
- * - Iterate dataTransferItems using item.webkitGetAsEntry().
- * - If entry.isFile, resolve { file, relativePath: entry.name }.
- * - If entry.isDirectory, recursively traverse via entry.createReader().readEntries()
- *   (looping until readEntries() returns [] so folders with >100 items are never truncated)
- *   and resolve { file, relativePath: "FolderName/Subfolder/file.ext" }.
+ * 1. extractDroppedItems(entries, fallbackFiles):
+ * - Accepts pre-captured FileSystemEntry[] (from item.webkitGetAsEntry()) or DataTransferItemList,
+ *   plus File[] fallback captured synchronously before any await.
+ * - Recursively traverses entry.isDirectory (looping reader.readEntries() until [])
+ *   and extracts entry.isFile as { file, relativePath }.
+ * - Fallback: if no entries yielded files and fallbackFiles is non-empty, maps each File
+ *   to { file, relativePath: file.name }.
  *
- * @param {DataTransferItemList|Array|FileList} dataTransferItems
+ * @param {Array<FileSystemEntry>|DataTransferItemList|Array} entriesOrItems
+ * @param {Array<File>|FileList} fallbackFiles
  * @returns {Promise<Array<{ file: File, relativePath: string }>>}
  */
-export async function extractDroppedItems(dataTransferItems) {
-  if (!dataTransferItems) return [];
-  const items = Array.from(dataTransferItems);
+export async function extractDroppedItems(entriesOrItems = [], fallbackFiles = []) {
+  const items = entriesOrItems ? Array.from(entriesOrItems) : [];
   const allResults = [];
 
   for (const item of items) {
-    // Skip non-file items if kind is present (e.g. text/string drags)
+    if (!item) continue;
+
+    // Pre-extracted FileSystemEntry (captured synchronously inside onDrop)
+    if (item.isFile || item.isDirectory) {
+      const entryResults = await traverseEntry(item);
+      allResults.push(...entryResults);
+      continue;
+    }
+
+    // Legacy DataTransferItem fallback
     if (item.kind && item.kind !== 'file') continue;
 
     const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
@@ -89,6 +99,18 @@ export async function extractDroppedItems(dataTransferItems) {
         file: item,
         relativePath: (item.webkitRelativePath || item.name).replace(/\\/g, '/')
       });
+    }
+  }
+
+  // Critical Fallback: Windows/macOS single-file drops when webkitGetAsEntry yields empty
+  if (allResults.length === 0 && fallbackFiles && fallbackFiles.length > 0) {
+    for (const file of Array.from(fallbackFiles)) {
+      if (file) {
+        allResults.push({
+          file,
+          relativePath: (file.webkitRelativePath || file.name).replace(/\\/g, '/'),
+        });
+      }
     }
   }
 

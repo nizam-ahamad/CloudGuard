@@ -135,6 +135,117 @@ export const DownloadProvider = ({ children }) => {
   // Backwards compatibility alias
   const triggerDownload = startDownload;
 
+  const runTrackedDownload = useCallback(
+    async ({ name, size = 0, initialText = 'Preparing download...', autoOpenTray = true }, taskFn) => {
+      if (!name || typeof taskFn !== 'function') return;
+
+      const downloadId = `tracked-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const newTask = {
+        id: downloadId,
+        name,
+        size: Number(size) || 0,
+        percent: 0,
+        loaded: 0,
+        total: Number(size) || 0,
+        speed: '',
+        text: initialText,
+        startedAt: Date.now(),
+      };
+
+      setActiveDownloads((prev) => [newTask, ...prev]);
+
+      if (autoOpenTray && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('cloudguard:open-download-tray'));
+        window.dispatchEvent(new CustomEvent('cloudguard:download-tray-opened'));
+      }
+
+      let finalTotalBytes = Number(size) || 0;
+      let finalName = name;
+      const onProgress = (metrics = {}) => {
+        if (metrics.total) finalTotalBytes = metrics.total;
+        if (metrics.name) finalName = metrics.name;
+        setActiveDownloads((prev) =>
+          prev.map((item) =>
+            item.id === downloadId
+              ? {
+                  ...item,
+                  name: metrics.name !== undefined ? metrics.name : item.name,
+                  percent: metrics.percent !== undefined ? metrics.percent : item.percent,
+                  loaded: metrics.loaded !== undefined ? metrics.loaded : item.loaded,
+                  total: metrics.total !== undefined ? metrics.total : item.total,
+                  speed: metrics.speed !== undefined ? metrics.speed : item.speed,
+                  text: metrics.text !== undefined ? metrics.text : item.text,
+                  size: metrics.total !== undefined ? metrics.total : item.size,
+                }
+              : item
+          )
+        );
+      };
+
+      const registerCancel = (cancelFn) => {
+        if (typeof cancelFn === 'function') {
+          abortControllersRef.current.set(downloadId, cancelFn);
+        }
+      };
+
+      try {
+        const result = await taskFn(onProgress, registerCancel);
+
+        if (!result?.skipped) {
+          setDownloadHistory((prev) => [
+            {
+              id: downloadId,
+              name: result?.name || finalName,
+              size: result?.totalBytes || finalTotalBytes || 0,
+              completedAt: Date.now(),
+              status: 'completed',
+            },
+            ...prev.slice(0, 9),
+          ]);
+        }
+
+        return result;
+      } catch (err) {
+        if (
+          err?.message !== 'DOWNLOAD_CANCELLED' &&
+          err?.name !== 'AbortError' &&
+          err?.name !== 'CanceledError' &&
+          err?.code !== 'ERR_CANCELED'
+        ) {
+          console.error('Download error:', err);
+        }
+        throw err;
+      } finally {
+        abortControllersRef.current.delete(downloadId);
+        setActiveDownloads((prev) => prev.filter((item) => item.id !== downloadId));
+      }
+    },
+    []
+  );
+
+  const recordBlobDownload = useCallback(
+    ({ name, size = 0 } = {}) => {
+      const displayName = name || 'File Download';
+      const downloadId = `blob-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      toast?.info?.(`Downloading started in browser: ${displayName}`);
+
+      setDownloadHistory((prev) => [
+        {
+          id: downloadId,
+          name: displayName,
+          size: Number(size) || 0,
+          completedAt: Date.now(),
+          status: 'completed',
+        },
+        ...prev.slice(0, 9),
+      ]);
+
+      return downloadId;
+    },
+    [toast]
+  );
+
   return (
     <DownloadContext.Provider
       value={{
@@ -145,6 +256,8 @@ export const DownloadProvider = ({ children }) => {
         cancelDownload,
         startDownload,
         triggerDownload,
+        runTrackedDownload,
+        recordBlobDownload,
         clearHistory: () => setDownloadHistory([]),
       }}
     >
@@ -163,6 +276,8 @@ export const useDownload = () => {
     cancelDownload: () => {},
     startDownload: async () => {},
     triggerDownload: async () => {},
+    runTrackedDownload: async () => {},
+    recordBlobDownload: () => null,
     clearHistory: () => {},
   };
 };
@@ -172,19 +287,22 @@ export const useDownload = () => {
  * Displays concurrent active downloads and recent history popover tray
  */
 export const HeaderDownloadButton = () => {
-  const { activeDownloads, downloadHistory, cancelDownload, clearHistory } = useDownload();
+  const { activeDownloads, downloadHistory, cancelActiveDownload, clearHistory } = useDownload();
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef(null);
 
   const hasActive = activeDownloads.length > 0;
   const hasHistory = downloadHistory.length > 0;
 
-  // Close when upload tray opens or global close is dispatched
+  // Open on tracked download start; close when upload tray opens or global close is dispatched
   useEffect(() => {
+    const handleOpen = () => setIsOpen(true);
     const handleClose = () => setIsOpen(false);
+    window.addEventListener('cloudguard:open-download-tray', handleOpen);
     window.addEventListener('cloudguard:upload-tray-opened', handleClose);
     window.addEventListener('cloudguard:close-all-trays', handleClose);
     return () => {
+      window.removeEventListener('cloudguard:open-download-tray', handleOpen);
       window.removeEventListener('cloudguard:upload-tray-opened', handleClose);
       window.removeEventListener('cloudguard:close-all-trays', handleClose);
     };
@@ -291,13 +409,18 @@ export const HeaderDownloadButton = () => {
                             )}
                             {item.speed && <span className="opacity-40">•</span>}
                             <span>
-                              {item.total > 0 ? `${loadedStr} / ${totalStr} (${item.percent}%)` : (item.text || 'Downloading...')}
+                              {item.total > 0 && !/^(Zipping|Compressing|Triggering|All downloads)/i.test(item.text || '')
+                                ? `${loadedStr} / ${totalStr} (${item.percent}%)`
+                                : (item.text || 'Downloading...')}
                             </span>
                           </p>
                         </div>
                         <button
                           type="button"
-                          onClick={() => cancelDownload(item.id)}
+                          onClick={() => {
+                            cancelActiveDownload(item.id);
+                            setIsOpen(false);
+                          }}
                           className="p-1 rounded-md text-neutral-400 hover:text-rose-500 hover:bg-neutral-200/60 dark:hover:bg-neutral-700/60 transition-colors cursor-pointer shrink-0"
                           title="Cancel download"
                         >

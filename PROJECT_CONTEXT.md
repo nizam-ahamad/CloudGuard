@@ -93,6 +93,8 @@ CloudGuard/
 │   │   ├── main.jsx                      # React root mount
 │   │   ├── index.css                     # Global styles, Tailwind base layer, and page-level scrollbar control
 │   │   ├── config.js                     # Dynamic API base URL configuration
+│   │   ├── context/
+│   │   │   └── NotificationContext.jsx   # Ephemeral unread-only share notifications, desktop Bell tray, and mobile inbox feed
 │   │   ├── components/
 │   │   │   ├── FileGridCard.jsx          # Unified Google Drive-style file cards with live preview integration
 │   │   │   ├── FilePreviewModal.jsx      # Universal media & document lightbox with 25-item LRU cache
@@ -104,7 +106,8 @@ CloudGuard/
 │   │   │   ├── ShareModal.jsx            # Owner email sharing, recipient list, and viewer revocation modal
 │   │   │   ├── StorageQuotaBanner.jsx    # Quota threshold warning banner
 │   │   │   ├── SubscriptionAlertBanner.jsx # Billing and expiration alerts
-│   │   │   ├── TrialBanner.jsx           # 14-day evaluation countdown banner
+│   │   │   ├── TrialBanner.jsx           # 14-day evaluation countdown banner (hidden when trial used/expired)
+│   │   │   ├── ZipArchivePreview.jsx     # Client-side JSZip archive explorer with zip-bomb guards
 │   │   │   └── ProfileSettings.jsx       # Profile, password, 2FA management & account controls
 │   │   ├── pages/
 │   │   │   ├── PhotosView.jsx            # High-performance media gallery & photo lightbox
@@ -127,10 +130,11 @@ CloudGuard/
 ├── server/                               # Backend Gateway (Node.js + Express + MongoDB)
 │   ├── server.js                         # Application entry point, global middleware, and route mounting
 │   ├── routes/
-│   │   ├── files.js                      # Uploads, multipart chunking, presigning, trash, and permanent purge
+│   │   ├── files.js                      # Uploads, multipart chunking, presigning, ZIP stream proxy, trash, and permanent purge
 │   │   ├── folders.js                    # Hierarchical directory CRUD and single-query BFS subtree lookups
 │   │   ├── photos.js                     # Media-specific presigned thumbnail and preview indexing
 │   │   ├── shares.js                     # Tenant-isolated read-only file/folder sharing and direct B2 access URLs
+│   │   ├── notifications.js              # In-app share notification feed, read/toasted state updates
 │   │   ├── auth.js                       # JWT authentication, Argon2/Bcrypt hashing, and OTP verification
 │   │   ├── payments.js                   # Cashfree subscriptions, webhooks, and PDF invoice generation
 │   │   └── admin.js                      # Founder analytics, user quotas, and storage reconciliation
@@ -139,6 +143,7 @@ CloudGuard/
 │   │   ├── File.js                       # File metadata, s3Key, thumbnailKey, and securityStatus
 │   │   ├── Folder.js                     # Recursive directory schema with unique sibling constraint
 │   │   ├── Share.js                      # Viewer share grants (ownerId, recipientId, itemType, itemId)
+│   │   ├── Notification.js               # In-app share notifications with 7-day TTL index
 │   │   └── Payment.js                    # Payment transaction and subscription history
 │   ├── middleware/
 │   │   ├── auth.js                       # Bearer JWT verification
@@ -211,6 +216,17 @@ CloudGuard/
    - All client-side API requests across dashboard, photos, upload/download contexts, bin view, banners, and modals specify `withCredentials: true` (or `credentials: 'include'`) and sanitize Authorization headers so `Bearer null` / `Bearer cookie-session` is never transmitted.
    - Telemetry and quota sync routines rely on `cg_session_active` rather than raw storage tokens, maintaining live meters and banners under pure HttpOnly cookie authentication.
 14. **Tenant-Isolated Sharing & Read-Only "Shared with me" / Conditional "Shared by me":**
-   - `server/models/Share.js` and `server/routes/shares.js` implement viewer-only file/folder sharing with `buildTenantQuery` ownership checks (`POST /api/shares`, `GET /api/shares/item/:itemType/:itemId`, `GET /api/shares/by-me`), cycle-protected non-trashed ancestor traversal, and `Share.deleteMany` cleanup on permanent purge (`server/routes/files.js`).
+   - `server/models/Share.js` and `server/routes/shares.js` implement viewer-only file/folder sharing (`{ itemType: 'file' | 'folder', itemId, recipientEmail }`, plus `{ folderId, fileId, email }` alias fallbacks) with `buildTenantQuery` ownership checks (`POST /api/shares`, `GET /api/shares/item/:itemType/:itemId`, `GET /api/shares/by-me`), cycle-protected non-trashed ancestor traversal, and `Share.deleteMany` cleanup on permanent purge (`server/routes/files.js`).
+   - `GET /api/files/:id/access` (`server/routes/files.js`) also permits read-only shared recipient fallback (direct `file` Share or ancestor `folder` Share) while keeping shared recipients on direct Backblaze B2 presigned URLs rather than `CDN_DOWNLOAD_URL` rewrites. `GET /api/files/:id/download-url` and `GET /api/files/:id/download` return direct Backblaze B2 presigned attachment URLs without `CDN_DOWNLOAD_URL` rewriting to avoid SigV4 `SignatureDoesNotMatch` errors on sequential (`> 300 MB`) fallback downloads (`downloadHelper.js` uses hidden `rel="noopener noreferrer"` anchor triggers).
+   - `GET /api/shares/folder/:folderId/download-manifest` (`server/routes/shares.js`) authorizes folder owners and shared recipients (walking non-trashed ancestors), traverses non-trashed subfolders via cycle-protected BFS, and returns `{ folderName, totalFiles, totalBytes, files }` with relative `archivePath` values and direct Backblaze B2 presigned attachment URLs.
    - Shared file previews, downloads, subfolder thumbnails (`GET /api/shares/folder/:folderId/contents`), and outbound share thumbnails (`GET /api/shares/by-me`) receive direct Backblaze B2 presigned `GetObjectCommand` URLs via `AWS_ENDPOINT` (300s for access, 3600s for thumbnails, without `CDN_DOWNLOAD_URL` rewriting) so `cg_vault_session` single-tenant path isolation stays intact.
-   - `client/src/components/ShareModal.jsx` and `client/src/App.jsx` render owner invite/revoke controls, inline `Users` shared badges on owned **My Files** cards/rows, a conditional **Shared with me | Shared by me** segmented toggle (hidden when `0` outbound shares), a strictly read-only **Shared with me** view, and a compact zero-scroll sidebar where **Monitor** renders strictly when `isAdmin === true`.
+   - `client/src/components/ShareModal.jsx`, `client/src/components/FileGridCard.jsx`, `client/src/context/DownloadContext.jsx`, `client/src/context/NotificationContext.jsx`, and `client/src/App.jsx` render **Share** actions across both Grid (`FileGridCard.jsx` `⋮` menu) and List views for individual files and folders, folder/batch ZIP downloads wired to `DownloadContext.runTrackedDownload` (auto-opening the **DOWNLOADS** tray with threshold-aware `.zip` vs sequential file-count naming across **My Files** and **Shared**), owner invite/revoke controls, inline `Users` shared badges on owned **My Files** cards/rows, a conditional **Shared with me | Shared by me** segmented toggle (hidden when `0` outbound shares) with clickable **Shared by me** file previews, a persisted **Grid / List** toggle (`cloudguard_shared_view`), multi-select emerald-outlined cards and floating action bar in Shared tabs, a viewport-clamped `createPortal` `⋮` action menu (`z-[9999]`), a strictly read-only **Shared with me** view, and a compact zero-scroll sidebar where **Monitor** renders strictly when `isAdmin === true`.
+15. **Zero-Clutter In-App Share Notifications & Localhost Cookie Auth Fix:**
+   - `server/models/Notification.js` stores share alerts (`recipientId`, `senderId`, `senderName`, `itemType`, `itemId`, `itemName`, `isRead`, `toastShown`, `createdAt`) with `{ recipientId: 1, createdAt: -1 }` and a 7-day MongoDB TTL index (`expireAfterSeconds: 604800`).
+   - `server/routes/notifications.js` (`/api/notifications`) exposes `GET /`, `PATCH /mark-toasted`, `PATCH /read-all`, and `PATCH /:id/read` protected by `authMiddleware`, triggered non-blockingly inside `POST /api/shares` (`server/routes/shares.js`) without sending emails.
+   - `client/src/context/NotificationContext.jsx` polls `GET /api/notifications` when authenticated off public/auth routes, triggers a one-time floating toast (`PATCH /mark-toasted` + `cloudguard:shares-updated`), hides `<DesktopHeaderNotificationButton />` and `<NotificationFeedList />` automatically when `unreadCount === 0`, renders mobile-only unread notifications (`sm:hidden`) inside the User Avatar dropdown + avatar badge + sidebar pill in `App.jsx`, and coordinates mutual closing across Upload/Download/Bell/Avatar trays (`cloudguard:user-menu-opened`, `cloudguard:notification-tray-opened`).
+   - `App.jsx` exempts `/api/notifications`, `/api/payments/`, `/api/auth/`, and `storage-stats` from global 401 logout redirects, `SubscriptionAlertBanner.jsx` checks session validity cleanly, and `server/utils/edgeAuth.js` detects `localhost`/`127.0.0.1` requests (`isLocalhostRequest`) to issue host-only `secure: false; sameSite: 'lax'` cookies locally while preserving `.cloudguard.site` production cookies.
+16. **ZIP Archive Viewer, Shared-with-Me Vault Gating & Lifecycle Fixes:**
+   - `client/src/components/ZipArchivePreview.jsx` provides hierarchical client-side `JSZip` archive exploration (`currentPath` folder tree synthesizing implicit directories, clickable breadcrumbs, relative search results) with zip-bomb limits (`1,000` max entries, `500 MB` cumulative declared size, `100 MB` per-entry declared/decompressed check, no nested inline `.zip` preview), `PK` magic-byte verification, `GET /api/files/:id/stream-zip` (`server/routes/files.js`, zero-RAM S3 pipe capped at `50 MB`), and `DownloadContext.recordBlobDownload` integration for extracted file downloads in `HeaderDownloadButton`.
+   - `checkRecipientShareAccess` (`server/routes/shares.js` and `server/routes/files.js`) gates `past_due` and expired recipients (`403`) across incoming share routes while preserving beta accounts (`plan === 'free'`, `subscription.status === 'active'`, `trialExpiresAt === null`), paired with a locked upgrade card in `App.jsx`.
+   - `DELETE /api/auth/account` (`server/routes/auth.js`) and `ProfileSettings.jsx` enforce bounded purge cleanup and immediate client session reset; `TrialBanner.jsx` hides duplicate trial banners when `trialAlreadyUsed` or expired; `Pricing.jsx` labels used/ended trials cleanly (`Trial Already Used` / `Trial Ended`); and `App.jsx` / `folderUpload.js` synchronously capture `e.dataTransfer.files` and `webkitGetAsEntry()` before async work during drag-and-drop.

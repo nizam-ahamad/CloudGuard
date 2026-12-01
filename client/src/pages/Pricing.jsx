@@ -683,7 +683,31 @@ export default function Pricing() {
 
     let ctaText = 'Get Started';
     if (tier.id === 'trial') {
-      ctaText = user ? 'Active in Vault' : 'Start Free Trial';
+      const trialUsed = Boolean(userSubData?.trialAlreadyUsed || user?.trialAlreadyUsed);
+      const effectiveSubStatus = userSubData?.subscription?.status || user?.subscription?.status;
+      const rawTrialExpiry =
+        userSubData?.trialExpiresAt ||
+        user?.trialExpiresAt ||
+        userSubData?.subscription?.trialExpiresAt ||
+        user?.subscription?.trialExpiresAt;
+      const isTrialEnded =
+        ['expired', 'past_due'].includes(effectiveSubStatus) ||
+        Boolean(rawTrialExpiry && new Date(rawTrialExpiry) <= new Date());
+      const isPaidUser = ['tier_50gb', 'tier_100gb', 'tier_200gb'].includes(
+        user?.plan || userPlanId || currentPlanId
+      );
+
+      if (!user) {
+        ctaText = 'Start Free Trial';
+      } else if (trialUsed) {
+        ctaText = 'Trial Already Used';
+      } else if (isTrialEnded) {
+        ctaText = 'Trial Ended';
+      } else if (isPaidUser) {
+        ctaText = 'Evaluation Completed';
+      } else {
+        ctaText = 'Active in Vault';
+      }
     } else if (user) {
       ctaText = `Upgrade to ${tier.name.replace(' Vault', '')}`;
     }
@@ -884,24 +908,7 @@ export default function Pricing() {
 
                 {/* Plan Action Button */}
                 {plan.id === 'trial' ? (
-                  ['tier_50gb', 'tier_100gb', 'tier_200gb'].includes(user?.plan || userPlanId) ? (
-                    <button
-                      disabled
-                      type="button"
-                      className="w-full py-2.5 rounded-xl text-xs font-semibold bg-neutral-900/60 text-neutral-500 border border-neutral-800 cursor-not-allowed flex items-center justify-center gap-1.5"
-                    >
-                      <span>Evaluation Completed</span>
-                    </button>
-                  ) : user ? (
-                    <button
-                      disabled={true}
-                      type="button"
-                      onClick={(e) => e.preventDefault()}
-                      className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-center transition-all inline-flex items-center justify-center gap-2 bg-neutral-800 text-white border border-neutral-700 cursor-not-allowed opacity-75 select-none pointer-events-none"
-                    >
-                      <span>Active in Vault</span>
-                    </button>
-                  ) : (
+                  !user ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -912,6 +919,19 @@ export default function Pricing() {
                     >
                       <span>Start Free Trial</span>
                       <ArrowRight size={14} />
+                    </button>
+                  ) : (
+                    <button
+                      disabled={true}
+                      type="button"
+                      onClick={(e) => e.preventDefault()}
+                      className={
+                        plan.ctaText === 'Active in Vault'
+                          ? 'w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-center transition-all inline-flex items-center justify-center gap-2 bg-neutral-800 text-white border border-neutral-700 cursor-not-allowed opacity-75 select-none pointer-events-none'
+                          : 'w-full py-2.5 px-4 rounded-xl text-xs font-semibold bg-neutral-900/60 text-neutral-500 border border-neutral-800 cursor-not-allowed flex items-center justify-center gap-1.5 select-none pointer-events-none'
+                      }
+                    >
+                      <span>{plan.ctaText}</span>
                     </button>
                   )
                 ) : (() => {

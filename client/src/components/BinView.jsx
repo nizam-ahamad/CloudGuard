@@ -83,9 +83,9 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
   // Modal State: null | { type: 'empty' | 'delete_selected' | 'delete_single' | 'restore_all', target?: object }
   const [modal, setModal] = useState(null);
 
-  const fetchBin = useCallback(async () => {
+  const fetchBin = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const token = localStorage.getItem('token') || sessionStorage.getItem('token');
       const res = await axios.get(`${API_BASE_URL}/api/files/bin`, {
         headers: getAuthHeaders(token),
@@ -103,7 +103,7 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
       console.error('Failed to load Bin items:', err);
       toast.error('Could not load Bin');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -111,7 +111,7 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
     fetchBin();
 
     const handleUpdate = () => {
-      fetchBin();
+      fetchBin(true);
     };
     window.addEventListener('cloudguard:files-updated', handleUpdate);
     return () => window.removeEventListener('cloudguard:files-updated', handleUpdate);
@@ -165,9 +165,7 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
   const triggerStatsUpdate = () => {
     if (typeof onStorageUpdate === 'function') onStorageUpdate();
     window.dispatchEvent(new CustomEvent('cloudguard:storage-updated'));
-    window.dispatchEvent(new Event('cloudguard:storage-updated'));
     window.dispatchEvent(new CustomEvent('cloudguard:files-updated'));
-    window.dispatchEvent(new Event('cloudguard:files-updated'));
   };
 
   // -------------------------------------------------------------
@@ -269,38 +267,80 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
         payload = { fileIds: selectedFileIds, folderIds: selectedFolderIds };
       }
 
-      const res = await axios.delete(`${API_BASE_URL}/api/files/bin/permanent`, {
-        headers: getAuthHeaders(token),
-        withCredentials: true,
-        data: payload
+      const response = await fetch(`${API_BASE_URL}/api/files/bin/permanent`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(token),
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
       });
-
-      if (res.data?.success) {
-        const rawFreed = Number(res.data?.freedBytes) >= 0 ? Number(res.data.freedBytes) : (modalFreedBytes || 0);
-        const formattedSize = formatBytes(rawFreed);
-        let toastMessage = '';
-
-        if (modal.type === 'empty') {
-          toastMessage = `Bin emptied • Freed ${formattedSize}`;
-        } else if (modal.type === 'delete_single' && modal.target) {
-          const itemName = modal.target.name || modal.target.originalName || 'item';
-          toastMessage = `Permanently deleted "${itemName}" • Freed ${formattedSize}`;
-        } else if (modal.type === 'delete_selected') {
-          const count = (selectedFolderIds.length + selectedFileIds.length) || (res.data?.deletedCount || 0);
-          toastMessage = `Permanently deleted ${count} items • Freed ${formattedSize}`;
-        } else {
-          toastMessage = `Permanently deleted • Freed ${formattedSize}`;
-        }
-
-        toast.success(toastMessage);
-        setModal(null);
-        handleClearSelection();
-        fetchBin();
-        triggerStatsUpdate();
+      const resData = await response.json().catch(() => ({}));
+      if (!response.ok || !resData?.success) {
+        throw new Error(resData?.error || resData?.message || 'Failed to permanently delete items');
       }
+
+      const rawFreed = Number(resData?.freedBytes) >= 0 ? Number(resData.freedBytes) : (modalFreedBytes || 0);
+      const formattedSize = formatBytes(rawFreed);
+      let toastMessage = '';
+
+      if (modal.type === 'empty') {
+        toastMessage = rawFreed > 0 ? `Bin emptied • Freed ${formattedSize}` : 'Bin emptied';
+        setData({ folders: [], files: [], totalCount: 0, totalBytes: 0 });
+      } else if (modal.type === 'delete_single' && modal.target) {
+        const itemName = modal.target.name || modal.target.originalName || 'item';
+        toastMessage = `Permanently deleted "${itemName}" • Freed ${formattedSize}`;
+        const targetId = modal.target._id;
+        setData((prev) => {
+          const nextFolders = modal.target.isFolder
+            ? prev.folders.filter((f) => f._id !== targetId)
+            : prev.folders;
+          const nextFiles = !modal.target.isFolder
+            ? prev.files.filter((f) => f._id !== targetId)
+            : prev.files;
+          return {
+            ...prev,
+            folders: nextFolders,
+            files: nextFiles,
+            totalCount: nextFolders.length + nextFiles.length,
+            totalBytes: nextFiles.reduce((sum, f) => sum + (f.size || 0), 0),
+          };
+        });
+      } else if (modal.type === 'delete_selected') {
+        const count = (selectedFolderIds.length + selectedFileIds.length) || (resData?.deletedCount || 0);
+        toastMessage = `Permanently deleted ${count} items • Freed ${formattedSize}`;
+        setData((prev) => {
+          const nextFolders = prev.folders.filter((f) => !selectedFolderIds.includes(f._id));
+          const nextFiles = prev.files.filter((f) => !selectedFileIds.includes(f._id));
+          return {
+            ...prev,
+            folders: nextFolders,
+            files: nextFiles,
+            totalCount: nextFolders.length + nextFiles.length,
+            totalBytes: nextFiles.reduce((sum, f) => sum + (f.size || 0), 0),
+          };
+        });
+      } else {
+        toastMessage = `Permanently deleted • Freed ${formattedSize}`;
+      }
+
+      handleClearSelection();
+      setModal(null);
+      setActionLoading(false);
+      toast.success(toastMessage);
+      setTimeout(() => {
+        fetchBin(true);
+        triggerStatsUpdate();
+      }, 0);
     } catch (err) {
       console.error('Permanent delete error:', err);
-      toast.error(err.response?.data?.error || 'Failed to permanently delete items');
+      toast.error(
+        err?.name === 'TimeoutError'
+          ? 'Request timed out. Please refresh.'
+          : (err?.message || 'Failed to permanently delete items')
+      );
     } finally {
       setActionLoading(false);
     }

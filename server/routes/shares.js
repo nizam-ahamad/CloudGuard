@@ -7,6 +7,7 @@ const Share = require('../models/Share');
 const File = require('../models/File');
 const Folder = require('../models/Folder');
 const User = require('../models/User');
+const Notification = require('../models/Notification');
 const authMiddleware = require('../middleware/auth');
 const { buildTenantQuery } = require('../utils/tenantQuery');
 
@@ -136,7 +137,10 @@ router.post('/', authMiddleware, async (req, res) => {
       return res.status(401).json({ error: 'Authentication required' });
     }
 
-    const { itemType, itemId, recipientEmail } = req.body || {};
+    const body = req.body || {};
+    const itemType = body.itemType || (body.fileId ? 'file' : body.folderId ? 'folder' : undefined);
+    const itemId = body.itemId || body.fileId || body.folderId;
+    const recipientEmail = body.recipientEmail || body.email;
 
     if (itemType !== 'file' && itemType !== 'folder') {
       return res.status(400).json({ error: 'itemType must be "file" or "folder"' });
@@ -159,7 +163,7 @@ router.post('/', authMiddleware, async (req, res) => {
 
     const item =
       itemType === 'file'
-        ? await File.findOne(itemQuery).select('_id name').lean()
+        ? await File.findOne(itemQuery).select('_id name originalName').lean()
         : await Folder.findOne(itemQuery).select('_id name').lean();
 
     if (!item) {
@@ -198,6 +202,30 @@ router.post('/', authMiddleware, async (req, res) => {
       itemId: item._id,
       permission: 'viewer',
     });
+
+    // Non-blocking in-app share notification (no email)
+    if (String(recipient._id) !== String(rawUserId)) {
+      try {
+        let senderName = req.user?.name || req.user?.email || '';
+        if (!senderName) {
+          const senderUser = await User.findById(rawUserId).select('name email').lean();
+          senderName = senderUser?.name || senderUser?.email || 'Someone';
+        }
+        const itemName =
+          item.originalName || item.name || (itemType === 'folder' ? 'Folder' : 'File');
+        await Notification.create({
+          recipientId: recipient._id,
+          senderId: rawUserId,
+          senderName,
+          type: 'share',
+          itemType,
+          itemId: item._id,
+          itemName,
+        });
+      } catch (notifyErr) {
+        console.warn('[Shares] Failed to create share notification:', notifyErr?.message || notifyErr);
+      }
+    }
 
     const populatedShare = await Share.findById(share._id)
       .populate('recipientId', 'name email')
@@ -299,6 +327,73 @@ router.delete('/:shareId', authMiddleware, async (req, res) => {
   }
 });
 
+/**
+ * Validates whether a recipient user has an active vault/subscription/trial
+ * permitted to view or download incoming "Shared with Me" items.
+ * Preserves existing beta accounts (`plan === 'free'`, `subscription.status === 'active'`, `trialExpiresAt === null`).
+ */
+function checkRecipientShareAccess(user) {
+  if (!user) {
+    return { allowed: false, status: 401, error: 'Authentication required', code: 'UNAUTHORIZED' };
+  }
+
+  const sub = user.subscription || {};
+  const now = new Date();
+
+  if (sub.status === 'past_due') {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Your vault is in a read-only grace period. Renew your plan to access Shared with Me.',
+      code: 'SUBSCRIPTION_PAST_DUE',
+    };
+  }
+
+  if (sub.status === 'expired') {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Your subscription has expired. Choose a plan to access Shared with Me.',
+      code: 'SUBSCRIPTION_EXPIRED',
+    };
+  }
+
+  if (
+    (user.plan === 'trial' || sub.planId === 'trial') &&
+    user.trialExpiresAt &&
+    new Date(user.trialExpiresAt) <= now
+  ) {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Your 14-day free trial has ended. Choose a plan to access Shared with Me.',
+      code: 'TRIAL_EXPIRED',
+    };
+  }
+
+  if (
+    ['tier_50gb', 'tier_100gb', 'tier_200gb'].includes(user.plan) &&
+    sub.expiresAt &&
+    new Date(sub.expiresAt) <= now
+  ) {
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Your subscription has expired. Choose a plan to access Shared with Me.',
+      code: 'SUBSCRIPTION_EXPIRED',
+    };
+  }
+
+  return { allowed: true };
+}
+
+async function verifyRecipientVaultActive(userId) {
+  const user = await User.findById(userId)
+    .select('plan trialExpiresAt subscription')
+    .lean();
+  return checkRecipientShareAccess(user);
+}
+
 // -------------------------------------------------------------
 // 4. GET /api/shares/with-me — List active items shared with current user
 // -------------------------------------------------------------
@@ -307,6 +402,11 @@ router.get('/with-me', authMiddleware, async (req, res) => {
     const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
     if (!rawUserId || !mongoose.Types.ObjectId.isValid(String(rawUserId))) {
       return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const accessGate = await verifyRecipientVaultActive(rawUserId);
+    if (!accessGate.allowed) {
+      return res.status(accessGate.status).json({ error: accessGate.error, code: accessGate.code });
     }
 
     const shareDocs = await Share.find({ recipientId: rawUserId })
@@ -407,6 +507,11 @@ router.get('/folder/:folderId/contents', authMiddleware, async (req, res) => {
     const { folderId } = req.params;
     if (!folderId || !mongoose.Types.ObjectId.isValid(String(folderId))) {
       return res.status(400).json({ error: 'Valid folderId is required' });
+    }
+
+    const accessGate = await verifyRecipientVaultActive(rawUserId);
+    if (!accessGate.allowed) {
+      return res.status(accessGate.status).json({ error: accessGate.error, code: accessGate.code });
     }
 
     const access = await verifySharedFolderAccess(folderId, rawUserId);
@@ -603,6 +708,11 @@ router.get('/file/:fileId/access', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'Valid fileId is required' });
     }
 
+    const accessGate = await verifyRecipientVaultActive(rawUserId);
+    if (!accessGate.allowed) {
+      return res.status(accessGate.status).json({ error: accessGate.error, code: accessGate.code });
+    }
+
     const file = await File.findById(fileId).lean();
     if (
       !file ||
@@ -672,4 +782,177 @@ router.get('/file/:fileId/access', authMiddleware, async (req, res) => {
   }
 });
 
+// -------------------------------------------------------------
+// 7. GET /api/shares/folder/:folderId/download-manifest — Recursive read-only download manifest
+// -------------------------------------------------------------
+router.get('/folder/:folderId/download-manifest', authMiddleware, async (req, res) => {
+  try {
+    const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
+    if (!rawUserId || !mongoose.Types.ObjectId.isValid(String(rawUserId))) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const { folderId } = req.params;
+    if (!folderId || !mongoose.Types.ObjectId.isValid(String(folderId))) {
+      return res.status(400).json({ error: 'Valid folderId is required' });
+    }
+
+    const rootFolder = await Folder.findOne({
+      _id: folderId,
+      isTrash: { $ne: true },
+    })
+      .select('_id name parentId parentFolder userId user isTrash')
+      .lean();
+
+    if (!rootFolder) {
+      return res.status(404).json({ error: 'Shared folder not found' });
+    }
+
+    const isOwner =
+      (rootFolder.userId && String(rootFolder.userId) === String(rawUserId)) ||
+      (rootFolder.user && String(rootFolder.user) === String(rawUserId));
+
+    if (!isOwner) {
+      const accessGate = await verifyRecipientVaultActive(rawUserId);
+      if (!accessGate.allowed) {
+        return res.status(accessGate.status).json({ error: accessGate.error, code: accessGate.code });
+      }
+      const access = await verifySharedFolderAccess(folderId, rawUserId);
+      if (!access.authorized) {
+        return res.status(403).json({ error: 'Access denied to shared folder' });
+      }
+    }
+
+    const sanitizeArchiveSegment = (name, fallback = 'item') =>
+      String(name || fallback)
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .trim() || fallback;
+
+    const rootSafeName = sanitizeArchiveSegment(rootFolder.name, 'Shared_Folder');
+    const rootObjId = new mongoose.Types.ObjectId(String(rootFolder._id));
+    const visitedFolderIds = new Set([String(rootFolder._id)]);
+    const folderPathMap = new Map([[String(rootFolder._id), rootSafeName]]);
+    const allFolderIds = [rootObjId];
+
+    // BFS recursive descendant traversal with cycle and trash guards
+    let frontier = [rootObjId];
+    let depth = 0;
+    while (frontier.length > 0 && depth < 100) {
+      depth++;
+      const frontierStrings = frontier.map((id) => String(id));
+      const childFolders = await Folder.find({
+        $or: [
+          { parentId: { $in: frontier } },
+          { parentFolder: { $in: frontier } },
+          { parentId: { $in: frontierStrings } },
+          { parentFolder: { $in: frontierStrings } },
+        ],
+        isTrash: { $ne: true },
+      })
+        .select('_id name parentId parentFolder')
+        .sort({ name: 1 })
+        .lean();
+
+      const nextFrontier = [];
+      for (const child of childFolders) {
+        const childIdStr = String(child._id);
+        if (visitedFolderIds.has(childIdStr)) continue;
+        visitedFolderIds.add(childIdStr);
+
+        const parentIdStr = String(child.parentId || child.parentFolder || '');
+        const parentPath = folderPathMap.get(parentIdStr) || rootSafeName;
+        const childPath = `${parentPath}/${sanitizeArchiveSegment(child.name, 'Folder')}`;
+
+        folderPathMap.set(childIdStr, childPath);
+        const childObjId = new mongoose.Types.ObjectId(childIdStr);
+        allFolderIds.push(childObjId);
+        nextFrontier.push(childObjId);
+      }
+      frontier = nextFrontier;
+    }
+
+    const allFolderIdStrings = allFolderIds.map((id) => String(id));
+    const rawFiles = await File.find({
+      $or: [
+        { folder: { $in: allFolderIds } },
+        { folderId: { $in: allFolderIds } },
+        { folder: { $in: allFolderIdStrings } },
+        { folderId: { $in: allFolderIdStrings } },
+      ],
+      isTrash: { $ne: true },
+      isDeleted: { $ne: true },
+      isMalicious: { $ne: true },
+      securityStatus: { $ne: 'threat_purged' },
+    })
+      .select('_id name originalName size mimeType mimetype s3Key key folder folderId')
+      .sort({ name: 1 })
+      .lean();
+
+    const bucket = getBucketName();
+    if (!bucket) {
+      return res.status(500).json({ error: 'Storage bucket not configured' });
+    }
+
+    const usedPaths = new Set();
+    let totalBytes = 0;
+
+    const files = (
+      await Promise.all(
+        rawFiles.map(async (file) => {
+          const storageKey = file.s3Key || file.key;
+          if (!storageKey) return null;
+
+          const fileName = sanitizeArchiveSegment(file.originalName || file.name, 'file');
+          const folderKey = String(file.folderId || file.folder || rootFolder._id);
+          const baseFolderPath = folderPathMap.get(folderKey) || rootSafeName;
+
+          let archivePath = `${baseFolderPath}/${fileName}`;
+          if (usedPaths.has(archivePath)) {
+            const dotIdx = fileName.lastIndexOf('.');
+            const stem = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName;
+            const ext = dotIdx > 0 ? fileName.slice(dotIdx) : '';
+            let counter = 1;
+            while (usedPaths.has(`${baseFolderPath}/${stem} (${counter})${ext}`)) {
+              counter++;
+            }
+            archivePath = `${baseFolderPath}/${stem} (${counter})${ext}`;
+          }
+          usedPaths.add(archivePath);
+
+          // Direct Backblaze B2 S3 presigned attachment URL (never expose s3Key or rewrite to CDN_DOWNLOAD_URL)
+          const command = new GetObjectCommand({
+            Bucket: bucket,
+            Key: storageKey,
+            ResponseContentDisposition: `attachment; filename="${encodeURIComponent(fileName)}"`,
+          });
+          const downloadUrl = await getSignedUrl(s3Client, command, { expiresIn: 300 });
+          const size = Number(file.size) || 0;
+          totalBytes += size;
+
+          return {
+            _id: String(file._id),
+            name: file.originalName || file.name || fileName,
+            archivePath,
+            size,
+            mimeType: file.mimeType || file.mimetype || 'application/octet-stream',
+            downloadUrl,
+          };
+        })
+      )
+    ).filter(Boolean);
+
+    return res.status(200).json({
+      success: true,
+      folderName: rootFolder.name,
+      totalFiles: files.length,
+      totalBytes,
+      files,
+    });
+  } catch (err) {
+    console.error('Error generating shared folder download manifest:', err);
+    return res.status(500).json({ error: 'Failed to prepare folder download manifest' });
+  }
+});
+
+router.checkRecipientShareAccess = checkRecipientShareAccess;
 module.exports = router;

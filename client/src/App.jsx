@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { Routes, Route, Navigate, useSearchParams, useLocation, useNavigate, NavLink, Link } from 'react-router-dom';
 import axios from 'axios';
 import JSZip from 'jszip';
@@ -15,6 +16,7 @@ import MobilePdfViewer from './components/MobilePdfViewer';
 import DeleteConfirmModal from './components/DeleteConfirmModal';
 import ProfileSettings from './components/ProfileSettings';
 import ShareModal from './components/ShareModal';
+import ZipArchivePreview from './components/ZipArchivePreview';
 import CookieConsent from './components/CookieConsent';
 import GoogleAnalytics from './components/GoogleAnalytics';
 import RouteSeo from './components/RouteSeo';
@@ -42,11 +44,21 @@ import {
 } from './utils/downloadHelper';
 import { HeaderDownloadButton, useDownload } from './context/DownloadContext';
 import { HeaderUploadButton, useUpload, UploadProvider } from './context/UploadContext';
+import {
+  NotificationProvider,
+  DesktopHeaderNotificationButton,
+  NotificationFeedList,
+  useNotifications,
+} from './context/NotificationContext';
 import { getCachedAccessUrl, fetchAccessUrl, prefetchAccessUrl } from './utils/accessUrlCache';
-import { Folder, FolderInput, X, Search, MoreVertical, Pencil, Info, LayoutGrid, List, Check, Trash2, Image, Play, ChevronLeft, ChevronRight, Download, Clock, UploadCloud, FolderPlus, Menu, Sun, Moon, Loader2, FileText, ChevronDown, FileUp, FolderUp, ArrowUp, ArrowDown, ShieldCheck, Users, Share2 } from 'lucide-react';
+import { Folder, FolderInput, X, Search, MoreVertical, Pencil, Info, LayoutGrid, List, Check, Trash2, Image, Play, ChevronLeft, ChevronRight, Download, Clock, UploadCloud, FolderPlus, Menu, Sun, Moon, Loader2, FileText, ChevronDown, FileUp, FolderUp, ArrowUp, ArrowDown, ShieldCheck, Users, Share2, Lock } from 'lucide-react';
 import { extractDroppedItems, createFolderHierarchy } from './utils/folderUpload';
 
 import { API_BASE_URL } from "./config";
+
+const BROWSER_ZIP_LIMIT = 300 * 1024 * 1024; // Must match downloadHelper.js 300 MB ZIP threshold
+const isSequentialDownloadBatch = (items = [], totalBytes = 0) =>
+  totalBytes >= BROWSER_ZIP_LIMIT || items.some((f) => (Number(f.size) || 0) >= BROWSER_ZIP_LIMIT);
 
 /**
  * Read-only PDF Page-1 Card Preview for "Shared with me" cards using direct Backblaze B2 previewUrl
@@ -155,10 +167,22 @@ function SharedPdfCardPreview({ file, fileName }) {
 // Module-level storage cache to persist storage meter state across tab navigation
 let globalStorageStatsCache = null;
 
-// Global axios defaults & request interceptor to guarantee withCredentials and strip invalid Authorization headers
+// Global axios defaults & request interceptor to attach valid tokens, guarantee withCredentials, and strip invalid Authorization headers
 axios.defaults.withCredentials = true;
 axios.interceptors.request.use((config) => {
   config.withCredentials = true;
+  const storedToken = localStorage.getItem('token') || sessionStorage.getItem('token');
+  if (
+    storedToken &&
+    storedToken !== 'null' &&
+    storedToken !== 'undefined' &&
+    storedToken !== 'cookie-session' &&
+    !config.headers?.Authorization &&
+    !config.headers?.authorization
+  ) {
+    config.headers = config.headers || {};
+    config.headers.Authorization = `Bearer ${storedToken}`;
+  }
   const authHeader = config.headers?.Authorization || config.headers?.authorization;
   if (typeof authHeader === 'string') {
     const trimmed = authHeader.trim();
@@ -181,11 +205,14 @@ axios.interceptors.response.use(
   (response) => response,
   (error) => {
     const requestUrl = error.config?.url || '';
-    const isAuthRoute = requestUrl.includes('/api/auth/');
-    const isStatsRoute = requestUrl.includes('storage-stats');
+    const isNonSessionRoute =
+      requestUrl.includes('/api/auth/') ||
+      requestUrl.includes('storage-stats') ||
+      requestUrl.includes('/api/notifications') ||
+      requestUrl.includes('/api/payments/');
 
-    // Never force redirect to /login if the error originated from an auth route or background stats sync
-    if (error.response?.status === 401 && !isAuthRoute && !isStatsRoute) {
+    // Never force redirect to /login if the error originated from auth, stats, notifications, or payments routes
+    if (error.response?.status === 401 && !isNonSessionRoute) {
       console.error('[Auth Redirect Trigger]', {
         source: 'axios.interceptors.response',
         status: error.response?.status,
@@ -196,7 +223,7 @@ axios.interceptors.response.use(
       localStorage.removeItem('user');
       sessionStorage.removeItem('token');
       sessionStorage.removeItem('user');
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/login/') {
+      if (!window.location.pathname.startsWith('/login')) {
         window.location.href = '/login?expired=true';
       }
     }
@@ -550,6 +577,13 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
     ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac'].includes(fileExt)
   );
   const isText = ['txt', 'md', 'json', 'js', 'jsx', 'ts', 'tsx', 'html', 'css', 'py', 'java', 'c', 'cpp', 'log', 'xml', 'yaml', 'yml'].includes(fileExt);
+  const isZipFile = Boolean(
+    fileExt === 'zip' ||
+    previewFile?.mimeType === 'application/zip' ||
+    previewFile?.mimeType === 'application/x-zip-compressed' ||
+    previewFile?.mimetype === 'application/zip' ||
+    previewFile?.mimetype === 'application/x-zip-compressed'
+  );
 
   const displayThumbnail = previewFile.thumbnailUrl || previewFile.thumbnail || null;
   const targetUrl = previewUrl || previewFile.url || previewFile.accessUrl || previewFile.downloadUrl || '';
@@ -614,6 +648,8 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
               <span className="material-symbols-outlined text-red-600 dark:text-red-400 text-[20px] shrink-0">picture_as_pdf</span>
             ) : isAudio ? (
               <span className="material-symbols-outlined text-emerald-600 dark:text-emerald-400 text-[20px] shrink-0">music_note</span>
+            ) : isZipFile ? (
+              <span className="material-symbols-outlined text-amber-600 dark:text-amber-400 text-[20px] shrink-0">folder_zip</span>
             ) : (
               <span className="material-symbols-outlined text-neutral-500 dark:text-neutral-400 text-[20px] shrink-0">description</span>
             )}
@@ -826,6 +862,14 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
                 className="w-full max-w-md"
               />
             </div>
+          ) : isZipFile ? (
+            <ZipArchivePreview
+              fileId={previewFile._id || previewFile.id}
+              fileName={previewFile.originalName || previewFile.name}
+              fileSize={previewFile.size}
+              fileUrl={targetUrl}
+              onDownloadFull={() => handleDownload && handleDownload(previewFile)}
+            />
           ) : (
             <div className="relative z-10 bg-white/90 dark:bg-neutral-900/90 border border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 rounded-2xl flex flex-col items-center gap-3 p-8 text-center shadow-xl">
               <span className="material-symbols-outlined text-4xl text-neutral-500 dark:text-neutral-400">visibility_off</span>
@@ -866,9 +910,10 @@ function AuthenticatedLoginRedirect() {
   return <Navigate to={dest} replace />;
 }
 
-function App() {
+function AppContent() {
   const toast = useToast();
-  const { triggerDownload, startDownload } = useDownload();
+  const { triggerDownload, startDownload, runTrackedDownload } = useDownload();
+  const { unreadCount, refreshNotifications, clearNotifications } = useNotifications();
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -1318,6 +1363,8 @@ function App() {
   const [pendingFolderUpload, setPendingFolderUpload] = useState(null);
   const [excludeDevFolders, setExcludeDevFolders] = useState(false);
   const [isReadingFolder, setIsReadingFolder] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragCounterRef = useRef(0);
   const desktopUploadMenuRef = useRef(null);
   const mobileUploadMenuRef = useRef(null);
 
@@ -1392,17 +1439,73 @@ function App() {
   const [shareModalTarget, setShareModalTarget] = useState(null);
   const [sharedItems, setSharedItems] = useState({ folders: [], files: [] });
   const [sharedLoading, setSharedLoading] = useState(false);
+  const [sharedAccessLock, setSharedAccessLock] = useState(null);
   const [sharedFolderId, setSharedFolderId] = useState(null);
   const [sharedBreadcrumbs, setSharedBreadcrumbs] = useState([]);
-  const [activeSharedMenuId, setActiveSharedMenuId] = useState(null);
+  const [sharedMenuState, setSharedMenuState] = useState(null);
+  const sharedMenuRef = useRef(null);
+  const closeSharedMenu = useCallback(() => setSharedMenuState(null), []);
+  const openSharedMenu = useCallback((e, { id, item, itemType, context }) => {
+    e.stopPropagation();
+    const triggerEl = e.currentTarget;
+    setSharedMenuState((prev) => {
+      if (prev?.id === id) return null;
+      const rect = triggerEl.getBoundingClientRect();
+      return { id, rect, item, itemType, context };
+    });
+  }, []);
   const [sharedByMeItems, setSharedByMeItems] = useState([]);
   const [sharedByMeLoading, setSharedByMeLoading] = useState(false);
   const [sharedSubTab, setSharedSubTab] = useState('with-me');
+  const [selectedSharedIds, setSelectedSharedIds] = useState([]);
+  const [showBulkRemoveSharedModal, setShowBulkRemoveSharedModal] = useState(false);
+  const [isSharedActionLoading, setIsSharedActionLoading] = useState(false);
 
   const sharedByMeIdSet = useMemo(
     () => new Set(sharedByMeItems.map((entry) => String(entry.item?._id))),
     [sharedByMeItems]
   );
+
+  const isSharedByMeTab = sharedSubTab === 'by-me' && sharedByMeItems.length > 0;
+
+  const visibleSharedEntries = useMemo(() => {
+    if (isSharedByMeTab) {
+      return sharedByMeItems
+        .filter((entry) => entry?.item?._id)
+        .map((entry) => ({
+          id: String(entry.item._id),
+          isFolder: entry.itemType === 'folder',
+          item: entry.item,
+          entry,
+        }));
+    }
+    return [
+      ...(sharedItems.folders || []).map((folder) => ({
+        id: String(folder._id),
+        isFolder: true,
+        item: folder,
+      })),
+      ...(sharedItems.files || []).map((file) => ({
+        id: String(file._id),
+        isFolder: false,
+        item: file,
+      })),
+    ];
+  }, [isSharedByMeTab, sharedByMeItems, sharedItems.folders, sharedItems.files]);
+
+  const selectedSharedEntries = useMemo(
+    () => visibleSharedEntries.filter((entry) => selectedSharedIds.includes(entry.id)),
+    [visibleSharedEntries, selectedSharedIds]
+  );
+
+  const isAllSharedSelected =
+    visibleSharedEntries.length > 0 &&
+    visibleSharedEntries.every((entry) => selectedSharedIds.includes(entry.id));
+
+  useEffect(() => {
+    setSelectedSharedIds([]);
+    setShowBulkRemoveSharedModal(false);
+  }, [sharedSubTab, sharedFolderId, viewMode, location.pathname, searchParams]);
 
   const isSettingsOpen = searchParams.get('view') === 'settings' && location.pathname === '/dashboard';
   const isSharedActive = location.pathname === '/dashboard' && !searchParams.get('view') && (searchParams.get('tab') === 'shared' || viewMode === 'shared');
@@ -1450,6 +1553,15 @@ function App() {
   const handleSetFolderView = (view) => {
     setFolderView(view);
     localStorage.setItem('cloudguard_folder_view', view);
+  };
+  const [sharedViewMode, setSharedViewMode] = useState(() => {
+    return localStorage.getItem('cloudguard_shared_view') || 'grid';
+  });
+
+  const handleSetSharedViewMode = (view) => {
+    setSharedViewMode(view);
+    localStorage.setItem('cloudguard_shared_view', view);
+    closeSharedMenu();
   };
   const [showRenameFileModal, setShowRenameFileModal] = useState(false);
   const [fileToRename, setFileToRename] = useState(null);
@@ -1578,39 +1690,119 @@ function App() {
   };
 
   const handleBatchDownload = async () => {
-    const itemsToDownload = files.filter(f => selectedFileIds.includes(String(f._id || f.id)));
-    if (!itemsToDownload || itemsToDownload.length === 0) return;
+    const pickedFolders = folders.filter((f) => selectedFolderIds.includes(String(f._id || f.id)));
+    const pickedFiles = files.filter((f) => selectedFileIds.includes(String(f._id || f.id)));
+    if (pickedFolders.length === 0 && pickedFiles.length === 0) return;
 
     try {
       setIsDownloading(true);
 
-      if (itemsToDownload.length === 1) {
-        const file = itemsToDownload[0];
-        const isLarge = (file.size || 0) >= 1 * 1024 * 1024 * 1024;
-
-        const result = await startDownload(file);
-
-        if (isLarge || result?.mode === 'stream') {
-          toast.info(`Download started in browser: ${file.name}`);
-        } else {
-          toast.success(`Downloaded: ${file.name}`);
+      // Case 1 & Case 2: Files only (preserve existing single-file & multi-file batch behavior)
+      if (pickedFolders.length === 0) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('cloudguard:open-download-tray'));
+          window.dispatchEvent(new CustomEvent('cloudguard:download-tray-opened'));
         }
-      } else {
-        const result = await startDownload(itemsToDownload);
+        if (pickedFiles.length === 1) {
+          const file = pickedFiles[0];
+          const isLarge = (file.size || 0) >= 1 * 1024 * 1024 * 1024;
+          const result = await startDownload(file);
 
-        if (result?.mode === 'stream') {
-          toast.info(`${itemsToDownload.length} downloads started in browser`);
+          if (isLarge || result?.mode === 'stream') {
+            toast.info(`Download started in browser: ${file.name}`);
+          } else {
+            toast.success(`Downloaded: ${file.name}`);
+          }
         } else {
-          toast.success(`Downloaded ${itemsToDownload.length} files as ZIP`);
+          const result = await startDownload(pickedFiles);
+          if (result?.mode === 'stream') {
+            toast.info(`${pickedFiles.length} downloads started in browser`);
+          } else {
+            toast.success(`Downloaded ${pickedFiles.length} files as ZIP`);
+          }
         }
+
+        setSelectedFiles([]);
+        setSelectedFolderIds([]);
+        return;
       }
 
-      setSelectedFiles([]);
-      setSelectedFolderIds([]);
+      // Case 3: Single folder only -> {folder.name}.zip
+      if (pickedFolders.length === 1 && pickedFiles.length === 0) {
+        const downloaded = await handleSharedFolderDownload(pickedFolders[0]);
+        if (downloaded) {
+          setSelectedFiles([]);
+          setSelectedFolderIds([]);
+        }
+        return;
+      }
+
+      // Case 4: Multiple folders or mixed folders + files -> CloudGuard_Batch.zip or sequential files
+      setDownloadProgress({ percent: 0, text: 'Preparing selected items...' });
+      const result = await runTrackedDownload(
+        {
+          name: `Preparing ${pickedFolders.length + pickedFiles.length} items...`,
+          initialText: 'Fetching folder contents...',
+          autoOpenTray: true,
+        },
+        async (onProgress, registerCancel) => {
+          const abortController = new AbortController();
+          registerCancel(() => abortController.abort());
+
+          const manifests = await Promise.all(
+            pickedFolders.map((folder) => fetchSharedFolderManifest(folder, abortController.signal))
+          );
+
+          const { combinedFiles, totalBytes } = buildCombinedBatchEntries(manifests, pickedFiles);
+          if (combinedFiles.length === 0) {
+            toast.info('This folder is empty.');
+            return { skipped: true };
+          }
+
+          const willStreamSequentially = isSequentialDownloadBatch(combinedFiles, totalBytes);
+          const resolvedDisplayName = willStreamSequentially
+            ? `${combinedFiles.length} files`
+            : 'CloudGuard_Batch.zip';
+
+          const syncProgress = (progress) => {
+            setDownloadProgress({ percent: progress.percent || 0, text: progress.text || '' });
+            onProgress(progress);
+          };
+
+          syncProgress({
+            name: resolvedDisplayName,
+            percent: 0,
+            loaded: 0,
+            total: totalBytes,
+            speed: '',
+            text: `Preparing ${combinedFiles.length} items...`,
+          });
+
+          const batchRes = await downloadBatchZipWithProgress(
+            combinedFiles,
+            syncProgress,
+            registerCancel,
+            (noticeMsg) => toast.info(noticeMsg),
+            { zipFileName: 'CloudGuard_Batch.zip' }
+          );
+
+          if (batchRes?.mode === 'stream') {
+            toast.info(`${combinedFiles.length} downloads started in browser`);
+          } else {
+            toast.success('Downloaded CloudGuard_Batch.zip');
+          }
+          return { ...batchRes, totalBytes, name: resolvedDisplayName };
+        }
+      );
+
+      if (!result?.skipped) {
+        setSelectedFiles([]);
+        setSelectedFolderIds([]);
+      }
     } catch (err) {
-      if (err.message !== 'DOWNLOAD_CANCELLED') {
+      if (!isDownloadAbortError(err)) {
         console.error('Download failed:', err);
-        toast.error(err.message || 'Download failed. Check your network connection.');
+        toast.error(err.response?.data?.error || err.message || 'Download failed. Check your network connection.');
       }
     } finally {
       setIsDownloading(false);
@@ -2460,6 +2652,7 @@ function App() {
         });
         setSharedBreadcrumbs([]);
         setSharedFolderId(null);
+        setSharedAccessLock(null);
       } else {
         const res = await axios.get(`${API_BASE_URL}/api/shares/folder/${targetFolderId}/contents`, {
           headers,
@@ -2471,10 +2664,26 @@ function App() {
         });
         setSharedBreadcrumbs(Array.isArray(res.data?.breadcrumbs) ? res.data.breadcrumbs : []);
         setSharedFolderId(targetFolderId);
+        setSharedAccessLock(null);
       }
     } catch (err) {
-      console.error('Failed to load shared items:', err);
-      addToast('error', err.response?.data?.error || 'Failed to load shared items');
+      const errStatus = err.response?.status;
+      const errCode = err.response?.data?.code;
+      const lockCodes = ['SUBSCRIPTION_PAST_DUE', 'SUBSCRIPTION_EXPIRED', 'TRIAL_EXPIRED'];
+
+      if (errStatus === 403 && lockCodes.includes(errCode)) {
+        setSharedAccessLock({
+          code: errCode,
+          message: err.response?.data?.error || 'Choose a plan to access Shared with Me.',
+        });
+        setSharedItems({ folders: [], files: [] });
+        setSharedBreadcrumbs([]);
+        setSharedFolderId(null);
+      } else {
+        setSharedAccessLock(null);
+        console.error('Failed to load shared items:', err);
+        addToast('error', err.response?.data?.error || 'Failed to load shared items');
+      }
     } finally {
       setSharedLoading(false);
     }
@@ -2516,6 +2725,42 @@ function App() {
       fetchSharedByMe();
     }
   }, [viewMode, searchParams, fetchSharedItems, fetchSharedByMe]);
+
+  useEffect(() => {
+    if (token && user) {
+      refreshNotifications();
+    } else if (!token) {
+      clearNotifications();
+    }
+  }, [token, user, refreshNotifications, clearNotifications]);
+
+  useEffect(() => {
+    const handleSharesUpdated = () => {
+      if (viewMode === 'shared' || searchParams.get('tab') === 'shared') {
+        fetchSharedItems(sharedFolderId);
+        fetchSharedByMe();
+      }
+    };
+    const handleCloseProfileMenu = () => setShowProfileMenu(false);
+    window.addEventListener('cloudguard:shares-updated', handleSharesUpdated);
+    window.addEventListener('cloudguard:notification-tray-opened', handleCloseProfileMenu);
+    window.addEventListener('cloudguard:upload-tray-opened', handleCloseProfileMenu);
+    window.addEventListener('cloudguard:download-tray-opened', handleCloseProfileMenu);
+    window.addEventListener('cloudguard:close-all-trays', handleCloseProfileMenu);
+    return () => {
+      window.removeEventListener('cloudguard:shares-updated', handleSharesUpdated);
+      window.removeEventListener('cloudguard:notification-tray-opened', handleCloseProfileMenu);
+      window.removeEventListener('cloudguard:upload-tray-opened', handleCloseProfileMenu);
+      window.removeEventListener('cloudguard:download-tray-opened', handleCloseProfileMenu);
+      window.removeEventListener('cloudguard:close-all-trays', handleCloseProfileMenu);
+    };
+  }, [viewMode, searchParams, sharedFolderId, fetchSharedItems, fetchSharedByMe]);
+
+  const handleNavigateToSharedInbox = useCallback(() => {
+    setShowProfileMenu(false);
+    setSharedSubTab('with-me');
+    handleNavClick('shared');
+  }, [handleNavClick]);
 
   const handleSortByName = () => {
     if (sortBy === 'name') {
@@ -3222,57 +3467,109 @@ function App() {
     }
   };
 
-  const onDrop = async (e) => {
+  const onDragEnter = (e) => {
     e.preventDefault();
-    try {
-      const items = e.dataTransfer?.items;
-      setIsReadingFolder(true);
-      await new Promise((r) => setTimeout(r, 0));
-
-      const extracted = await extractDroppedItems(items);
-      if (extracted && extracted.length > 0) {
-        const hasDirectory = extracted.some((item) => {
-          const rawPath = item.relativePath || item.file?.name || '';
-          return rawPath.replace(/\\/g, '/').includes('/');
-        });
-
-        if (hasDirectory) {
-          const totalBytes = extracted.reduce((sum, item) => sum + (item.file?.size || 0), 0);
-          const firstDirItem = extracted.find((item) => (item.relativePath || '').replace(/\\/g, '/').includes('/'));
-          const folderName = firstDirItem
-            ? firstDirItem.relativePath.replace(/\\/g, '/').split('/')[0]
-            : 'Folder';
-
-          setExcludeDevFolders(false);
-          setIsReadingFolder(false);
-          setPendingFolderUpload({
-            folderName,
-            fileCount: extracted.length,
-            totalBytes,
-            items: extracted,
-          });
-          return;
-        }
-
-        setIsReadingFolder(false);
-        await processFolderUpload(extracted);
-      } else if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-        const flatFiles = Array.from(e.dataTransfer.files).map((file) => ({
-          file,
-          relativePath: file.name,
-        }));
-        setIsReadingFolder(false);
-        await processFolderUpload(flatFiles);
-      }
-    } catch (err) {
-      console.error('Drop error:', err);
-    } finally {
-      setIsReadingFolder(false);
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
     }
+    setIsDragging(true);
   };
 
   const onDragOver = (e) => {
     e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    setIsDragging(true);
+  };
+
+  const onDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (!e.currentTarget.contains(e.relatedTarget) || dragCounterRef.current === 0) {
+      dragCounterRef.current = 0;
+      setIsDragging(false);
+    }
+  };
+
+  const onDrop = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDragging(false);
+
+    // Synchronously capture DataTransfer files and FileSystemEntry handles before any await
+    const rawFiles = Array.from(e.dataTransfer?.files || []);
+    const rawEntries = Array.from(e.dataTransfer?.items || [])
+      .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
+      .filter(Boolean);
+
+    if (rawFiles.length === 0 && rawEntries.length === 0) {
+      return;
+    }
+
+    try {
+      setIsReadingFolder(true);
+      const items = await extractDroppedItems(rawEntries, rawFiles);
+      if (!items || items.length === 0) {
+        toast.error('No readable files found in dropped item.');
+        return;
+      }
+
+      const hasFolderStructure = items.some((item) => {
+        const rawPath = item.relativePath || item.file?.name || '';
+        return rawPath.replace(/\\/g, '/').includes('/');
+      });
+
+      if (hasFolderStructure) {
+        const totalBytes = items.reduce((sum, item) => sum + (item.file?.size || 0), 0);
+        const firstDirItem = items.find((item) => (item.relativePath || '').replace(/\\/g, '/').includes('/'));
+        const folderName = firstDirItem
+          ? firstDirItem.relativePath.replace(/\\/g, '/').split('/')[0]
+          : 'Folder';
+
+        setExcludeDevFolders(false);
+        setPendingFolderUpload({
+          folderName,
+          fileCount: items.length,
+          totalBytes,
+          items,
+        });
+        return;
+      }
+
+      // Flat file drop: pre-flight quota check and immediate enqueue into activeFolderId
+      const flatFiles = items.map((item) => item.file).filter(Boolean);
+      if (flatFiles.length === 0) {
+        toast.error('No readable files found in dropped item.');
+        return;
+      }
+
+      const totalBatchBytes = flatFiles.reduce((sum, file) => sum + (file.size || 0), 0);
+      const storageUsed = storageStats?.storageUsed || storageStats?.usedBytes || storageStats?.used || 0;
+      const storageLimit = storageStats?.storageLimit || storageStats?.totalLimitBytes || storageStats?.limit || defaultStorageLimit || 5368709120;
+
+      if (storageUsed + totalBatchBytes > storageLimit) {
+        toast.error('Storage quota exceeded. Not enough space in your vault for these files.');
+        return;
+      }
+
+      const activeFolderId = currentFolderId || new URLSearchParams(window.location.search).get('folder') || null;
+      if (typeof enqueueFiles === 'function') {
+        enqueueFiles(flatFiles, activeFolderId);
+      } else {
+        await handleFileUpload(flatFiles);
+      }
+    } catch (err) {
+      console.error('Drop error:', err);
+      toast.error(err?.message || 'Failed to read dropped files.');
+    } finally {
+      setIsReadingFolder(false);
+    }
   };
 
   const onFileInputChange = async (e) => {
@@ -3416,6 +3713,169 @@ function App() {
     }
   };
 
+  const sanitizeZipBaseName = (name, fallback = 'CloudGuard_Archive') =>
+    String(name || fallback).replace(/[\\/:*?"<>|]/g, '_').trim() || fallback;
+
+  const fetchSharedFolderManifest = async (folder, signal) => {
+    const folderId = folder?._id || folder?.id;
+    if (!folderId) throw new Error('Invalid folder selected');
+    const res = await axios.get(`${API_BASE_URL}/api/shares/folder/${folderId}/download-manifest`, {
+      headers: getAuthHeaders(),
+      withCredentials: true,
+      ...(signal ? { signal } : {}),
+    });
+    return res.data || { folderName: folder?.name || 'Shared_Folder', totalFiles: 0, totalBytes: 0, files: [] };
+  };
+
+  const mapManifestFilesToBatch = (manifestFiles = []) =>
+    manifestFiles.map((mf) => ({
+      name: mf.name || 'file',
+      archivePath: mf.archivePath || mf.name || 'file',
+      size: Number(mf.size) || 0,
+      mimeType: mf.mimeType,
+      s3Url: mf.downloadUrl,
+      url: mf.downloadUrl,
+      downloadUrl: mf.downloadUrl,
+    }));
+
+  const buildCombinedBatchEntries = (manifests = [], standaloneFiles = []) => {
+    const usedArchivePaths = new Set();
+    const combinedFiles = [];
+    const rootNameCounts = new Map();
+
+    for (const manifest of manifests) {
+      const folderName = sanitizeZipBaseName(manifest.folderName, 'Folder');
+      const count = (rootNameCounts.get(folderName) || 0) + 1;
+      rootNameCounts.set(folderName, count);
+      const uniqueRootPrefix = count > 1 ? `${folderName} (${count})` : folderName;
+
+      for (const mf of manifest.files || []) {
+        let archivePath = mf.archivePath || mf.name || 'file';
+        if (count > 1) {
+          const slashIdx = archivePath.indexOf('/');
+          archivePath = slashIdx >= 0 ? `${uniqueRootPrefix}${archivePath.slice(slashIdx)}` : `${uniqueRootPrefix}/${archivePath}`;
+        }
+        usedArchivePaths.add(archivePath);
+        combinedFiles.push({
+          name: mf.name || 'file',
+          archivePath,
+          size: Number(mf.size) || 0,
+          mimeType: mf.mimeType,
+          s3Url: mf.downloadUrl,
+          url: mf.downloadUrl,
+          downloadUrl: mf.downloadUrl,
+        });
+      }
+    }
+
+    for (const sf of standaloneFiles) {
+      const fileName = sanitizeZipBaseName(sf.originalName || sf.name, 'file');
+      let archivePath = fileName;
+      if (usedArchivePaths.has(archivePath)) {
+        const dotIdx = fileName.lastIndexOf('.');
+        const stem = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName;
+        const ext = dotIdx > 0 ? fileName.slice(dotIdx) : '';
+        let counter = 1;
+        while (usedArchivePaths.has(`${stem} (${counter})${ext}`)) {
+          counter++;
+        }
+        archivePath = `${stem} (${counter})${ext}`;
+      }
+      usedArchivePaths.add(archivePath);
+      combinedFiles.push({
+        ...sf,
+        name: sf.originalName || sf.name || fileName,
+        archivePath,
+      });
+    }
+
+    const totalBytes = combinedFiles.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+    return { combinedFiles, totalBytes };
+  };
+
+  const isDownloadAbortError = (err) =>
+    err?.message === 'DOWNLOAD_CANCELLED' ||
+    err?.name === 'AbortError' ||
+    err?.name === 'CanceledError' ||
+    err?.code === 'ERR_CANCELED' ||
+    Boolean(axios.isCancel?.(err));
+
+  const handleSharedFolderDownload = async (folder) => {
+    if (!folder || !folder._id) return false;
+    const neutralFolderName = sanitizeZipBaseName(folder.name, 'Shared_Folder');
+
+    try {
+      setIsDownloading(true);
+      setDownloadProgress({ percent: 0, text: `Preparing ${folder.name || 'folder'}...` });
+
+      const result = await runTrackedDownload(
+        {
+          name: neutralFolderName,
+          initialText: 'Fetching folder contents...',
+          autoOpenTray: true,
+        },
+        async (onProgress, registerCancel) => {
+          const abortController = new AbortController();
+          registerCancel(() => abortController.abort());
+
+          const manifest = await fetchSharedFolderManifest(folder, abortController.signal);
+          const manifestFiles = Array.isArray(manifest.files) ? manifest.files : [];
+
+          if (manifestFiles.length === 0) {
+            toast.info('This folder is empty.');
+            return { skipped: true };
+          }
+
+          const folderLabel = sanitizeZipBaseName(manifest.folderName || folder.name, 'Shared_Folder');
+          const batchItems = mapManifestFilesToBatch(manifestFiles);
+          const totalBytes = batchItems.reduce((sum, mf) => sum + (Number(mf.size) || 0), 0);
+          const willStreamSequentially = isSequentialDownloadBatch(batchItems, totalBytes);
+          const resolvedDisplayName = willStreamSequentially
+            ? `${folderLabel} (${manifestFiles.length} files)`
+            : `${folderLabel}.zip`;
+
+          const syncProgress = (progress) => {
+            setDownloadProgress({ percent: progress.percent || 0, text: progress.text || '' });
+            onProgress(progress);
+          };
+
+          syncProgress({
+            name: resolvedDisplayName,
+            percent: 0,
+            loaded: 0,
+            total: totalBytes,
+            speed: '',
+            text: `0 B / ${manifestFiles.length} files`,
+          });
+
+          const batchRes = await downloadBatchZipWithProgress(
+            batchItems,
+            syncProgress,
+            registerCancel,
+            (noticeMsg) => toast.info(noticeMsg),
+            { zipFileName: `${folderLabel}.zip` }
+          );
+
+          if (batchRes?.mode === 'stream') {
+            toast.info(`${manifestFiles.length} downloads started in browser`);
+          } else {
+            toast.success(`Downloaded ${folderLabel}.zip`);
+          }
+          return { ...batchRes, totalBytes, name: resolvedDisplayName };
+        }
+      );
+
+      return !result?.skipped;
+    } catch (err) {
+      if (!isDownloadAbortError(err)) {
+        toast.error(err.response?.data?.error || err.message || 'Shared folder download failed');
+      }
+      return false;
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
   const handleSharedFileDownload = async (file) => {
     if (!file || !file._id) return;
     try {
@@ -3506,6 +3966,406 @@ function App() {
     } catch (err) {
       toast.error(err.response?.data?.error || 'Failed to revoke share access');
     }
+  };
+
+  const toggleSharedSelect = useCallback((itemId, e) => {
+    if (e) e.stopPropagation();
+    const idStr = String(itemId);
+    setSelectedSharedIds((prev) =>
+      prev.includes(idStr) ? prev.filter((id) => id !== idStr) : [...prev, idStr]
+    );
+  }, []);
+
+  const handleToggleSharedSelectAll = useCallback(() => {
+    if (isAllSharedSelected) {
+      setSelectedSharedIds([]);
+    } else {
+      setSelectedSharedIds(visibleSharedEntries.map((entry) => entry.id));
+    }
+  }, [isAllSharedSelected, visibleSharedEntries]);
+
+  const handleSharedBatchDownload = async () => {
+    if (selectedSharedEntries.length === 0) return;
+
+    const selectedFolders = selectedSharedEntries.filter((e) => e.isFolder).map((e) => e.item);
+    const selectedFiles = selectedSharedEntries.filter((e) => !e.isFolder).map((e) => e.item);
+
+    const resolveStandaloneSharedFiles = async (files, signal) => {
+      if (files.length === 0) return [];
+      if (isSharedByMeTab) {
+        return files;
+      }
+      return Promise.all(
+        files.map(async (f) => {
+          const res = await axios.get(`${API_BASE_URL}/api/shares/file/${f._id}/access?download=true`, {
+            headers: getAuthHeaders(),
+            withCredentials: true,
+            ...(signal ? { signal } : {}),
+          });
+          const signedUrl = res.data?.url;
+          if (!signedUrl) {
+            throw new Error(`Could not generate download URL for "${f.originalName || f.name}"`);
+          }
+          return {
+            ...f,
+            _id: undefined,
+            id: undefined,
+            name: f.originalName || f.name || 'file',
+            s3Url: signedUrl,
+            url: signedUrl,
+            downloadUrl: signedUrl,
+          };
+        })
+      );
+    };
+
+    // Case 2: Single folder only -> delegate cleanly to tracked {folder.name}.zip runner
+    if (selectedFolders.length === 1 && selectedFiles.length === 0) {
+      const downloaded = await handleSharedFolderDownload(selectedFolders[0]);
+      if (downloaded) {
+        setSelectedSharedIds([]);
+      }
+      return;
+    }
+
+    const isSingleFile = selectedFolders.length === 0 && selectedFiles.length === 1;
+    const trackedName = isSingleFile
+      ? (selectedFiles[0].originalName || selectedFiles[0].name || 'Shared File')
+      : `Preparing ${selectedFolders.length + selectedFiles.length} items...`;
+    const initialTotalSize = selectedFolders.length === 0
+      ? selectedFiles.reduce((sum, f) => sum + (Number(f.size) || 0), 0)
+      : 0;
+
+    try {
+      setIsDownloading(true);
+      setDownloadProgress({ percent: 0, text: 'Preparing shared items...' });
+
+      const result = await runTrackedDownload(
+        {
+          name: trackedName,
+          size: initialTotalSize,
+          initialText: isSingleFile ? 'Preparing download...' : 'Fetching shared items...',
+          autoOpenTray: true,
+        },
+        async (onProgress, registerCancel) => {
+          const abortController = new AbortController();
+          registerCancel(() => abortController.abort());
+
+          const syncProgress = (progress) => {
+            setDownloadProgress({ percent: progress.percent || 0, text: progress.text || '' });
+            onProgress(progress);
+          };
+
+          // Case 1: Single file only
+          if (isSingleFile) {
+            const [resolvedSingle] = await resolveStandaloneSharedFiles(selectedFiles, abortController.signal);
+            const singleRes = await downloadSingleFileWithProgress(
+              resolvedSingle,
+              syncProgress,
+              registerCancel
+            );
+            const fileName = resolvedSingle.originalName || resolvedSingle.name || 'file';
+            if (singleRes?.mode === 'stream') {
+              toast.info(`Download started in browser: ${fileName}`);
+            } else {
+              toast.success(`Downloaded: ${fileName}`);
+            }
+            return { ...singleRes, totalBytes: Number(resolvedSingle.size) || 0 };
+          }
+
+          // Case 3: Multiple files only
+          if (selectedFolders.length === 0 && selectedFiles.length > 1) {
+            const resolvedFiles = await resolveStandaloneSharedFiles(selectedFiles, abortController.signal);
+            const totalBytes = resolvedFiles.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+            const willStreamSequentially = isSequentialDownloadBatch(resolvedFiles, totalBytes);
+            const resolvedDisplayName = willStreamSequentially
+              ? `${resolvedFiles.length} files`
+              : 'CloudGuard_Shared_Batch.zip';
+
+            syncProgress({
+              name: resolvedDisplayName,
+              percent: 0,
+              loaded: 0,
+              total: totalBytes,
+              speed: '',
+              text: `Preparing ${resolvedFiles.length} files...`,
+            });
+
+            const batchRes = await downloadBatchZipWithProgress(
+              resolvedFiles,
+              syncProgress,
+              registerCancel,
+              (noticeMsg) => toast.info(noticeMsg),
+              { zipFileName: 'CloudGuard_Shared_Batch.zip' }
+            );
+            if (batchRes?.mode === 'stream') {
+              toast.info(`${resolvedFiles.length} downloads started in browser`);
+            } else {
+              toast.success(`Downloaded ${resolvedFiles.length} files as ZIP`);
+            }
+            return { ...batchRes, totalBytes, name: resolvedDisplayName };
+          }
+
+          // Case 4: Multiple folders or mixed folders + standalone files -> CloudGuard_Shared_Batch.zip
+          const [manifests, resolvedStandaloneFiles] = await Promise.all([
+            Promise.all(selectedFolders.map((folder) => fetchSharedFolderManifest(folder, abortController.signal))),
+            resolveStandaloneSharedFiles(selectedFiles, abortController.signal),
+          ]);
+
+          const { combinedFiles, totalBytes } = buildCombinedBatchEntries(manifests, resolvedStandaloneFiles);
+
+          if (combinedFiles.length === 0) {
+            toast.info('This folder is empty.');
+            return { skipped: true };
+          }
+
+          const willStreamSequentially = isSequentialDownloadBatch(combinedFiles, totalBytes);
+          const resolvedDisplayName = willStreamSequentially
+            ? `${combinedFiles.length} files`
+            : 'CloudGuard_Shared_Batch.zip';
+
+          syncProgress({
+            name: resolvedDisplayName,
+            percent: 0,
+            loaded: 0,
+            total: totalBytes,
+            speed: '',
+            text: `Preparing ${combinedFiles.length} items...`,
+          });
+
+          const batchRes = await downloadBatchZipWithProgress(
+            combinedFiles,
+            syncProgress,
+            registerCancel,
+            (noticeMsg) => toast.info(noticeMsg),
+            { zipFileName: 'CloudGuard_Shared_Batch.zip' }
+          );
+
+          if (batchRes?.mode === 'stream') {
+            toast.info(`${combinedFiles.length} downloads started in browser`);
+          } else {
+            toast.success('Downloaded CloudGuard_Shared_Batch.zip');
+          }
+          return { ...batchRes, totalBytes, name: resolvedDisplayName };
+        }
+      );
+
+      if (!result?.skipped) {
+        setSelectedSharedIds([]);
+      }
+    } catch (err) {
+      if (!isDownloadAbortError(err)) {
+        toast.error(err.response?.data?.error || err.message || 'Shared download failed');
+      }
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
+  const handleConfirmBulkSharedAction = async () => {
+    if (selectedSharedEntries.length === 0) {
+      setShowBulkRemoveSharedModal(false);
+      return;
+    }
+
+    setIsSharedActionLoading(true);
+    try {
+      const shareIds = isSharedByMeTab
+        ? selectedSharedEntries.flatMap((entry) =>
+            (entry.entry?.recipients || []).map((r) => r.shareId).filter(Boolean)
+          )
+        : selectedSharedEntries.map((entry) => entry.item?.shareId).filter(Boolean);
+
+      if (shareIds.length === 0) {
+        setShowBulkRemoveSharedModal(false);
+        return;
+      }
+
+      await Promise.all(
+        shareIds.map((shareId) =>
+          axios.delete(`${API_BASE_URL}/api/shares/${shareId}`, {
+            headers: getAuthHeaders(),
+            withCredentials: true,
+          })
+        )
+      );
+
+      if (isSharedByMeTab) {
+        toast.success(`Stopped sharing ${selectedSharedEntries.length} ${selectedSharedEntries.length === 1 ? 'item' : 'items'}`);
+        fetchSharedByMe();
+      } else {
+        toast.success(`Removed ${selectedSharedEntries.length} ${selectedSharedEntries.length === 1 ? 'item' : 'items'} from Shared with me`);
+        fetchSharedItems(sharedFolderId);
+      }
+
+      setSelectedSharedIds([]);
+      setShowBulkRemoveSharedModal(false);
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to update selected shares');
+    } finally {
+      setIsSharedActionLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!sharedMenuState) return;
+    const handlePointerDown = (event) => {
+      if (sharedMenuRef.current && sharedMenuRef.current.contains(event.target)) return;
+      if (event.target?.closest?.('[data-shared-menu-trigger="true"]')) return;
+      closeSharedMenu();
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        closeSharedMenu();
+      }
+    };
+    const handleViewportChange = () => closeSharedMenu();
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown, { passive: true });
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('scroll', handleViewportChange, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('scroll', handleViewportChange, true);
+    };
+  }, [sharedMenuState, closeSharedMenu]);
+
+  const renderSharedMenuPortal = () => {
+    if (!sharedMenuState || typeof document === 'undefined') return null;
+    const { rect, item, itemType, context } = sharedMenuState;
+    if (!rect || !item) return null;
+
+    const MENU_WIDTH = 184;
+    const isByMe = context === 'by-me';
+    const isFolder = itemType === 'folder';
+    const hasDestructive = isByMe || Boolean(item.shareId);
+    const ESTIMATED_HEIGHT = isByMe ? 180 : hasDestructive ? 136 : 96;
+
+    const left = Math.max(
+      12,
+      Math.min(rect.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - 12)
+    );
+    const openUpward =
+      window.innerHeight - rect.bottom < ESTIMATED_HEIGHT + 16 &&
+      rect.top > ESTIMATED_HEIGHT + 16;
+    const top = openUpward
+      ? Math.max(12, rect.top - ESTIMATED_HEIGHT - 6)
+      : Math.min(window.innerHeight - ESTIMATED_HEIGHT - 12, rect.bottom + 6);
+
+    const itemName = item.originalName || item.name || (isFolder ? 'Folder' : 'File');
+    const itemIdStr = String(item._id);
+
+    return createPortal(
+      <div
+        ref={sharedMenuRef}
+        onClick={(e) => e.stopPropagation()}
+        style={{ position: 'fixed', top: `${top}px`, left: `${left}px`, width: `${MENU_WIDTH}px` }}
+        className="z-[9999] rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 select-none animate-in fade-in zoom-in-95"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            closeSharedMenu();
+            if (isByMe) {
+              if (isFolder) {
+                setViewMode('all');
+                handleFolderClick(item);
+              } else {
+                handlePreview(item);
+              }
+            } else if (isFolder) {
+              fetchSharedItems(item._id);
+            } else {
+              handleSharedFilePreview(item);
+            }
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer text-left"
+        >
+          {isFolder ? (
+            <>
+              <Folder className="w-4 h-4 text-neutral-400 shrink-0" />
+              <span>Open</span>
+            </>
+          ) : (
+            <>
+              <span className="material-symbols-outlined text-[16px] text-neutral-400 shrink-0">visibility</span>
+              <span>Preview</span>
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            closeSharedMenu();
+            if (isFolder) {
+              handleSharedFolderDownload(item);
+            } else if (isByMe) {
+              handleDownload(item);
+            } else {
+              handleSharedFileDownload(item);
+            }
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer text-left"
+        >
+          <Download className="w-4 h-4 text-neutral-400 shrink-0" />
+          <span>Download</span>
+        </button>
+
+        {isByMe && (
+          <button
+            type="button"
+            onClick={() => {
+              closeSharedMenu();
+              setShareModalTarget({ item, itemType });
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer text-left"
+          >
+            <Share2 className="w-4 h-4 text-neutral-400 shrink-0" />
+            <span>Manage sharing</span>
+          </button>
+        )}
+
+        {isByMe ? (
+          <>
+            <div className="h-[1px] bg-neutral-200 dark:bg-neutral-800 my-1" />
+            <button
+              type="button"
+              onClick={() => {
+                closeSharedMenu();
+                setSelectedSharedIds([itemIdStr]);
+                setShowBulkRemoveSharedModal(true);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors cursor-pointer text-left"
+            >
+              <Trash2 className="w-4 h-4 shrink-0" />
+              <span>Stop sharing</span>
+            </button>
+          </>
+        ) : item.shareId ? (
+          <>
+            <div className="h-[1px] bg-neutral-200 dark:bg-neutral-800 my-1" />
+            <button
+              type="button"
+              onClick={() => {
+                closeSharedMenu();
+                handleRemoveFromShared(item.shareId, itemName);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors cursor-pointer text-left"
+            >
+              <Trash2 className="w-4 h-4 shrink-0" />
+              <span>Remove from shared</span>
+            </button>
+          </>
+        ) : null}
+      </div>,
+      document.body
+    );
   };
 
   const handleDownload = async (file) => {
@@ -3995,10 +4855,18 @@ function App() {
                 : 'text-on-surface-variant dark:text-[#c4c7c5] hover:text-on-surface hover:bg-surface-container-high dark:hover:bg-[#333538] dark:hover:text-[#e3e3e3]'
             }`}
           >
-            <span className="w-5 h-5 shrink-0 flex items-center justify-center">
+            <span className="relative w-5 h-5 shrink-0 flex items-center justify-center">
               <Users className="w-4 h-4 shrink-0" />
+              {isCollapsed && unreadCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500" />
+              )}
             </span>
             <span className={`font-semibold text-[13px] sm:text-sm whitespace-nowrap overflow-hidden transition-[max-width,opacity,transform,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${isCollapsed ? 'max-w-0 opacity-0 -translate-x-1 ml-0 pointer-events-none' : 'max-w-[160px] opacity-100 translate-x-0 ml-3'}`}>Shared with me</span>
+            {!isCollapsed && unreadCount > 0 && (
+              <span className="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            )}
           </button>
           
           <button 
@@ -4150,6 +5018,9 @@ function App() {
             {/* Header Download Tray */}
             <HeaderDownloadButton />
 
+            {/* Desktop-Only Header Notifications Bell */}
+            <DesktopHeaderNotificationButton onNavigateToShared={handleNavigateToSharedInbox} />
+
             {/* Theme Toggle Button */}
             <button
               type="button"
@@ -4168,16 +5039,45 @@ function App() {
             {/* User Profile Avatar with dropdown */}
             <div className="relative">
               <div 
-                onClick={(e) => { e.stopPropagation(); setShowProfileMenu(!showProfileMenu); }}
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-600 flex items-center justify-center text-white text-xs sm:text-sm font-semibold shadow-sm select-none shrink-0 cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const nextOpen = !showProfileMenu;
+                  if (nextOpen) {
+                    window.dispatchEvent(new CustomEvent('cloudguard:user-menu-opened'));
+                  }
+                  setShowProfileMenu(nextOpen);
+                }}
+                className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-600 flex items-center justify-center text-white text-xs sm:text-sm font-semibold shadow-sm select-none shrink-0 cursor-pointer"
               >
                 {user?.name ? user.name.charAt(0).toUpperCase() : 'S'}
+                {unreadCount > 0 && (
+                  <span
+                    className="sm:hidden absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center shadow ring-2 ring-white dark:ring-[#131314] pointer-events-none"
+                    aria-label={`${unreadCount} unread notifications`}
+                  >
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
+                )}
               </div>
-              <div className={`absolute right-0 mt-2 w-48 bg-white dark:bg-[#1e1f20] border border-neutral-200 dark:border-zinc-800 shadow-xl rounded-xl overflow-hidden z-50 transition-all duration-200 ease-out origin-top-right ${showProfileMenu ? 'opacity-100 scale-100 visible translate-y-0' : 'opacity-0 scale-95 invisible -translate-y-2 pointer-events-none'}`}>
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className={`absolute right-0 mt-2 ${
+                  unreadCount > 0 ? 'w-72 max-w-[calc(100vw-1.5rem)] sm:w-48' : 'w-48'
+                } bg-white dark:bg-[#1e1f20] border border-neutral-200 dark:border-zinc-800 shadow-xl rounded-xl overflow-hidden z-50 transition-all duration-200 ease-out origin-top-right ${showProfileMenu ? 'opacity-100 scale-100 visible translate-y-0' : 'opacity-0 scale-95 invisible -translate-y-2 pointer-events-none'}`}
+              >
                 <div className="px-4 py-3 border-b border-neutral-200 dark:border-zinc-800 bg-neutral-50 dark:bg-[#131314] cursor-default">
                   <p className="text-sm font-bold text-neutral-900 dark:text-[#e3e3e3] truncate">{user?.name || 'User'}</p>
                   <p className="text-xs text-neutral-500 dark:text-[#c4c7c5] truncate">{user?.email || ''}</p>
                 </div>
+                {unreadCount > 0 && (
+                  <div className="sm:hidden">
+                    <NotificationFeedList
+                      onNavigateToShared={handleNavigateToSharedInbox}
+                      onItemClick={() => setShowProfileMenu(false)}
+                    />
+                    <div className="w-full h-px bg-neutral-200 dark:bg-zinc-800" />
+                  </div>
+                )}
                 <button 
                   type="button"
                   onClick={() => { 
@@ -4235,7 +5135,7 @@ function App() {
 
       {/* Main Content Canvas */}
       <main 
-        onClick={() => { setShowProfileMenu(false); setIsSidebarOpen(false); setActiveMenuId(null); setActiveFolderMenuId(null); setActiveSharedMenuId(null); }} 
+        onClick={() => { setShowProfileMenu(false); setIsSidebarOpen(false); setActiveMenuId(null); setActiveFolderMenuId(null); closeSharedMenu(); }} 
         className={`pt-24 pb-28 px-margin-mobile md:px-margin-desktop max-w-container-max mx-auto w-full min-h-screen bg-white dark:bg-[#131314] transition-[margin,padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${isCollapsed ? 'md:ml-[72px]' : 'md:ml-64'}`}
       >
         <TrialBanner user={user} />
@@ -4258,7 +5158,7 @@ function App() {
         ) : location.pathname === '/dashboard/photos' ? (
           <PhotosView token={token} />
         ) : viewMode === 'shared' || searchParams.get('tab') === 'shared' ? (
-          <div className="space-y-6 pb-20">
+          <div className="space-y-6 pb-28">
             {/* Header & Interactive Breadcrumbs */}
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div>
@@ -4272,7 +5172,7 @@ function App() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-2.5 self-start sm:self-auto flex-wrap">
+              <div className="flex items-center gap-2.5 self-start sm:self-auto flex-wrap max-w-full">
                 {sharedByMeItems.length > 0 && (
                   <div className="inline-flex items-center p-1 rounded-xl bg-neutral-100 dark:bg-zinc-900 border border-neutral-200 dark:border-zinc-800">
                     <button
@@ -4303,6 +5203,36 @@ function App() {
                   </div>
                 )}
 
+                {/* Grid / List Mode Segmented Toggle (Matches My Files) */}
+                <div className="flex items-center bg-neutral-100 dark:bg-neutral-800/80 p-0.5 rounded-lg border border-neutral-200 dark:border-neutral-700/60 select-none shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSetSharedViewMode('grid')}
+                    className={`p-1.5 rounded-md transition-all cursor-pointer ${
+                      sharedViewMode === 'grid'
+                        ? 'bg-white dark:bg-neutral-700 text-neutral-900 dark:text-white shadow-sm'
+                        : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
+                    }`}
+                    title="Grid view"
+                    aria-label="Grid view"
+                  >
+                    <LayoutGrid className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetSharedViewMode('list')}
+                    className={`p-1.5 rounded-md transition-all cursor-pointer ${
+                      sharedViewMode === 'list'
+                        ? 'bg-white dark:bg-neutral-700 text-neutral-900 dark:text-white shadow-sm'
+                        : 'text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
+                    }`}
+                    title="List view"
+                    aria-label="List view"
+                  >
+                    <List className="w-4 h-4" />
+                  </button>
+                </div>
+
                 {sharedSubTab === 'with-me' && sharedFolderId && (
                   <button
                     type="button"
@@ -4317,41 +5247,204 @@ function App() {
             </div>
 
             {sharedSubTab === 'by-me' && sharedByMeItems.length > 0 ? (
+              sharedViewMode === 'grid' ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+                  {sharedByMeItems.map((entry) => {
+                    const isFolder = entry.itemType === 'folder';
+                    const itemObj = entry.item;
+                    const itemIdStr = String(itemObj._id);
+                    const isSelected = selectedSharedIds.includes(itemIdStr);
+                    const byMeGridMenuKey = `shared-by-me-grid:${entry.itemType}:${itemIdStr}`;
+                    const isMenuOpen = sharedMenuState?.id === byMeGridMenuKey;
+                    const firstRecipient = entry.recipients[0]?.name || entry.recipients[0]?.email || '';
+                    const recipientSummary = entry.recipients.length > 1
+                      ? `${firstRecipient} +${entry.recipients.length - 1}`
+                      : firstRecipient;
+
+                    return (
+                      <div
+                        key={`${entry.itemType}:${itemObj._id}`}
+                        onClick={() => {
+                          if (isFolder) {
+                            setViewMode('all');
+                            handleFolderClick(itemObj);
+                          } else {
+                            handlePreview(itemObj);
+                          }
+                        }}
+                        className={`group relative flex flex-col justify-between p-3 sm:p-4 rounded-xl border transition-colors duration-150 cursor-pointer select-none ${
+                          isFolder ? 'min-h-[120px]' : ''
+                        } ${
+                          isMenuOpen ? 'z-40' : 'z-0'
+                        } ${
+                          isSelected
+                            ? 'ring-2 ring-emerald-500 border-emerald-500 dark:border-emerald-500 bg-emerald-500/5 shadow-md'
+                            : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 bg-white dark:bg-neutral-900/60 hover:bg-neutral-50/90 dark:hover:bg-neutral-800/50 shadow-sm dark:shadow-none'
+                        }`}
+                      >
+                        {/* Top-Left Selection Checkbox */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSharedSelect(itemIdStr, e);
+                          }}
+                          aria-label={isSelected ? `Deselect ${itemObj.name}` : `Select ${itemObj.name}`}
+                          className={`absolute top-2.5 left-2.5 z-20 w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer ${
+                            isSelected
+                              ? 'opacity-100 bg-emerald-600 border-emerald-600 text-white shadow-md'
+                              : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-white/90 dark:bg-neutral-900/80 hover:border-neutral-900 dark:hover:border-white shadow-sm'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3.5 h-3.5 stroke-[3] text-white" />}
+                        </button>
+
+                        {/* Three Dots Menu */}
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute top-2.5 right-2.5 shrink-0 z-20"
+                        >
+                          <button
+                            type="button"
+                            data-shared-menu-trigger="true"
+                            onClick={(e) =>
+                              openSharedMenu(e, {
+                                id: byMeGridMenuKey,
+                                item: itemObj,
+                                itemType: entry.itemType,
+                                context: 'by-me',
+                              })
+                            }
+                            className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-sm border border-white/15 transition-all flex items-center justify-center shrink-0 cursor-pointer opacity-100"
+                            title="More options"
+                            aria-label="More options"
+                          >
+                            <MoreVertical size={16} className="text-white stroke-[2.5]" />
+                          </button>
+                        </div>
+
+                        {isFolder ? (
+                          <div className="flex flex-col items-center justify-center flex-1 pt-3 pb-1">
+                            <Folder className="w-8 h-8 text-blue-600 fill-blue-500/20 dark:text-blue-400 dark:fill-blue-400/25 shrink-0 mb-2" />
+                            <span
+                              className="text-xs sm:text-sm font-medium text-neutral-800 dark:text-neutral-200 truncate max-w-full text-center"
+                              title={itemObj.name}
+                            >
+                              {itemObj.name}
+                            </span>
+                            {recipientSummary && (
+                              <p className="text-[11px] text-emerald-600 dark:text-emerald-400 truncate max-w-full text-center mt-1" title={recipientSummary}>
+                                Shared with {recipientSummary}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="w-full h-32 sm:h-36 rounded-lg overflow-hidden bg-neutral-100 dark:bg-neutral-800/50 flex items-center justify-center mb-2.5 border border-neutral-200/60 dark:border-neutral-800/60 relative">
+                              {itemObj.thumbnailUrl ? (
+                                <img
+                                  src={itemObj.thumbnailUrl}
+                                  alt={itemObj.name}
+                                  loading="lazy"
+                                  decoding="async"
+                                  crossOrigin={typeof itemObj.thumbnailUrl === 'string' && itemObj.thumbnailUrl.includes('files.cloudguard.site') ? 'use-credentials' : undefined}
+                                  className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                                />
+                              ) : (
+                                <FileText className="w-8 h-8 text-neutral-400 dark:text-zinc-500" />
+                              )}
+                            </div>
+                            <div className="min-w-0 space-y-0.5">
+                              <p
+                                className="text-xs sm:text-sm font-medium text-neutral-800 dark:text-neutral-200 truncate"
+                                title={itemObj.name}
+                              >
+                                {itemObj.name}
+                              </p>
+                              <p className="text-[11px] text-neutral-400 dark:text-zinc-500 truncate">
+                                {formatSize(itemObj.size || 0)}
+                              </p>
+                              {recipientSummary && (
+                                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 truncate" title={recipientSummary}>
+                                  Shared with {recipientSummary}
+                                </p>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
               <div className="space-y-3">
                 {sharedByMeItems.map((entry) => {
                   const isFolder = entry.itemType === 'folder';
                   const itemObj = entry.item;
+                  const itemIdStr = String(itemObj._id);
+                  const isSelected = selectedSharedIds.includes(itemIdStr);
+                  const byMeMenuKey = `shared-by-me-folder:${itemIdStr}`;
+                  const isByMeMenuOpen = isFolder && sharedMenuState?.id === byMeMenuKey;
 
                   return (
                     <div
                       key={`${entry.itemType}:${itemObj._id}`}
-                      className="rounded-xl border border-neutral-200 dark:border-neutral-800/80 bg-white dark:bg-neutral-900/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm dark:shadow-none"
+                      className={`group relative rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors duration-150 ${
+                        isByMeMenuOpen ? 'z-40' : 'z-0'
+                      } ${
+                        isSelected
+                          ? 'ring-2 ring-emerald-500 border-emerald-500 dark:border-emerald-500 bg-emerald-500/5 shadow-md'
+                          : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 bg-white dark:bg-neutral-900/60 shadow-sm dark:shadow-none'
+                      }`}
                     >
-                      {/* Item Info */}
+                      {/* Top-Left Selection Checkbox & Item Info */}
                       <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <div className="w-11 h-11 rounded-lg bg-neutral-100 dark:bg-zinc-800/80 border border-neutral-200/70 dark:border-zinc-700/60 flex items-center justify-center shrink-0 overflow-hidden">
-                          {isFolder ? (
-                            <Folder className="w-5 h-5 text-blue-600 fill-blue-500/20 dark:text-blue-400 dark:fill-blue-400/25" />
-                          ) : itemObj.thumbnailUrl ? (
-                            <img
-                              src={itemObj.thumbnailUrl}
-                              alt={itemObj.name}
-                              loading="lazy"
-                              decoding="async"
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <FileText className="w-5 h-5 text-neutral-400 dark:text-zinc-500" />
-                          )}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSharedSelect(itemIdStr, e);
+                          }}
+                          aria-label={isSelected ? `Deselect ${itemObj.name}` : `Select ${itemObj.name}`}
+                          className={`w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                            isSelected
+                              ? 'opacity-100 bg-emerald-600 border-emerald-600 text-white shadow-md'
+                              : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-white dark:bg-neutral-900/80 hover:border-neutral-900 dark:hover:border-white'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3.5 h-3.5 stroke-[3] text-white" />}
+                        </button>
 
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 truncate" title={itemObj.name}>
-                            {itemObj.name}
-                          </p>
-                          <p className="text-xs text-neutral-500 dark:text-zinc-400">
-                            {isFolder ? 'Folder' : formatSize(itemObj.size || 0)} • {entry.recipients.length} {entry.recipients.length === 1 ? 'recipient' : 'recipients'}
-                          </p>
+                        <div
+                          onClick={() => {
+                            if (!isFolder) handlePreview(itemObj);
+                          }}
+                          className={`flex items-center gap-3 min-w-0 flex-1 ${!isFolder ? 'cursor-pointer' : ''}`}
+                        >
+                          <div className="w-11 h-11 rounded-lg bg-neutral-100 dark:bg-zinc-800/80 border border-neutral-200/70 dark:border-zinc-700/60 flex items-center justify-center shrink-0 overflow-hidden">
+                            {isFolder ? (
+                              <Folder className="w-5 h-5 text-blue-600 fill-blue-500/20 dark:text-blue-400 dark:fill-blue-400/25" />
+                            ) : itemObj.thumbnailUrl ? (
+                              <img
+                                src={itemObj.thumbnailUrl}
+                                alt={itemObj.name}
+                                loading="lazy"
+                                decoding="async"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <FileText className="w-5 h-5 text-neutral-400 dark:text-zinc-500" />
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 truncate" title={itemObj.name}>
+                              {itemObj.name}
+                            </p>
+                            <p className="text-xs text-neutral-500 dark:text-zinc-400">
+                              {isFolder ? 'Folder' : formatSize(itemObj.size || 0)} • {entry.recipients.length} {entry.recipients.length === 1 ? 'recipient' : 'recipients'}
+                            </p>
+                          </div>
                         </div>
                       </div>
 
@@ -4388,11 +5481,37 @@ function App() {
                           <Share2 className="w-3 h-3" />
                           <span>+ Share</span>
                         </button>
+
+                        {isFolder && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="relative shrink-0"
+                          >
+                            <button
+                              type="button"
+                              data-shared-menu-trigger="true"
+                              onClick={(e) =>
+                                openSharedMenu(e, {
+                                  id: byMeMenuKey,
+                                  item: itemObj,
+                                  itemType: 'folder',
+                                  context: 'by-me',
+                                })
+                              }
+                              className="p-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-neutral-700 dark:text-zinc-200 border border-neutral-200 dark:border-zinc-700 transition-colors flex items-center justify-center shrink-0 cursor-pointer opacity-100"
+                              title="More options"
+                              aria-label="More options"
+                            >
+                              <MoreVertical size={16} className="stroke-[2.5]" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
                 })}
               </div>
+              )
             ) : (
               <>
             {sharedBreadcrumbs.length > 0 && (
@@ -4433,6 +5552,25 @@ function App() {
                 <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
                 <span className="text-xs font-medium">Loading shared items...</span>
               </div>
+            ) : sharedAccessLock ? (
+              <div className="rounded-2xl border border-neutral-200 dark:border-zinc-800 bg-white dark:bg-[#1e1f20] py-16 px-6 text-center flex flex-col items-center justify-center shadow-sm dark:shadow-none">
+                <div className="w-12 h-12 rounded-full bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/20 flex items-center justify-center mb-4">
+                  <Lock className="w-6 h-6 text-amber-600 dark:text-amber-400" />
+                </div>
+                <h3 className="text-base sm:text-lg font-semibold text-neutral-900 dark:text-[#e3e3e3] mb-1.5">
+                  Shared Vaults Locked
+                </h3>
+                <p className="text-xs sm:text-sm text-neutral-600 dark:text-zinc-400 max-w-md mb-6">
+                  {sharedAccessLock.message}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => navigate('/pricing')}
+                  className="px-5 py-2.5 rounded-xl bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity shadow-sm cursor-pointer"
+                >
+                  View Plans
+                </button>
+              </div>
             ) : sharedItems.folders.length === 0 && sharedItems.files.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-neutral-300 dark:border-zinc-800 bg-neutral-50/70 dark:bg-[#1e1f20]/60 py-16 px-6 text-center flex flex-col items-center justify-center">
                 <div className="w-12 h-12 rounded-full bg-neutral-200/70 dark:bg-zinc-800/80 flex items-center justify-center mb-4">
@@ -4449,223 +5587,380 @@ function App() {
               </div>
             ) : (
               <div className="space-y-6">
-                {/* Shared Folders Grid */}
+                {/* Shared Folders (Grid or List) */}
                 {sharedItems.folders.length > 0 && (
                   <div className="space-y-2.5">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-zinc-400">
                       Folders ({sharedItems.folders.length})
                     </h3>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-                      {sharedItems.folders.map((folder) => {
-                        const menuKey = `shared-folder:${folder._id}`;
-                        const isMenuOpen = activeSharedMenuId === menuKey;
-                        const ownerName = folder.sharedBy?.name || folder.sharedBy?.email;
+                    {sharedViewMode === 'grid' ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+                        {sharedItems.folders.map((folder) => {
+                          const menuKey = `shared-folder:${folder._id}`;
+                          const isMenuOpen = sharedMenuState?.id === menuKey;
+                          const ownerName = folder.sharedBy?.name || folder.sharedBy?.email;
+                          const folderIdStr = String(folder._id);
+                          const isSelected = selectedSharedIds.includes(folderIdStr);
 
-                        return (
-                          <div
-                            key={folder._id}
-                            onClick={() => fetchSharedItems(folder._id)}
-                            className={`group relative flex flex-col justify-between p-4 rounded-xl border border-neutral-200 dark:border-neutral-800/80 bg-white dark:bg-neutral-900/60 hover:bg-neutral-50/90 dark:hover:bg-neutral-800/50 hover:border-neutral-300 dark:hover:border-neutral-700 shadow-sm dark:shadow-none transition-all duration-150 cursor-pointer select-none min-h-[120px] ${
-                              isMenuOpen ? 'z-50' : 'z-0'
-                            }`}
-                          >
-                            {/* Three Dots Menu */}
+                          return (
                             <div
-                              onClick={(e) => e.stopPropagation()}
-                              className="absolute top-2.5 right-2.5 shrink-0 z-20"
+                              key={folder._id}
+                              onClick={() => fetchSharedItems(folder._id)}
+                              className={`group relative flex flex-col justify-between p-4 rounded-xl border transition-colors duration-150 cursor-pointer select-none min-h-[120px] ${
+                                isMenuOpen ? 'z-40' : 'z-0'
+                              } ${
+                                isSelected
+                                  ? 'ring-2 ring-emerald-500 border-emerald-500 dark:border-emerald-500 bg-emerald-500/5 shadow-md'
+                                  : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 bg-white dark:bg-neutral-900/60 hover:bg-neutral-50/90 dark:hover:bg-neutral-800/50 shadow-sm dark:shadow-none'
+                              }`}
                             >
+                              {/* Top-Left Selection Checkbox */}
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setActiveSharedMenuId(isMenuOpen ? null : menuKey);
+                                  toggleSharedSelect(folderIdStr, e);
                                 }}
-                                className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-sm border border-white/15 transition-all flex items-center justify-center shrink-0 cursor-pointer opacity-100"
-                                title="More options"
-                                aria-label="More options"
+                                aria-label={isSelected ? `Deselect ${folder.name}` : `Select ${folder.name}`}
+                                className={`absolute top-2.5 left-2.5 z-20 w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer ${
+                                  isSelected
+                                    ? 'opacity-100 bg-emerald-600 border-emerald-600 text-white shadow-md'
+                                    : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-white/90 dark:bg-neutral-900/80 hover:border-neutral-900 dark:hover:border-white shadow-sm'
+                                }`}
                               >
-                                <MoreVertical size={16} className="text-white stroke-[2.5]" />
+                                {isSelected && <Check className="w-3.5 h-3.5 stroke-[3] text-white" />}
                               </button>
 
-                              {isMenuOpen && (
-                                <div className="absolute right-0 top-full mt-1.5 w-44 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] animate-in fade-in zoom-in-95">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setActiveSharedMenuId(null);
-                                      fetchSharedItems(folder._id);
-                                    }}
-                                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer text-left"
-                                  >
-                                    <Folder className="w-4 h-4 text-neutral-400 shrink-0" />
-                                    <span>Open</span>
-                                  </button>
-                                  {folder.shareId && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setActiveSharedMenuId(null);
-                                        handleRemoveFromShared(folder.shareId, folder.name);
-                                      }}
-                                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors cursor-pointer text-left"
-                                    >
-                                      <Trash2 className="w-4 h-4 shrink-0" />
-                                      <span>Remove from shared</span>
-                                    </button>
-                                  )}
-                                </div>
+                              {/* Three Dots Menu */}
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute top-2.5 right-2.5 shrink-0 z-20"
+                              >
+                                <button
+                                  type="button"
+                                  data-shared-menu-trigger="true"
+                                  onClick={(e) =>
+                                    openSharedMenu(e, {
+                                      id: menuKey,
+                                      item: folder,
+                                      itemType: 'folder',
+                                      context: 'with-me',
+                                    })
+                                  }
+                                  className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-sm border border-white/15 transition-all flex items-center justify-center shrink-0 cursor-pointer opacity-100"
+                                  title="More options"
+                                  aria-label="More options"
+                                >
+                                  <MoreVertical size={16} className="text-white stroke-[2.5]" />
+                                </button>
+                              </div>
+
+                              <div className="flex flex-col items-center justify-center flex-1 pt-3 pb-1">
+                                <Folder className="w-8 h-8 text-blue-600 fill-blue-500/20 dark:text-blue-400 dark:fill-blue-400/25 shrink-0 mb-2" />
+                                <span
+                                  className="text-xs sm:text-sm font-medium text-neutral-800 dark:text-neutral-200 truncate max-w-full text-center"
+                                  title={folder.name}
+                                >
+                                  {folder.name}
+                                </span>
+                              </div>
+
+                              {ownerName && (
+                                <p className="text-[11px] text-neutral-500 dark:text-zinc-400 truncate text-center mt-1">
+                                  Shared by {ownerName}
+                                </p>
                               )}
                             </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="flex flex-col space-y-2">
+                        {sharedItems.folders.map((folder) => {
+                          const menuKey = `shared-folder:${folder._id}`;
+                          const isMenuOpen = sharedMenuState?.id === menuKey;
+                          const ownerName = folder.sharedBy?.name || folder.sharedBy?.email;
+                          const folderIdStr = String(folder._id);
+                          const isSelected = selectedSharedIds.includes(folderIdStr);
 
-                            <div className="flex flex-col items-center justify-center flex-1 pt-3 pb-1">
-                              <Folder className="w-8 h-8 text-blue-600 fill-blue-500/20 dark:text-blue-400 dark:fill-blue-400/25 shrink-0 mb-2" />
-                              <span
-                                className="text-xs sm:text-sm font-medium text-neutral-800 dark:text-neutral-200 truncate max-w-full text-center"
-                                title={folder.name}
+                          return (
+                            <div
+                              key={folder._id}
+                              onClick={() => fetchSharedItems(folder._id)}
+                              className={`group relative flex items-center justify-between gap-3 px-4 py-3 rounded-xl border transition-colors duration-150 cursor-pointer select-none ${
+                                isMenuOpen ? 'z-40' : 'z-0'
+                              } ${
+                                isSelected
+                                  ? 'ring-2 ring-emerald-500 border-emerald-500 dark:border-emerald-500 bg-emerald-500/5 shadow-md'
+                                  : 'bg-white border-neutral-200 hover:bg-neutral-50/90 hover:border-neutral-300 shadow-sm dark:bg-neutral-900/60 dark:border-neutral-800/80 dark:hover:bg-neutral-800/50 dark:hover:border-neutral-700 dark:shadow-none'
+                              }`}
+                            >
+                              <div className="flex items-center gap-3 min-w-0 flex-1">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleSharedSelect(folderIdStr, e);
+                                  }}
+                                  aria-label={isSelected ? `Deselect ${folder.name}` : `Select ${folder.name}`}
+                                  className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-all ${
+                                    isSelected
+                                      ? 'opacity-100 bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                                      : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-white dark:bg-neutral-900/80 hover:border-neutral-900 dark:hover:border-white'
+                                  }`}
+                                >
+                                  {isSelected && <Check className="w-3.5 h-3.5 stroke-[3] text-white" />}
+                                </button>
+
+                                <Folder className="w-5 h-5 text-blue-600 fill-blue-500/20 dark:text-blue-400 dark:fill-blue-400/25 shrink-0" />
+
+                                <div className="min-w-0 flex-1">
+                                  <p
+                                    className="text-sm font-medium text-neutral-800 dark:text-neutral-200 truncate"
+                                    title={folder.name}
+                                  >
+                                    {folder.name}
+                                  </p>
+                                  {ownerName && (
+                                    <p className="text-[11px] text-neutral-500 dark:text-zinc-400 truncate">
+                                      Shared by {ownerName}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="relative shrink-0 z-20"
                               >
-                                {folder.name}
-                              </span>
+                                <button
+                                  type="button"
+                                  data-shared-menu-trigger="true"
+                                  onClick={(e) =>
+                                    openSharedMenu(e, {
+                                      id: menuKey,
+                                      item: folder,
+                                      itemType: 'folder',
+                                      context: 'with-me',
+                                    })
+                                  }
+                                  className="p-1.5 rounded-lg bg-slate-200/80 dark:bg-black/70 text-slate-900 dark:text-white hover:bg-slate-300 dark:hover:bg-black transition-colors cursor-pointer border border-slate-300/60 dark:border-white/10 shadow-xs flex items-center justify-center shrink-0 opacity-100"
+                                  title="More options"
+                                  aria-label="More options"
+                                >
+                                  <MoreVertical size={16} className="stroke-[2.5]" />
+                                </button>
+                              </div>
                             </div>
-
-                            {ownerName && (
-                              <p className="text-[11px] text-neutral-500 dark:text-zinc-400 truncate text-center mt-1">
-                                Shared by {ownerName}
-                              </p>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* Shared Files Grid */}
+                {/* Shared Files (Grid or List) */}
                 {sharedItems.files.length > 0 && (
                   <div className="space-y-2.5">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-zinc-400">
                       Files ({sharedItems.files.length})
                     </h3>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-                      {sharedItems.files.map((file) => {
-                        const menuKey = `shared-file:${file._id}`;
-                        const isMenuOpen = activeSharedMenuId === menuKey;
-                        const fileName = file.originalName || file.name || 'File';
-                        const ownerName = file.sharedBy?.name || file.sharedBy?.email;
+                    {sharedViewMode === 'grid' ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+                        {sharedItems.files.map((file) => {
+                          const menuKey = `shared-file:${file._id}`;
+                          const isMenuOpen = sharedMenuState?.id === menuKey;
+                          const fileName = file.originalName || file.name || 'File';
+                          const ownerName = file.sharedBy?.name || file.sharedBy?.email;
+                          const fileIdStr = String(file._id);
+                          const isSelected = selectedSharedIds.includes(fileIdStr);
 
-                        return (
-                          <div
-                            key={file._id}
-                            onClick={() => handleSharedFilePreview(file)}
-                            className={`group relative flex flex-col justify-between p-3 rounded-xl border border-neutral-200 dark:border-neutral-800/80 bg-white dark:bg-neutral-900/60 hover:bg-neutral-50/90 dark:hover:bg-neutral-800/50 hover:border-neutral-300 dark:hover:border-neutral-700 shadow-sm dark:shadow-none transition-all duration-150 cursor-pointer select-none ${
-                              isMenuOpen ? 'z-50' : 'z-0'
-                            }`}
-                          >
-                            {/* Three Dots Menu */}
+                          return (
                             <div
-                              onClick={(e) => e.stopPropagation()}
-                              className="absolute top-2.5 right-2.5 shrink-0 z-20"
+                              key={file._id}
+                              onClick={() => handleSharedFilePreview(file)}
+                              className={`group relative flex flex-col justify-between p-3 rounded-xl border transition-colors duration-150 cursor-pointer select-none ${
+                                isMenuOpen ? 'z-40' : 'z-0'
+                              } ${
+                                isSelected
+                                  ? 'ring-2 ring-emerald-500 border-emerald-500 dark:border-emerald-500 bg-emerald-500/5 shadow-md'
+                                  : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 bg-white dark:bg-neutral-900/60 hover:bg-neutral-50/90 dark:hover:bg-neutral-800/50 shadow-sm dark:shadow-none'
+                              }`}
                             >
+                              {/* Top-Left Selection Checkbox */}
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setActiveSharedMenuId(isMenuOpen ? null : menuKey);
+                                  toggleSharedSelect(fileIdStr, e);
                                 }}
-                                className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-sm border border-white/15 transition-all flex items-center justify-center shrink-0 cursor-pointer opacity-100"
-                                title="More options"
-                                aria-label="More options"
+                                aria-label={isSelected ? `Deselect ${fileName}` : `Select ${fileName}`}
+                                className={`absolute top-2.5 left-2.5 z-20 w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer ${
+                                  isSelected
+                                    ? 'opacity-100 bg-emerald-600 border-emerald-600 text-white shadow-md'
+                                    : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-white/90 dark:bg-neutral-900/80 hover:border-neutral-900 dark:hover:border-white shadow-sm'
+                                }`}
                               >
-                                <MoreVertical size={16} className="text-white stroke-[2.5]" />
+                                {isSelected && <Check className="w-3.5 h-3.5 stroke-[3] text-white" />}
                               </button>
 
-                              {isMenuOpen && (
-                                <div className="absolute right-0 top-full mt-1.5 w-48 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] animate-in fade-in zoom-in-95">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setActiveSharedMenuId(null);
-                                      handleSharedFilePreview(file);
-                                    }}
-                                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer text-left"
-                                  >
-                                    <span className="material-symbols-outlined text-[16px] text-neutral-400 shrink-0">visibility</span>
-                                    <span>Preview</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setActiveSharedMenuId(null);
-                                      handleSharedFileDownload(file);
-                                    }}
-                                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer text-left"
-                                  >
-                                    <Download className="w-4 h-4 text-neutral-400 shrink-0" />
-                                    <span>Download</span>
-                                  </button>
-                                  {file.shareId && (
-                                    <>
-                                      <div className="h-[1px] bg-neutral-200 dark:bg-neutral-800 my-1" />
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setActiveSharedMenuId(null);
-                                          handleRemoveFromShared(file.shareId, fileName);
-                                        }}
-                                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors cursor-pointer text-left"
-                                      >
-                                        <Trash2 className="w-4 h-4 shrink-0" />
-                                        <span>Remove from shared</span>
-                                      </button>
-                                    </>
+                              {/* Three Dots Menu */}
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute top-2.5 right-2.5 shrink-0 z-20"
+                              >
+                                <button
+                                  type="button"
+                                  data-shared-menu-trigger="true"
+                                  onClick={(e) =>
+                                    openSharedMenu(e, {
+                                      id: menuKey,
+                                      item: file,
+                                      itemType: 'file',
+                                      context: 'with-me',
+                                    })
+                                  }
+                                  className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-sm border border-white/15 transition-all flex items-center justify-center shrink-0 cursor-pointer opacity-100"
+                                  title="More options"
+                                  aria-label="More options"
+                                >
+                                  <MoreVertical size={16} className="text-white stroke-[2.5]" />
+                                </button>
+                              </div>
+
+                              {/* Preview Thumbnail */}
+                              <div className="w-full h-32 sm:h-36 rounded-lg overflow-hidden bg-neutral-100 dark:bg-neutral-800/50 flex items-center justify-center mb-2.5 border border-neutral-200/60 dark:border-neutral-800/60 relative">
+                                {file.thumbnailUrl ? (
+                                  <img
+                                    src={file.thumbnailUrl}
+                                    alt={fileName}
+                                    loading="lazy"
+                                    decoding="async"
+                                    crossOrigin={typeof file.thumbnailUrl === 'string' && file.thumbnailUrl.includes('files.cloudguard.site') ? 'use-credentials' : undefined}
+                                    className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                                  />
+                                ) : (file.mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) && file.previewUrl ? (
+                                  <SharedPdfCardPreview file={file} fileName={fileName} />
+                                ) : (
+                                  <FileText className="w-8 h-8 text-neutral-400 dark:text-zinc-500" />
+                                )}
+                              </div>
+
+                              {/* Metadata */}
+                              <div className="min-w-0 space-y-0.5">
+                                <p
+                                  className="text-xs sm:text-sm font-medium text-neutral-800 dark:text-neutral-200 truncate"
+                                  title={fileName}
+                                >
+                                  {fileName}
+                                </p>
+                                <p className="text-[11px] text-neutral-400 dark:text-zinc-500 truncate">
+                                  {formatSize(file.size)}
+                                </p>
+                                {ownerName && (
+                                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400 truncate">
+                                    Shared by {ownerName}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="flex flex-col space-y-2">
+                        {sharedItems.files.map((file) => {
+                          const menuKey = `shared-file:${file._id}`;
+                          const isMenuOpen = sharedMenuState?.id === menuKey;
+                          const fileName = file.originalName || file.name || 'File';
+                          const ownerName = file.sharedBy?.name || file.sharedBy?.email;
+                          const fileIdStr = String(file._id);
+                          const isSelected = selectedSharedIds.includes(fileIdStr);
+
+                          return (
+                            <div
+                              key={file._id}
+                              onClick={() => handleSharedFilePreview(file)}
+                              className={`group relative flex items-center justify-between gap-3 px-4 py-3 rounded-xl border transition-colors duration-150 cursor-pointer select-none ${
+                                isMenuOpen ? 'z-40' : 'z-0'
+                              } ${
+                                isSelected
+                                  ? 'ring-2 ring-emerald-500 border-emerald-500 dark:border-emerald-500 bg-emerald-500/5 shadow-md'
+                                  : 'bg-white border-neutral-200 hover:bg-neutral-50/90 hover:border-neutral-300 shadow-sm dark:bg-neutral-900/60 dark:border-neutral-800/80 dark:hover:bg-neutral-800/50 dark:hover:border-neutral-700 dark:shadow-none'
+                              }`}
+                            >
+                              <div className="flex items-center gap-3 min-w-0 flex-1">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleSharedSelect(fileIdStr, e);
+                                  }}
+                                  aria-label={isSelected ? `Deselect ${fileName}` : `Select ${fileName}`}
+                                  className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-all ${
+                                    isSelected
+                                      ? 'opacity-100 bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                                      : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-white dark:bg-neutral-900/80 hover:border-neutral-900 dark:hover:border-white'
+                                  }`}
+                                >
+                                  {isSelected && <Check className="w-3.5 h-3.5 stroke-[3] text-white" />}
+                                </button>
+
+                                <div className="w-10 h-10 rounded-lg overflow-hidden bg-neutral-100 dark:bg-zinc-800/80 border border-neutral-200/70 dark:border-zinc-700/60 flex items-center justify-center shrink-0">
+                                  {file.thumbnailUrl ? (
+                                    <img
+                                      src={file.thumbnailUrl}
+                                      alt={fileName}
+                                      loading="lazy"
+                                      decoding="async"
+                                      crossOrigin={typeof file.thumbnailUrl === 'string' && file.thumbnailUrl.includes('files.cloudguard.site') ? 'use-credentials' : undefined}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <FileText className="w-5 h-5 text-neutral-400 dark:text-zinc-500" />
                                   )}
                                 </div>
-                              )}
-                            </div>
 
-                            {/* Preview Thumbnail */}
-                            <div className="w-full h-32 sm:h-36 rounded-lg overflow-hidden bg-neutral-100 dark:bg-neutral-800/50 flex items-center justify-center mb-2.5 border border-neutral-200/60 dark:border-neutral-800/60 relative">
-                              {file.thumbnailUrl ? (
-                                <img
-                                  src={file.thumbnailUrl}
-                                  alt={fileName}
-                                  loading="lazy"
-                                  decoding="async"
-                                  crossOrigin={typeof file.thumbnailUrl === 'string' && file.thumbnailUrl.includes('files.cloudguard.site') ? 'use-credentials' : undefined}
-                                  className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
-                                />
-                              ) : (file.mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) && file.previewUrl ? (
-                                <SharedPdfCardPreview file={file} fileName={fileName} />
-                              ) : (
-                                <FileText className="w-8 h-8 text-neutral-400 dark:text-zinc-500" />
-                              )}
-                            </div>
+                                <div className="min-w-0 flex-1">
+                                  <p
+                                    className="text-sm font-medium text-neutral-800 dark:text-neutral-200 truncate"
+                                    title={fileName}
+                                  >
+                                    {fileName}
+                                  </p>
+                                  <p className="text-[11px] text-neutral-500 dark:text-zinc-400 truncate">
+                                    {formatSize(file.size)}{ownerName ? ` • Shared by ${ownerName}` : ''}
+                                  </p>
+                                </div>
+                              </div>
 
-                            {/* Metadata */}
-                            <div className="min-w-0 space-y-0.5">
-                              <p
-                                className="text-xs sm:text-sm font-medium text-neutral-800 dark:text-neutral-200 truncate"
-                                title={fileName}
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="relative shrink-0 z-20"
                               >
-                                {fileName}
-                              </p>
-                              <p className="text-[11px] text-neutral-400 dark:text-zinc-500 truncate">
-                                {formatSize(file.size)}
-                              </p>
-                              {ownerName && (
-                                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 truncate">
-                                  Shared by {ownerName}
-                                </p>
-                              )}
+                                <button
+                                  type="button"
+                                  data-shared-menu-trigger="true"
+                                  onClick={(e) =>
+                                    openSharedMenu(e, {
+                                      id: menuKey,
+                                      item: file,
+                                      itemType: 'file',
+                                      context: 'with-me',
+                                    })
+                                  }
+                                  className="p-1.5 rounded-lg bg-slate-200/80 dark:bg-black/70 text-slate-900 dark:text-white hover:bg-slate-300 dark:hover:bg-black transition-colors cursor-pointer border border-slate-300/60 dark:border-white/10 shadow-xs flex items-center justify-center shrink-0 opacity-100"
+                                  title="More options"
+                                  aria-label="More options"
+                                >
+                                  <MoreVertical size={16} className="stroke-[2.5]" />
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -4727,10 +6022,16 @@ function App() {
             />
             {/* Desktop Drag-and-Drop Area (Hidden on mobile) */}
             <div 
+              onDragEnter={onDragEnter}
+              onDragOver={onDragOver}
+              onDragLeave={onDragLeave}
               onDrop={onDrop} 
-              onDragOver={onDragOver} 
               onClick={triggerFileInput}
-              className="hidden sm:flex flex-col items-center justify-center p-8 border-2 border-dashed border-neutral-200 dark:border-neutral-800 rounded-2xl bg-neutral-50/50 dark:bg-neutral-900/30 text-center mb-6 cursor-pointer group hover:bg-neutral-100/50 dark:hover:bg-neutral-800/30 transition-colors"
+              className={`hidden sm:flex flex-col items-center justify-center p-8 border-2 border-dashed rounded-2xl text-center mb-6 cursor-pointer group transition-colors ${
+                isDragging
+                  ? 'border-emerald-500 bg-emerald-500/10 dark:bg-emerald-500/10 ring-2 ring-emerald-500/30'
+                  : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/30 hover:bg-neutral-100/50 dark:hover:bg-neutral-800/30'
+              }`}
             >
               <div className="p-3 rounded-full bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 mb-3 group-hover:scale-110 transition-transform">
                 <UploadCloud className="w-6 h-6"/>
@@ -5098,6 +6399,17 @@ function App() {
                               <button 
                                 onClick={(e) => { 
                                   e.stopPropagation(); 
+                                  setActiveFolderMenuId(null);
+                                  handleSharedFolderDownload(folder);
+                                }} 
+                                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer text-left"
+                              >
+                                <Download className="w-4 h-4 text-neutral-400 dark:text-zinc-400 shrink-0" />
+                                <span>Download</span>
+                              </button>
+                              <button 
+                                onClick={(e) => { 
+                                  e.stopPropagation(); 
                                   setShareModalTarget({ item: folder, itemType: 'folder' });
                                   setActiveFolderMenuId(null); 
                                 }} 
@@ -5249,6 +6561,17 @@ function App() {
                               <button 
                                 onClick={(e) => { 
                                   e.stopPropagation(); 
+                                  setActiveFolderMenuId(null);
+                                  handleSharedFolderDownload(folder);
+                                }} 
+                                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer text-left"
+                              >
+                                <Download className="w-4 h-4 text-neutral-400 dark:text-zinc-400 shrink-0" />
+                                <span>Download</span>
+                              </button>
+                              <button 
+                                onClick={(e) => { 
+                                  e.stopPropagation(); 
                                   setShareModalTarget({ item: folder, itemType: 'folder' });
                                   setActiveFolderMenuId(null); 
                                 }} 
@@ -5373,6 +6696,7 @@ function App() {
                       onToggleSelect={toggleFileSelect}
                       onPreview={handlePreview}
                       onDownload={handleDownload}
+                      onShare={(f) => setShareModalTarget({ item: f, itemType: 'file' })}
                       onMove={openMoveModal}
                       onRename={(f) => {
                         setFileToRename(f);
@@ -5936,16 +7260,20 @@ function App() {
             <span className="hidden sm:inline">Move</span>
           </button>
 
-          {/* 4. Download Action: STRICTLY HIDDEN IF ANY FOLDER IS SELECTED */}
-          {selectedFolders.length === 0 && selectedFiles.length > 0 && (
+          {/* 4. Download Action (Supports files, folders, and mixed selections) */}
+          {(selectedFolders.length > 0 || selectedFiles.length > 0) && (
             <button
               onClick={handleBatchDownload}
               disabled={isDownloading}
               className="flex items-center gap-1.5 text-xs font-medium px-2.5 sm:px-3 py-1.5 rounded-md hover:bg-white/10 transition-colors cursor-pointer text-white disabled:opacity-50 shrink-0 whitespace-nowrap"
-              title={isDownloading ? 'Downloading...' : 'Download'}
+              title={isDownloading ? (downloadProgress?.text || 'Downloading...') : 'Download'}
             >
               <Download className={`w-3.5 h-3.5 text-blue-400 ${isDownloading ? 'animate-bounce' : ''}`} />
-              <span className="hidden sm:inline">{isDownloading ? 'Downloading...' : 'Download'}</span>
+              <span className="hidden sm:inline">
+                {isDownloading
+                  ? (downloadProgress?.percent > 0 ? `Downloading (${downloadProgress.percent}%)` : 'Downloading...')
+                  : 'Download'}
+              </span>
             </button>
           )}
 
@@ -5966,6 +7294,100 @@ function App() {
             title="Clear selection"
           >
             <X className="w-3.5 h-3.5"/>
+          </button>
+        </div>
+      )}
+
+      {/* Bulk Shared Remove / Revoke Confirmation Modal */}
+      <DeleteConfirmModal
+        isOpen={showBulkRemoveSharedModal}
+        onClose={() => !isSharedActionLoading && setShowBulkRemoveSharedModal(false)}
+        onConfirm={handleConfirmBulkSharedAction}
+        title={
+          isSharedByMeTab
+            ? `Stop sharing ${selectedSharedIds.length} ${selectedSharedIds.length === 1 ? 'item' : 'items'}?`
+            : `Remove ${selectedSharedIds.length} ${selectedSharedIds.length === 1 ? 'item' : 'items'} from Shared with me?`
+        }
+        description={
+          isSharedByMeTab
+            ? 'Recipients will immediately lose read-only access to the selected items. Your original files will remain safe in My Files.'
+            : 'These items will be removed from your Shared with me list. The owner’s original files will not be deleted.'
+        }
+        confirmText={isSharedByMeTab ? 'Stop Sharing' : 'Remove'}
+        count={selectedSharedIds.length}
+        isDeleting={isSharedActionLoading}
+      />
+
+      {/* Shared Tab Bottom Floating Action Pill */}
+      {(viewMode === 'shared' || searchParams.get('tab') === 'shared') && selectedSharedIds.length > 0 && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2 sm:py-2.5 rounded-full bg-neutral-900/95 dark:bg-neutral-800/95 backdrop-blur-md border border-neutral-700/60 shadow-2xl text-white select-none max-w-[95vw]">
+          {/* Selected Counter */}
+          <span className="text-xs text-neutral-300 font-medium pl-1 whitespace-nowrap">
+            {selectedSharedIds.length} <span className="hidden sm:inline">selected</span>
+          </span>
+
+          {/* Vertical Divider */}
+          <div className="h-4 w-[1px] bg-neutral-700 shrink-0" />
+
+          {/* Select All / Deselect All */}
+          <button
+            type="button"
+            onClick={handleToggleSharedSelectAll}
+            className="text-xs font-medium px-2 py-1 rounded-md hover:bg-white/10 transition-colors cursor-pointer text-white whitespace-nowrap"
+          >
+            {isAllSharedSelected ? (
+              <>
+                <span className="sm:hidden">Deselect</span>
+                <span className="hidden sm:inline">Deselect All</span>
+              </>
+            ) : (
+              <>
+                <span className="sm:hidden">All</span>
+                <span className="hidden sm:inline">Select All ({visibleSharedEntries.length})</span>
+              </>
+            )}
+          </button>
+
+          {/* Download Action (Files, Folders, or Mixed Batches) */}
+          {selectedSharedIds.length > 0 && (
+            <button
+              type="button"
+              onClick={handleSharedBatchDownload}
+              disabled={isDownloading}
+              className="flex items-center gap-1.5 text-xs font-medium px-2.5 sm:px-3 py-1.5 rounded-md hover:bg-white/10 transition-colors cursor-pointer text-white disabled:opacity-50 shrink-0 whitespace-nowrap"
+              title={isDownloading ? (downloadProgress?.text || 'Downloading...') : 'Download'}
+            >
+              <Download className={`w-3.5 h-3.5 text-blue-400 ${isDownloading ? 'animate-bounce' : ''}`} />
+              <span className="hidden sm:inline">
+                {isDownloading
+                  ? (downloadProgress?.percent > 0 ? `Downloading (${downloadProgress.percent}%)` : 'Downloading...')
+                  : 'Download'}
+              </span>
+            </button>
+          )}
+
+          {/* Remove (Shared with me root) or Stop Sharing (Shared by me) */}
+          {(isSharedByMeTab || selectedSharedEntries.some((entry) => Boolean(entry.item?.shareId))) && (
+            <button
+              type="button"
+              onClick={() => setShowBulkRemoveSharedModal(true)}
+              className="flex items-center gap-1.5 text-xs font-medium px-2.5 sm:px-3 py-1.5 rounded-md bg-red-600/90 hover:bg-red-600 transition-colors cursor-pointer text-white shrink-0 whitespace-nowrap"
+              title={isSharedByMeTab ? 'Stop Sharing' : 'Remove'}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{isSharedByMeTab ? 'Stop Sharing' : 'Remove'}</span>
+            </button>
+          )}
+
+          {/* Dismiss (X) */}
+          <button
+            type="button"
+            onClick={() => setSelectedSharedIds([])}
+            className="p-1 rounded-full hover:bg-white/10 text-neutral-400 hover:text-white transition-colors cursor-pointer ml-0.5 shrink-0"
+            title="Clear selection"
+            aria-label="Clear selection"
+          >
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
@@ -6338,8 +7760,15 @@ function App() {
           </div>
         </div>
       )}
+      {renderSharedMenuPortal()}
     </>
   );
 }
 
-export default App;
+export default function App() {
+  return (
+    <NotificationProvider>
+      <AppContent />
+    </NotificationProvider>
+  );
+}
