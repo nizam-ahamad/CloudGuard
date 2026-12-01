@@ -691,13 +691,23 @@ router.post('/webhook', async (req, res) => {
     const timestamp = req.headers['x-webhook-timestamp'];
     const rawBody = req.rawBody || JSON.stringify(req.body || {});
 
-    if (signature && timestamp && process.env.CASHFREE_SECRET_KEY && rawBody) {
+    if (process.env.CASHFREE_SECRET_KEY) {
+      if (!signature || !timestamp || typeof signature !== 'string' || typeof timestamp !== 'string') {
+        return res.status(401).json({ error: 'Missing webhook signature headers' });
+      }
       const generatedSignature = crypto
         .createHmac('sha256', process.env.CASHFREE_SECRET_KEY)
-        .update(timestamp + rawBody)
+        .update(`${timestamp}${rawBody}`)
         .digest('base64');
-      if (generatedSignature !== signature) {
-        console.warn('[Cashfree Webhook] Signature mismatch. Falling back to authoritative API check.');
+
+      const expectedBuf = Buffer.from(generatedSignature, 'utf8');
+      const receivedBuf = Buffer.from(signature, 'utf8');
+      if (
+        expectedBuf.length !== receivedBuf.length ||
+        !crypto.timingSafeEqual(expectedBuf, receivedBuf)
+      ) {
+        console.warn('[Cashfree Webhook] Invalid webhook signature rejected.');
+        return res.status(401).json({ error: 'Invalid webhook signature' });
       }
     }
 
@@ -1082,20 +1092,28 @@ function sanitizePdfText(str) {
  * GET /api/payments/invoices/:id/download
  * Alias for downloading an invoice by orderId or document ID
  */
-router.get('/invoices/:id/download', async (req, res) => {
+router.get('/invoices/:id/download', auth, async (req, res) => {
   try {
+    const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
+    if (!rawUserId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
     const { id } = req.params;
-    let payment = null;
-    if (mongoose.Types.ObjectId.isValid(id)) {
-      payment = await Payment.findById(id).select('orderId status amount');
+    if (!mongoose.Types.ObjectId.isValid(String(id))) {
+      return res.status(400).send('Invalid invoice ID');
     }
-    if (!payment) {
-      payment = await Payment.findOne({ orderId: id }).select('orderId status amount');
-    }
-    if (!payment || payment.status !== 'PAID' || Number(payment.amount || 0) <= 0) {
+
+    const payment = await Payment.findById(id).select('orderId status amount userId');
+    if (
+      !payment ||
+      String(payment.userId?._id || payment.userId) !== String(rawUserId) ||
+      payment.status !== 'PAID' ||
+      Number(payment.amount || 0) <= 0
+    ) {
       return res.status(404).send('Invoice is only available for completed payments');
     }
-    return res.redirect(`/api/payments/invoice/${payment.orderId}`);
+    return res.redirect(`/api/payments/invoice/${encodeURIComponent(payment.orderId)}`);
   } catch (err) {
     return res.status(500).send('Failed to process invoice download');
   }
@@ -1105,13 +1123,29 @@ router.get('/invoices/:id/download', async (req, res) => {
  * GET /api/payments/invoice/:orderId
  * Generates an official, print-ready Bill of Supply (Invoice) as a binary vector PDF
  */
-router.get('/invoice/:orderId', async (req, res) => {
+router.get('/invoice/:orderId', auth, async (req, res) => {
   try {
-    const { orderId } = req.params;
-    const payment = await Payment.findOne({ orderId }).populate('userId', 'name email');
-    if (!payment || payment.status !== 'PAID' || Number(payment.amount || 0) <= 0) {
+    const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
+    if (!rawUserId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const rawOrderId = typeof req.params.orderId === 'string' ? req.params.orderId.trim() : '';
+    if (!rawOrderId || rawOrderId.length > 128 || /[\s/\\$<>]/.test(rawOrderId)) {
+      return res.status(400).send('Invalid orderId');
+    }
+
+    const payment = await Payment.findOne({ orderId: rawOrderId }).populate('userId', 'name email');
+    if (
+      !payment ||
+      String(payment.userId?._id || payment.userId) !== String(rawUserId) ||
+      payment.status !== 'PAID' ||
+      Number(payment.amount || 0) <= 0
+    ) {
       return res.status(404).send('Invoice is only available for completed payments');
     }
+
+    const orderId = payment.orderId || rawOrderId;
 
     if (!payment.invoiceNumber) {
       payment.invoiceNumber = await generateUniqueInvoiceNumber();

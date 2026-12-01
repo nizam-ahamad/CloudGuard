@@ -176,6 +176,8 @@ const s3Client = s3;
 const File = require('./models/File');
 const Folder = require('./models/Folder');
 const User = require('./models/User');
+const ShareLink = require('./models/ShareLink');
+const DropRequest = require('./models/DropRequest');
 
 const FileModel = File;
 const FolderModel = Folder;
@@ -261,6 +263,8 @@ mongoose.connect(mongoURI, {
     try {
       await Folder.syncIndexes();
       await File.syncIndexes();
+      await ShareLink.syncIndexes();
+      await DropRequest.syncIndexes();
       console.log('[CloudGuard] Database indexes synchronized successfully.');
     } catch (indexErr) {
       console.warn('[CloudGuard Index Sync Warning]:', indexErr.message);
@@ -973,6 +977,7 @@ app.use('/api/files', require('./routes/files'));
 app.use('/api/folders', require('./routes/folders'));
 app.use('/api/photos', require('./routes/photos'));
 app.use('/api/shares', require('./routes/shares'));
+app.use('/api/drops', require('./routes/drops'));
 app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/payments', require('./routes/payments'));
 app.use('/api', require('./routes/photos'));

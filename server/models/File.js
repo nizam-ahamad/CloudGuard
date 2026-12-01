@@ -7,6 +7,7 @@ const fileSchema = new mongoose.Schema(
     sanitizedName: { type: String },
     diskName: { type: String },
     size: { type: Number, required: true },
+    sha256: { type: String, default: null, index: true },
     mimetype: { type: String },
     mimeType: { type: String },
     s3Key: { type: String, required: true },
@@ -39,5 +40,6 @@ const fileSchema = new mongoose.Schema(
 fileSchema.index({ userId: 1, folder: 1, isTrash: 1 });
 fileSchema.index({ userId: 1, folderId: 1, isTrash: 1 });
 fileSchema.index({ userId: 1, uploadedAt: -1 });
+fileSchema.index({ userId: 1, sha256: 1, size: 1 });
 
 module.exports = mongoose.models.File || mongoose.model('File', fileSchema);

@@ -1,15 +1,19 @@
 const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
 const { S3Client, GetObjectCommand } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const Share = require('../models/Share');
+const ShareLink = require('../models/ShareLink');
 const File = require('../models/File');
 const Folder = require('../models/Folder');
 const User = require('../models/User');
 const Notification = require('../models/Notification');
 const authMiddleware = require('../middleware/auth');
 const { buildTenantQuery } = require('../utils/tenantQuery');
+const { applyCdnToUrl } = require('../utils/cdnHelper');
 
 const s3Client = new S3Client({
   region: process.env.AWS_REGION || 'eu-central-003',
@@ -23,6 +27,8 @@ const s3Client = new S3Client({
 function getBucketName() {
   return process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME || process.env.AWS_S3_BUCKET_NAME;
 }
+
+const RISKY_PUBLIC_EXEC_REGEX = /\.(exe|dll|msi|bat|cmd|ps1|vbs|jar|scr|apk|sh|com|pif|hta)$/i;
 
 async function signDirectThumbnailUrl(thumbnailKey, expiresIn = 3600) {
   const bucket = getBucketName();
@@ -127,8 +133,183 @@ async function verifySharedFolderAccess(folderId, recipientId) {
   return { authorized: false };
 }
 
+/**
+ * Enforces CloudGuard's Zero-Parking policy for public share link creation and access.
+ * Returns true only for active evaluation trials or active paid subscriptions with future expiry.
+ */
+function isOwnerSubscriptionActive(user) {
+  if (!user) return false;
+  const now = new Date();
+  const status = user.subscription?.status;
+  if (status === 'past_due' || status === 'expired') {
+    return false;
+  }
+  if (user.plan === 'trial' && user.trialExpiresAt && new Date(user.trialExpiresAt) > now) {
+    return true;
+  }
+  if (status === 'active' && user.subscription?.expiresAt && new Date(user.subscription.expiresAt) > now) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Generates a 1-hour presigned GET URL rewritten to CDN_DOWNLOAD_URL
+ * with an HMAC-SHA256 _cgs token for cloudguard-b2-egress authorization.
+ */
+async function buildShareCdnUrl(file, { download = false } = {}) {
+  const bucket = getBucketName();
+  if (!file?.s3Key || !bucket) return null;
+
+  const fileName = file.name || file.originalName || 'file';
+  const dispositionType = download ? 'attachment' : 'inline';
+  const command = new GetObjectCommand({
+    Bucket: bucket,
+    Key: file.s3Key,
+    ResponseContentDisposition: `${dispositionType}; filename="${encodeURIComponent(fileName)}"`,
+  });
+
+  const signedUrl = await getSignedUrl(s3Client, command, { expiresIn: 3600 });
+  const finalUrl = applyCdnToUrl(signedUrl);
+
+  const ownerId = String(file.userId || file.user || '');
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const secret = process.env.CDN_EDGE_SECRET || process.env.JWT_SECRET || 'cloudguard_edge_secret';
+  const payload = `${ownerId}.${String(file._id)}.${exp}`;
+  const hmacHex = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  const cgsToken = `${payload}.${hmacHex}`;
+
+  const separator = finalUrl.includes('?') ? '&' : '?';
+  return `${finalUrl}${separator}_cgs=${encodeURIComponent(cgsToken)}`;
+}
+
+async function resolveActivePublicShare(token) {
+  if (!token || typeof token !== 'string' || !token.trim()) {
+    return { errorStatus: 410, error: 'This share link has expired or been revoked.' };
+  }
+
+  const now = new Date();
+  const link = await ShareLink.findOne({ token: token.trim() });
+  if (!link || link.revoked || !link.expiresAt || new Date(link.expiresAt) <= now) {
+    return { errorStatus: 410, error: 'This share link has expired or been revoked.' };
+  }
+
+  const owner = await User.findById(link.ownerId)
+    .select('plan trialExpiresAt subscription')
+    .lean();
+  if (!isOwnerSubscriptionActive(owner)) {
+    return { errorStatus: 410, error: 'This share link has expired or been revoked.' };
+  }
+
+  const resourceType = link.resourceType || (link.folderId ? 'folder' : 'file');
+
+  if (resourceType === 'folder') {
+    const folder = await Folder.findById(link.folderId).lean();
+    if (!folder || folder.isTrash === true) {
+      return { errorStatus: 410, error: 'This share link has expired or been revoked.' };
+    }
+
+    const folderObjId = new mongoose.Types.ObjectId(String(folder._id));
+    const folderStrId = String(folder._id);
+    const files = await File.find({
+      $or: [
+        { folder: folderObjId },
+        { folderId: folderObjId },
+        { folder: folderStrId },
+        { folderId: folderStrId },
+      ],
+      isTrash: { $ne: true },
+      isDeleted: { $ne: true },
+      isMalicious: { $ne: true },
+      securityStatus: { $nin: ['threat_purged', 'pending_scan'] },
+      size: { $gt: 0 },
+    })
+      .select('_id name originalName size mimeType mimetype s3Key securityStatus userId user createdAt uploadedAt')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const safePublicFiles = files.filter((f) => {
+      if (f.securityStatus !== 'unverified') return true;
+      return !RISKY_PUBLIC_EXEC_REGEX.test(String(f.originalName || f.name || ''));
+    });
+
+    return { link, resourceType: 'folder', folder, files: safePublicFiles };
+  }
+
+  const file = await File.findById(link.fileId).lean();
+  if (
+    !file ||
+    file.isTrash === true ||
+    file.isDeleted === true ||
+    file.isMalicious === true ||
+    file.securityStatus === 'malicious' ||
+    file.securityStatus === 'threat_purged'
+  ) {
+    return { errorStatus: 410, error: 'This share link has expired or been revoked.' };
+  }
+  if (file.securityStatus === 'pending_scan') {
+    return { errorStatus: 403, error: 'File is still undergoing security inspection.' };
+  }
+  if (
+    file.securityStatus === 'unverified' &&
+    RISKY_PUBLIC_EXEC_REGEX.test(String(file.originalName || file.name || ''))
+  ) {
+    return { errorStatus: 403, error: 'Unverified executable files cannot be shared via public links.' };
+  }
+
+  return { link, resourceType: 'file', file };
+}
+
+async function buildUnlockedPublicPayload(resolved) {
+  const { link, resourceType, file, folder, files } = resolved;
+
+  if (resourceType === 'folder') {
+    const safeFiles = (files || []).map((f) => ({
+      _id: String(f._id),
+      name: f.originalName || f.name || 'Untitled',
+      size: Number(f.size) || 0,
+      mimeType: f.mimeType || f.mimetype || 'application/octet-stream',
+      createdAt: f.createdAt || f.uploadedAt || null,
+    }));
+    const totalSize = safeFiles.reduce((sum, f) => sum + f.size, 0);
+
+    return {
+      success: true,
+      requiresPin: false,
+      resourceType: 'folder',
+      folderName: folder.name,
+      name: folder.name,
+      files: safeFiles,
+      fileCount: safeFiles.length,
+      totalSize,
+      expiresAt: link.expiresAt,
+      allowDownload: Boolean(link.allowDownload),
+    };
+  }
+
+  const accessUrl = await buildShareCdnUrl(file, { download: false });
+  if (!accessUrl) {
+    return null;
+  }
+  const downloadUrl = link.allowDownload ? await buildShareCdnUrl(file, { download: true }) : null;
+
+  return {
+    success: true,
+    requiresPin: false,
+    resourceType: 'file',
+    fileName: file.originalName || file.name,
+    name: file.originalName || file.name,
+    size: Number(file.size) || 0,
+    mimeType: file.mimeType || file.mimetype || 'application/octet-stream',
+    expiresAt: link.expiresAt,
+    allowDownload: Boolean(link.allowDownload),
+    accessUrl,
+    ...(downloadUrl ? { downloadUrl } : {}),
+  };
+}
+
 // -------------------------------------------------------------
-// 1. POST /api/shares — Share a file or folder with another user
+// 1. POST /api/shares — User-to-user share OR external public ShareLink
 // -------------------------------------------------------------
 router.post('/', authMiddleware, async (req, res) => {
   try {
@@ -138,9 +319,105 @@ router.post('/', authMiddleware, async (req, res) => {
     }
 
     const body = req.body || {};
+    const recipientEmail = body.recipientEmail || body.email;
+
+    // External public ShareLink branch (no recipientEmail supplied)
+    if (!recipientEmail) {
+      const { fileId, folderId, expiresInHours = 168, pin, allowDownload = true } = body;
+
+      let resourceType = null;
+      let targetFile = null;
+      let targetFolder = null;
+
+      if (folderId) {
+        if (!mongoose.Types.ObjectId.isValid(String(folderId))) {
+          return res.status(400).json({ error: 'Valid folderId is required' });
+        }
+        targetFolder = await Folder.findOne(
+          buildTenantQuery(rawUserId, {
+            _id: folderId,
+            isTrash: { $ne: true },
+          })
+        )
+          .select('_id name')
+          .lean();
+        if (!targetFolder) {
+          return res.status(404).json({ error: 'Folder not found' });
+        }
+        resourceType = 'folder';
+      } else if (fileId) {
+        if (!mongoose.Types.ObjectId.isValid(String(fileId))) {
+          return res.status(400).json({ error: 'Valid fileId is required' });
+        }
+        targetFile = await File.findOne(
+          buildTenantQuery(rawUserId, {
+            _id: fileId,
+            isTrash: { $ne: true },
+            isDeleted: { $ne: true },
+            isMalicious: { $ne: true },
+          })
+        )
+          .select('_id name originalName size mimeType mimetype')
+          .lean();
+        if (!targetFile) {
+          return res.status(404).json({ error: 'File not found' });
+        }
+        resourceType = 'file';
+      } else {
+        return res.status(400).json({ error: 'Valid fileId or folderId is required' });
+      }
+
+      const owner = await User.findById(rawUserId)
+        .select('plan trialExpiresAt subscription')
+        .lean();
+      if (!isOwnerSubscriptionActive(owner)) {
+        return res.status(403).json({
+          error: 'An active trial or paid subscription is required to create public share links.',
+        });
+      }
+
+      const hoursNum = Number(expiresInHours);
+      if (!Number.isFinite(hoursNum) || hoursNum <= 0 || hoursNum > 8760) {
+        return res.status(400).json({ error: 'expiresInHours must be between 1 and 8760 hours' });
+      }
+
+      let pinHash = null;
+      let hasPin = false;
+      if (pin !== undefined && pin !== null && String(pin).trim() !== '') {
+        const trimmedPin = String(pin).trim();
+        if (!/^\d{4,6}$/.test(trimmedPin)) {
+          return res.status(400).json({ error: 'PIN must be 4 to 6 digits' });
+        }
+        pinHash = await bcrypt.hash(trimmedPin, 10);
+        hasPin = true;
+      }
+
+      const token = crypto.randomBytes(12).toString('base64url');
+      const expiresAt = new Date(Date.now() + hoursNum * 3600 * 1000);
+
+      const createdLink = await ShareLink.create({
+        token,
+        ownerId: rawUserId,
+        resourceType,
+        fileId: targetFile ? targetFile._id : null,
+        folderId: targetFolder ? targetFolder._id : null,
+        pinHash,
+        hasPin,
+        allowDownload: Boolean(allowDownload),
+        expiresAt,
+      });
+
+      const safeShareLink = createdLink.toObject();
+      delete safeShareLink.pinHash;
+
+      return res.status(201).json({
+        success: true,
+        shareLink: safeShareLink,
+      });
+    }
+
     const itemType = body.itemType || (body.fileId ? 'file' : body.folderId ? 'folder' : undefined);
     const itemId = body.itemId || body.fileId || body.folderId;
-    const recipientEmail = body.recipientEmail || body.email;
 
     if (itemType !== 'file' && itemType !== 'folder') {
       return res.status(400).json({ error: 'itemType must be "file" or "folder"' });
@@ -293,7 +570,75 @@ router.get('/item/:itemType/:itemId', authMiddleware, async (req, res) => {
 });
 
 // -------------------------------------------------------------
-// 3. DELETE /api/shares/:shareId — Revoke (owner) or remove (recipient)
+// 2b. GET /api/shares/{file/:fileId, folder/:folderId, resource/:type/:id}
+// -------------------------------------------------------------
+async function handleListResourceShareLinks(req, res, type, resourceId) {
+  try {
+    const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
+    if (!rawUserId || !mongoose.Types.ObjectId.isValid(String(rawUserId))) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    if (type !== 'file' && type !== 'folder') {
+      return res.status(400).json({ error: 'Resource type must be "file" or "folder"' });
+    }
+
+    if (!resourceId || !mongoose.Types.ObjectId.isValid(String(resourceId))) {
+      return res.status(400).json({ error: `Valid ${type}Id is required` });
+    }
+
+    const resource =
+      type === 'folder'
+        ? await Folder.findOne(buildTenantQuery(rawUserId, { _id: resourceId, isTrash: { $ne: true } }))
+            .select('_id')
+            .lean()
+        : await File.findOne(
+            buildTenantQuery(rawUserId, {
+              _id: resourceId,
+              isTrash: { $ne: true },
+              isDeleted: { $ne: true },
+            })
+          )
+            .select('_id')
+            .lean();
+
+    if (!resource) {
+      return res.status(404).json({ error: `${type === 'folder' ? 'Folder' : 'File'} not found` });
+    }
+
+    const linkFilter = {
+      ownerId: rawUserId,
+      revoked: { $ne: true },
+      expiresAt: { $gt: new Date() },
+      ...(type === 'folder' ? { folderId: resource._id } : { fileId: resource._id }),
+    };
+
+    const shareLinks = await ShareLink.find(linkFilter)
+      .select('-pinHash')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    return res.status(200).json({ success: true, shareLinks });
+  } catch (err) {
+    console.error('Error fetching public share links:', err);
+    return res.status(500).json({ error: 'Failed to load public share links' });
+  }
+}
+
+router.get('/file/:fileId', authMiddleware, (req, res) =>
+  handleListResourceShareLinks(req, res, 'file', req.params.fileId)
+);
+
+router.get('/folder/:folderId', authMiddleware, (req, res) =>
+  handleListResourceShareLinks(req, res, 'folder', req.params.folderId)
+);
+
+router.get('/resource/:type/:id', authMiddleware, (req, res) =>
+  handleListResourceShareLinks(req, res, req.params.type, req.params.id)
+);
+
+// -------------------------------------------------------------
+// 3. DELETE /api/shares/:shareId — Revoke user-to-user Share OR public ShareLink
 // -------------------------------------------------------------
 router.delete('/:shareId', authMiddleware, async (req, res) => {
   try {
@@ -308,18 +653,29 @@ router.delete('/:shareId', authMiddleware, async (req, res) => {
     }
 
     const share = await Share.findById(shareId).lean();
-    if (!share) {
+    if (share) {
+      const isOwner = String(share.ownerId) === String(rawUserId);
+      const isRecipient = String(share.recipientId) === String(rawUserId);
+
+      if (!isOwner && !isRecipient) {
+        return res.status(403).json({ error: 'Not authorized to remove this share' });
+      }
+
+      await Share.deleteOne({ _id: share._id });
+      return res.status(200).json({ success: true });
+    }
+
+    const shareLink = await ShareLink.findById(shareId);
+    if (!shareLink) {
       return res.status(404).json({ error: 'Share record not found' });
     }
 
-    const isOwner = String(share.ownerId) === String(rawUserId);
-    const isRecipient = String(share.recipientId) === String(rawUserId);
-
-    if (!isOwner && !isRecipient) {
-      return res.status(403).json({ error: 'Not authorized to remove this share' });
+    if (String(shareLink.ownerId) !== String(rawUserId)) {
+      return res.status(403).json({ error: 'Not authorized to revoke this share link' });
     }
 
-    await Share.deleteOne({ _id: share._id });
+    shareLink.revoked = true;
+    await shareLink.save();
     return res.status(200).json({ success: true });
   } catch (err) {
     console.error('Error deleting share:', err);
@@ -951,6 +1307,191 @@ router.get('/folder/:folderId/download-manifest', authMiddleware, async (req, re
   } catch (err) {
     console.error('Error generating shared folder download manifest:', err);
     return res.status(500).json({ error: 'Failed to prepare folder download manifest' });
+  }
+});
+
+// -------------------------------------------------------------
+// 8. PUBLIC SHARE LINK ENDPOINTS (No JWT Required)
+// -------------------------------------------------------------
+const PIN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_PIN_ATTEMPTS = 5;
+const pinAttemptStore = new Map();
+
+function getPinAttemptKey(req) {
+  const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+  const token = String(req.params?.token || '').trim();
+  return `${clientIp}:${token}`;
+}
+
+function isPinRateLimited(key) {
+  const entry = pinAttemptStore.get(key);
+  if (!entry) return false;
+  const cutoff = Date.now() - PIN_WINDOW_MS;
+  const recent = entry.filter((ts) => ts > cutoff);
+  if (recent.length === 0) {
+    pinAttemptStore.delete(key);
+    return false;
+  }
+  if (recent.length !== entry.length) {
+    pinAttemptStore.set(key, recent);
+  }
+  return recent.length >= MAX_PIN_ATTEMPTS;
+}
+
+function recordFailedPinAttempt(key) {
+  const now = Date.now();
+  const cutoff = now - PIN_WINDOW_MS;
+  const recent = (pinAttemptStore.get(key) || []).filter((ts) => ts > cutoff);
+  recent.push(now);
+  if (pinAttemptStore.size > 5000) {
+    const oldestKey = pinAttemptStore.keys().next().value;
+    if (oldestKey) pinAttemptStore.delete(oldestKey);
+  }
+  pinAttemptStore.set(key, recent);
+}
+
+function clearPinAttempts(key) {
+  pinAttemptStore.delete(key);
+}
+
+router.get('/public/:token', async (req, res) => {
+  try {
+    const resolved = await resolveActivePublicShare(req.params.token);
+    if (resolved.errorStatus) {
+      return res.status(resolved.errorStatus).json({ error: resolved.error });
+    }
+
+    const { link, resourceType, file, files } = resolved;
+
+    if (link.hasPin) {
+      if (resourceType === 'folder') {
+        const totalSize = (files || []).reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+        return res.status(200).json({
+          success: true,
+          requiresPin: true,
+          resourceType: 'folder',
+          name: 'Protected Shared Folder',
+          folderName: 'Protected Shared Folder',
+          fileCount: (files || []).length,
+          totalSize,
+          expiresAt: link.expiresAt,
+          allowDownload: Boolean(link.allowDownload),
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        requiresPin: true,
+        resourceType: 'file',
+        name: 'Protected Shared File',
+        fileName: 'Protected Shared File',
+        size: Number(file.size) || 0,
+        mimeType: file.mimeType || file.mimetype || 'application/octet-stream',
+        expiresAt: link.expiresAt,
+        allowDownload: Boolean(link.allowDownload),
+      });
+    }
+
+    const payload = await buildUnlockedPublicPayload(resolved);
+    if (!payload) {
+      return res.status(500).json({ error: 'File storage configuration unavailable' });
+    }
+
+    await ShareLink.updateOne({ _id: link._id }, { $inc: { views: 1 } });
+    return res.status(200).json(payload);
+  } catch (err) {
+    console.error('Error resolving public share link:', err);
+    return res.status(500).json({ error: 'Failed to load shared resource' });
+  }
+});
+
+router.post('/public/:token/unlock', async (req, res) => {
+  try {
+    const rateKey = getPinAttemptKey(req);
+    if (isPinRateLimited(rateKey)) {
+      return res.status(429).json({
+        error: 'Too many incorrect PIN attempts. Try again in 15 minutes.',
+      });
+    }
+
+    const resolved = await resolveActivePublicShare(req.params.token);
+    if (resolved.errorStatus) {
+      return res.status(resolved.errorStatus).json({ error: resolved.error });
+    }
+
+    const { link } = resolved;
+    if (link.hasPin) {
+      const providedPin = String(req.body?.pin || '').trim();
+      const pinMatches = link.pinHash && providedPin ? await bcrypt.compare(providedPin, link.pinHash) : false;
+      if (!pinMatches) {
+        recordFailedPinAttempt(rateKey);
+        return res.status(401).json({ error: 'Incorrect PIN' });
+      }
+      clearPinAttempts(rateKey);
+    }
+
+    const payload = await buildUnlockedPublicPayload(resolved);
+    if (!payload) {
+      return res.status(500).json({ error: 'File storage configuration unavailable' });
+    }
+
+    await ShareLink.updateOne({ _id: link._id }, { $inc: { views: 1 } });
+    return res.status(200).json(payload);
+  } catch (err) {
+    console.error('Error unlocking public share link:', err);
+    return res.status(500).json({ error: 'Failed to unlock shared resource' });
+  }
+});
+
+router.post('/public/:token/file/:fileId/access', async (req, res) => {
+  try {
+    const rateKey = getPinAttemptKey(req);
+    if (isPinRateLimited(rateKey)) {
+      return res.status(429).json({
+        error: 'Too many incorrect PIN attempts. Try again in 15 minutes.',
+      });
+    }
+
+    const resolved = await resolveActivePublicShare(req.params.token);
+    if (resolved.errorStatus) {
+      return res.status(resolved.errorStatus).json({ error: resolved.error });
+    }
+
+    const { link, resourceType, files } = resolved;
+    if (resourceType !== 'folder') {
+      return res.status(400).json({ error: 'Target share link is not a folder share' });
+    }
+
+    if (link.hasPin) {
+      const providedPin = String(req.body?.pin || '').trim();
+      const pinMatches = link.pinHash && providedPin ? await bcrypt.compare(providedPin, link.pinHash) : false;
+      if (!pinMatches) {
+        recordFailedPinAttempt(rateKey);
+        return res.status(401).json({ error: 'Incorrect PIN' });
+      }
+      clearPinAttempts(rateKey);
+    }
+
+    const mode = req.body?.mode === 'attachment' ? 'attachment' : 'inline';
+    if (mode === 'attachment' && !link.allowDownload) {
+      return res.status(403).json({ error: 'Downloads are disabled for this share link.' });
+    }
+
+    const { fileId } = req.params;
+    const targetFile = (files || []).find((f) => String(f._id) === String(fileId));
+    if (!targetFile) {
+      return res.status(404).json({ error: 'File not found in shared folder' });
+    }
+
+    const url = await buildShareCdnUrl(targetFile, { download: mode === 'attachment' });
+    if (!url) {
+      return res.status(500).json({ error: 'File storage configuration unavailable' });
+    }
+
+    return res.status(200).json({ success: true, url });
+  } catch (err) {
+    console.error('Error accessing file in public shared folder:', err);
+    return res.status(500).json({ error: 'Failed to generate file access URL' });
   }
 });
 

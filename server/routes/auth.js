@@ -1546,7 +1546,9 @@ router.post('/2fa/verify-login', otpLimiter, async (req, res) => {
 
     let decoded;
     try {
-      decoded = jwt.verify(tempToken, process.env.JWT_SECRET || 'cloudguard_fallback_secret');
+      decoded = jwt.verify(tempToken, process.env.JWT_SECRET || 'cloudguard_fallback_secret', {
+        algorithms: ['HS256'],
+      });
     } catch (e) {
       console.warn('[Auth 401]', { path: req.originalUrl, reason: 'tempToken_expired_or_invalid', error: e.message });
       return res.status(401).json({ error: 'Login session expired. Please sign in again.' });

@@ -21,6 +21,8 @@ import CookieConsent from './components/CookieConsent';
 import GoogleAnalytics from './components/GoogleAnalytics';
 import RouteSeo from './components/RouteSeo';
 import QuotaUpgradeModal from './components/QuotaUpgradeModal';
+import StorageCleanerModal from './components/StorageCleanerModal';
+import RequestFilesModal from './components/RequestFilesModal';
 import BinView from './components/BinView';
 import FileGridCard from './components/FileGridCard';
 import { loadMediaThumbnails, getMediaThumbnail, getPdfjs, pdfThumbnailCache } from './utils/cardPreviewGenerator';
@@ -32,6 +34,8 @@ import Pricing from './pages/Pricing';
 import RefundPolicy from './pages/RefundPolicy';
 import ContactUs from './pages/ContactUs';
 import AdminMonitor from './pages/AdminMonitor';
+import PublicShareView from './pages/PublicShareView';
+import PublicDropView from './pages/PublicDropView';
 import PhotosView, { invalidatePhotosCache } from './pages/PhotosView';
 import SubscriptionAlertBanner from './components/SubscriptionAlertBanner';
 import StorageQuotaBanner from './components/StorageQuotaBanner';
@@ -51,7 +55,7 @@ import {
   useNotifications,
 } from './context/NotificationContext';
 import { getCachedAccessUrl, fetchAccessUrl, prefetchAccessUrl } from './utils/accessUrlCache';
-import { Folder, FolderInput, X, Search, MoreVertical, Pencil, Info, LayoutGrid, List, Check, Trash2, Image, Play, ChevronLeft, ChevronRight, Download, Clock, UploadCloud, FolderPlus, Menu, Sun, Moon, Loader2, FileText, ChevronDown, FileUp, FolderUp, ArrowUp, ArrowDown, ShieldCheck, Users, Share2, Lock } from 'lucide-react';
+import { Folder, FolderInput, X, Search, MoreVertical, Pencil, Info, LayoutGrid, List, Check, Trash2, Image, Play, ChevronLeft, ChevronRight, Download, Clock, UploadCloud, FolderPlus, Menu, Sun, Moon, Loader2, FileText, ChevronDown, FileUp, FolderUp, ArrowUp, ArrowDown, ShieldCheck, Users, Share2, Lock, Sparkles } from 'lucide-react';
 import { extractDroppedItems, createFolderHierarchy } from './utils/folderUpload';
 
 import { API_BASE_URL } from "./config";
@@ -209,7 +213,9 @@ axios.interceptors.response.use(
       requestUrl.includes('/api/auth/') ||
       requestUrl.includes('storage-stats') ||
       requestUrl.includes('/api/notifications') ||
-      requestUrl.includes('/api/payments/');
+      requestUrl.includes('/api/payments/') ||
+      requestUrl.includes('/api/shares/public/') ||
+      requestUrl.includes('/api/drops/public/');
 
     // Never force redirect to /login if the error originated from auth, stats, notifications, or payments routes
     if (error.response?.status === 401 && !isNonSessionRoute) {
@@ -1169,6 +1175,8 @@ function AppContent() {
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const [isCleanerOpen, setIsCleanerOpen] = useState(false);
+  const [requestFilesModalState, setRequestFilesModalState] = useState({ isOpen: false, folder: null });
   const [previewFile, setPreviewFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
   const [previewText, setPreviewText] = useState("");
@@ -4732,6 +4740,8 @@ function AppContent() {
           <Route path="/refund-policy" element={<RefundPolicy />} />
           <Route path="/refund" element={<Navigate to="/refund-policy" replace />} />
           <Route path="/contact" element={<ContactUs />} />
+          <Route path="/s/:token" element={<PublicShareView />} />
+          <Route path="/drop/:token" element={<PublicDropView />} />
           <Route path="/reset-password/:token" element={authContent} />
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
@@ -4916,6 +4926,58 @@ function AppContent() {
         {/* Persistent Sidebar Upgrade Card (Free/Trial & Vault Plan) */}
         <div className="my-1.5 shrink-0 [&>a]:!mx-3 [&>a]:!my-0 [&>a]:!h-10 [&>a>div:first-child]:!min-w-[3rem] [&>a>div:first-child]:!w-12">
           <SidebarUpgradeCard user={user} isCollapsed={isCollapsed} />
+        </div>
+
+        {/* Smart Storage Cleaner Trigger */}
+        <div className="px-3 pb-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setIsSidebarOpen(false);
+              setIsCleanerOpen(true);
+            }}
+            title={isCollapsed ? 'Clean Up Storage' : undefined}
+            className="group relative w-full h-10 flex items-center px-3.5 rounded-full font-semibold cursor-pointer active:opacity-80 transition-colors duration-200 text-left text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20"
+          >
+            <span className="w-5 h-5 shrink-0 flex items-center justify-center">
+              <Sparkles className="w-4 h-4 shrink-0" />
+            </span>
+            <span
+              className={`font-semibold text-[13px] whitespace-nowrap overflow-hidden transition-[max-width,opacity,transform,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isCollapsed
+                  ? 'max-w-0 opacity-0 -translate-x-1 ml-0 pointer-events-none'
+                  : 'max-w-[160px] opacity-100 translate-x-0 ml-3'
+              }`}
+            >
+              Clean Up Storage
+            </span>
+          </button>
+        </div>
+
+        {/* Request Files Trigger */}
+        <div className="px-3 pb-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setIsSidebarOpen(false);
+              setRequestFilesModalState({ isOpen: true, folder: null });
+            }}
+            title={isCollapsed ? 'Request Files' : undefined}
+            className="group relative w-full h-10 flex items-center px-3.5 rounded-full font-semibold cursor-pointer active:opacity-80 transition-colors duration-200 text-left text-neutral-600 dark:text-neutral-300 bg-neutral-100/80 dark:bg-neutral-800/60 hover:bg-neutral-200/70 dark:hover:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700/60"
+          >
+            <span className="w-5 h-5 shrink-0 flex items-center justify-center">
+              <FolderUp className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            </span>
+            <span
+              className={`font-semibold text-[13px] whitespace-nowrap overflow-hidden transition-[max-width,opacity,transform,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isCollapsed
+                  ? 'max-w-0 opacity-0 -translate-x-1 ml-0 pointer-events-none'
+                  : 'max-w-[160px] opacity-100 translate-x-0 ml-3'
+              }`}
+            >
+              Request Files
+            </span>
+          </button>
         </div>
 
         {/* Footer Navigation */}
@@ -6005,7 +6067,7 @@ function AppContent() {
                   : '...'}
               </div>
             </div>
-            <div>
+            <div className="flex flex-col justify-center">
               <p className="font-label-md text-[11px] sm:text-label-md text-on-surface-variant dark:text-[#c4c7c5] uppercase tracking-wider">Storage Used</p>
               <p className="text-xs sm:font-body-md sm:text-body-md font-medium dark:text-[#e3e3e3]">
                 {storageStats
@@ -6436,6 +6498,17 @@ function AppContent() {
                               <button 
                                 onClick={(e) => { 
                                   e.stopPropagation(); 
+                                  setRequestFilesModalState({ isOpen: true, folder });
+                                  setActiveFolderMenuId(null); 
+                                }} 
+                                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer text-left"
+                              >
+                                <FolderUp className="w-4 h-4 text-neutral-400 dark:text-zinc-400 shrink-0" />
+                                <span>Request Files</span>
+                              </button>
+                              <button 
+                                onClick={(e) => { 
+                                  e.stopPropagation(); 
                                   openMoveModal({ ...folder, isFolder: true });
                                   setActiveFolderMenuId(null); 
                                 }} 
@@ -6594,6 +6667,17 @@ function AppContent() {
                               >
                                 <Share2 className="w-4 h-4 text-neutral-400 dark:text-zinc-400 shrink-0" />
                                 <span>Share</span>
+                              </button>
+                              <button 
+                                onClick={(e) => { 
+                                  e.stopPropagation(); 
+                                  setRequestFilesModalState({ isOpen: true, folder });
+                                  setActiveFolderMenuId(null); 
+                                }} 
+                                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer text-left"
+                              >
+                                <FolderUp className="w-4 h-4 text-neutral-400 dark:text-zinc-400 shrink-0" />
+                                <span>Request Files</span>
                               </button>
                               <button 
                                 onClick={(e) => { 
@@ -7679,6 +7763,8 @@ function AppContent() {
         <Route path="/refund-policy" element={<RefundPolicy />} />
         <Route path="/refund" element={<Navigate to="/refund-policy" replace />} />
         <Route path="/contact" element={<ContactUs />} />
+        <Route path="/s/:token" element={<PublicShareView />} />
+        <Route path="/drop/:token" element={<PublicDropView />} />
         <Route 
           path="/monitor" 
           element={
@@ -7704,6 +7790,24 @@ function AppContent() {
         onCancel={cancelPausedUpload}
         user={user}
         refreshUser={refreshUser}
+      />
+      <StorageCleanerModal
+        isOpen={isCleanerOpen}
+        onClose={() => setIsCleanerOpen(false)}
+        token={token}
+        onCleaned={() => {
+          const activeFolderId = currentFolderId || searchParams.get('folder') || null;
+          lastFetchedFolderIdRef.current = undefined;
+          fetchFiles(activeFolderId, true);
+          fetchFolders(activeFolderId);
+          fetchStorageStats();
+          invalidatePhotosCache();
+        }}
+      />
+      <RequestFilesModal
+        isOpen={requestFilesModalState.isOpen}
+        initialFolder={requestFilesModalState.folder}
+        onClose={() => setRequestFilesModalState({ isOpen: false, folder: null })}
       />
 
       {/* Upgrade Welcome Modal */}

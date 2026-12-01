@@ -150,6 +150,7 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
   const [displayName, setDisplayName] = useState(user?.name || '');
   const [isUpdatingName, setIsUpdatingName] = useState(false);
   const [nameSaved, setNameSaved] = useState(false);
+  const [downloadingInvoiceOrderId, setDownloadingInvoiceOrderId] = useState(null);
 
   useEffect(() => {
     if (user?.name !== undefined) {
@@ -255,6 +256,35 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
       window.removeEventListener('cloudguard:subscription-updated', handleSubUpdated);
     };
   }, [fetchSubscriptionData]);
+
+  const handleOpenInvoice = async (orderId) => {
+    if (!orderId || downloadingInvoiceOrderId === orderId) return;
+    setDownloadingInvoiceOrderId(orderId);
+    try {
+      const res = await api.get(`/payments/invoice/${encodeURIComponent(orderId)}`, {
+        responseType: 'blob',
+      });
+      const blob = new Blob([res.data], {
+        type: res.headers?.['content-type'] || 'application/pdf',
+      });
+      const blobUrl = URL.createObjectURL(blob);
+      const opened = window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = `CloudGuard-Invoice-${orderId}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    } catch (err) {
+      console.error('Failed to open invoice PDF:', err);
+      toast.error('Failed to load invoice PDF. Please try again.');
+    } finally {
+      setDownloadingInvoiceOrderId(null);
+    }
+  };
 
   // Sync 2FA state from props or fresh fetch
   useEffect(() => {
@@ -1354,15 +1384,19 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
                       ₹{item.amount}
                     </td>
                     <td className="py-3 text-right">
-                      <a
-                        href={`${API_BASE_URL}/api/payments/invoice/${item.orderId}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+                      <button
+                        type="button"
+                        onClick={() => handleOpenInvoice(item.orderId)}
+                        disabled={downloadingInvoiceOrderId === item.orderId}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors disabled:opacity-60 cursor-pointer"
                       >
-                        <ExternalLink className="w-3 h-3 mr-0.5" />
-                        <span>View / PDF</span>
-                      </a>
+                        {downloadingInvoiceOrderId === item.orderId ? (
+                          <Loader2 className="w-3 h-3 mr-0.5 animate-spin" />
+                        ) : (
+                          <ExternalLink className="w-3 h-3 mr-0.5" />
+                        )}
+                        <span>{downloadingInvoiceOrderId === item.orderId ? 'Opening...' : 'View / PDF'}</span>
+                      </button>
                     </td>
                   </tr>
                 ))}

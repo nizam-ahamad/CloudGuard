@@ -38,6 +38,35 @@ const escapeRegex = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const IMAGE_EXTENSIONS_REGEX = /\.(jpe?g|png|webp|gif|bmp|svg|avif|heic|heif|tiff?|ico)$/i;
 const IMAGE_MIME_REGEX = /^image\//i;
+const RISKY_EXEC_REGEX = /\.(exe|dll|msi|bat|cmd|ps1|vbs|js|jar|scr|apk|sh|iso|img|com|pif|hta)$/i;
+
+async function reserveUserStorageQuota(targetUserId, bytesToAdd) {
+  const addBytes = Math.max(0, Number(bytesToAdd) || 0);
+  const updatedUser = await User.findOneAndUpdate(
+    {
+      _id: targetUserId,
+      $expr: {
+        $lte: [
+          { $add: [{ $ifNull: ['$storageUsed', 0] }, addBytes] },
+          { $ifNull: ['$storageLimit', 5368709120] },
+        ],
+      },
+    },
+    { $inc: { storageUsed: addBytes } },
+    { new: true }
+  );
+
+  if (updatedUser) {
+    const newStorageUsed = updatedUser.storageUsed || 0;
+    await User.findByIdAndUpdate(targetUserId, {
+      $max: {
+        peakStorageBytes: newStorageUsed,
+        'subscription.peakStorageBytes': newStorageUsed,
+      },
+    });
+  }
+  return updatedUser;
+}
 
 const EXTENSION_TO_MIME = {
   jpg: 'image/jpeg',
@@ -496,6 +525,198 @@ async function resolveAccessibleFileForUser(rawUserId, fileId) {
 
   return { file, isSharedRecipientAccess, accessGateError: null };
 }
+
+// -------------------------------------------------------------
+// 0. SMART STORAGE CLEANER (Exact Duplicates & Largest Files)
+// -------------------------------------------------------------
+router.get('/cleaner', authMiddleware, async (req, res) => {
+  try {
+    const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
+    if (!rawUserId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const activeFileMatch = buildTenantQuery(rawUserId, {
+      isTrash: { $ne: true },
+      isDeleted: { $ne: true },
+      size: { $gt: 0 },
+      securityStatus: { $in: ['clean', 'unverified'] },
+    });
+
+    const [activeFiles, userFolders] = await Promise.all([
+      File.find(activeFileMatch)
+        .select('_id name originalName size mimeType mimetype folder folderId sha256 createdAt uploadedAt s3Key thumbnailKey')
+        .lean(),
+      Folder.find(buildTenantQuery(rawUserId, { isTrash: { $ne: true } }))
+        .select('_id name parentId parentFolder')
+        .lean(),
+    ]);
+
+    const folderMap = new Map();
+    for (const fol of userFolders) {
+      folderMap.set(String(fol._id), fol);
+    }
+
+    const resolveFolderInfo = (fileDoc) => {
+      const fId = fileDoc?.folder || fileDoc?.folderId;
+      if (!fId) return { folderName: 'Home', folderPath: 'Home' };
+
+      const first = folderMap.get(String(fId));
+      if (!first) return { folderName: 'Home', folderPath: 'Home' };
+
+      const parts = [];
+      const visited = new Set();
+      let curr = first;
+      let depth = 0;
+      while (curr && depth < 50) {
+        const idStr = String(curr._id);
+        if (visited.has(idStr)) break;
+        visited.add(idStr);
+        parts.unshift(curr.name || 'Folder');
+        const nextParent = curr.parentId || curr.parentFolder;
+        curr = nextParent ? folderMap.get(String(nextParent)) : null;
+        depth += 1;
+      }
+
+      return {
+        folderName: first.name || 'Home',
+        folderPath: parts.length > 0 ? parts.join(' > ') : 'Home',
+      };
+    };
+
+    const getCreatedTimestamp = (doc) => {
+      const t = new Date(doc?.createdAt || doc?.uploadedAt || 0).getTime();
+      return Number.isFinite(t) ? t : 0;
+    };
+
+    const sortOldestFirst = (a, b) => {
+      const diff = getCreatedTimestamp(a) - getCreatedTimestamp(b);
+      if (diff !== 0) return diff;
+      return String(a._id).localeCompare(String(b._id));
+    };
+
+    const buildDuplicateGroup = (items, matchType, { sha256 = null, normalizedName = null } = {}) => {
+      const sortedItems = [...items].sort(sortOldestFirst);
+      const copies = sortedItems.map((copy, idx) => {
+        const { folderName, folderPath } = resolveFolderInfo(copy);
+        return {
+          _id: copy._id,
+          name: copy.originalName || copy.name || 'Untitled',
+          originalName: copy.originalName || copy.name || 'Untitled',
+          size: Number(copy.size) || 0,
+          sha256: copy.sha256 || null,
+          mimeType: copy.mimeType || copy.mimetype || 'application/octet-stream',
+          folderId: copy.folder || copy.folderId || null,
+          folderName,
+          folderPath,
+          uploadedAt: copy.uploadedAt || copy.createdAt || null,
+          keep: idx === 0,
+        };
+      });
+
+      const size = Number(sortedItems[0]?.size) || 0;
+      const count = sortedItems.length;
+      const reclaimableBytes = Math.max(0, count - 1) * size;
+
+      return {
+        matchType,
+        sha256,
+        normalizedName,
+        size,
+        count,
+        reclaimableBytes,
+        fileName: copies[0]?.originalName || copies[0]?.name || 'Untitled',
+        copies,
+      };
+    };
+
+    const groupedFileIds = new Set();
+    const duplicateGroups = [];
+
+    // Pass 1: Exact Content Hash (catches renamed duplicates like "file (2).mp4" vs "file (3).mp4")
+    const shaBuckets = new Map();
+    for (const fileDoc of activeFiles) {
+      if (typeof fileDoc.sha256 === 'string' && fileDoc.sha256.trim()) {
+        const hashKey = fileDoc.sha256.trim().toLowerCase();
+        if (!shaBuckets.has(hashKey)) {
+          shaBuckets.set(hashKey, []);
+        }
+        shaBuckets.get(hashKey).push(fileDoc);
+      }
+    }
+
+    for (const [hashKey, bucketItems] of shaBuckets.entries()) {
+      if (bucketItems.length >= 2) {
+        for (const item of bucketItems) {
+          groupedFileIds.add(String(item._id));
+        }
+        duplicateGroups.push(
+          buildDuplicateGroup(bucketItems, 'sha256', { sha256: hashKey })
+        );
+      }
+    }
+
+    // Pass 2: Exact Name + Byte Size fallback (catches unhashed or mixed-hash identical files)
+    const nameSizeBuckets = new Map();
+    for (const fileDoc of activeFiles) {
+      if (groupedFileIds.has(String(fileDoc._id))) continue;
+      const normalizedName = String(fileDoc.name || '').trim().toLowerCase();
+      const byteSize = Number(fileDoc.size) || 0;
+      if (!normalizedName || byteSize <= 0) continue;
+
+      const key = `${normalizedName}::${byteSize}`;
+      if (!nameSizeBuckets.has(key)) {
+        nameSizeBuckets.set(key, []);
+      }
+      nameSizeBuckets.get(key).push(fileDoc);
+    }
+
+    for (const bucketItems of nameSizeBuckets.values()) {
+      if (bucketItems.length >= 2) {
+        const normalizedName = String(bucketItems[0]?.name || '').trim().toLowerCase();
+        duplicateGroups.push(
+          buildDuplicateGroup(bucketItems, 'name_size', { normalizedName })
+        );
+      }
+    }
+
+    duplicateGroups.sort((a, b) => b.reclaimableBytes - a.reclaimableBytes);
+
+    const rawLargestFiles = [...activeFiles]
+      .sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0))
+      .slice(0, 15);
+
+    const largestFiles = rawLargestFiles.map((fileDoc) => {
+      const { folderName, folderPath } = resolveFolderInfo(fileDoc);
+      return {
+        _id: fileDoc._id,
+        name: fileDoc.originalName || fileDoc.name || 'Untitled',
+        originalName: fileDoc.originalName || fileDoc.name || 'Untitled',
+        size: Number(fileDoc.size) || 0,
+        mimeType: fileDoc.mimeType || fileDoc.mimetype || 'application/octet-stream',
+        folderId: fileDoc.folder || fileDoc.folderId || null,
+        folderName,
+        folderPath,
+        uploadedAt: fileDoc.uploadedAt || fileDoc.createdAt || null,
+      };
+    });
+
+    const totalReclaimableBytes = duplicateGroups.reduce(
+      (sum, g) => sum + (Number(g.reclaimableBytes) || 0),
+      0
+    );
+
+    return res.status(200).json({
+      success: true,
+      totalReclaimableBytes,
+      duplicateGroups,
+      largestFiles,
+    });
+  } catch (err) {
+    console.error('[Storage Cleaner Error]:', err);
+    return res.status(500).json({ error: 'Failed to scan storage cleaner metrics' });
+  }
+});
 
 // -------------------------------------------------------------
 // 1. SECURE FILE ACCESS / PREVIEW URL (Fixes 404 on /:id/access)
@@ -987,6 +1208,24 @@ router.post('/presigned-url', authMiddleware, async (req, res) => {
     });
   } catch (err) {
     console.error('Presigned URL error:', err);
+    const statusCode = err?.status || err?.response?.status || err?.$metadata?.httpStatusCode;
+    const errCode = err?.code || err?.name;
+    const isTransient = Boolean(
+      !statusCode ||
+      statusCode >= 500 ||
+      statusCode === 429 ||
+      errCode === 'ECONNRESET' ||
+      errCode === 'ETIMEDOUT' ||
+      errCode === 'ECONNABORTED' ||
+      errCode === 'MongoNetworkError' ||
+      errCode === 'MongoServerSelectionError'
+    );
+    if (isTransient) {
+      return res.status(503).json({
+        error: 'Temporary server error while finalizing upload. Please retry.',
+        retryable: true,
+      });
+    }
     return res.status(500).json({ error: 'Failed to generate upload ticket' });
   }
 });
@@ -1190,15 +1429,35 @@ router.post('/multipart/init', authMiddleware, async (req, res) => {
 // POST /api/files/multipart/sign-part — Fallback single-part signer
 router.post('/multipart/sign-part', authMiddleware, async (req, res) => {
   try {
-    const { s3Key, uploadId, partNumber } = req.body;
-    if (!s3Key || !uploadId || !partNumber) {
+    const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
+    if (!rawUserId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const { fileId, s3Key, uploadId, partNumber } = req.body;
+    if (!fileId || !s3Key || !uploadId || !partNumber) {
       return res.status(400).json({ error: 'Missing required sign-part parameters' });
     }
+    if (!mongoose.Types.ObjectId.isValid(String(fileId))) {
+      return res.status(400).json({ error: 'Invalid fileId' });
+    }
+
+    const file = await File.findOne(buildTenantQuery(rawUserId, { _id: fileId })).select('s3Key securityStatus');
+    if (!file) {
+      return res.status(404).json({ error: 'File record not found' });
+    }
+    if (file.s3Key !== s3Key) {
+      return res.status(403).json({ error: 'Storage key mismatch for file record' });
+    }
+    if (file.securityStatus !== 'pending_scan') {
+      return res.status(409).json({ error: 'Upload is already finalized and cannot sign parts' });
+    }
+
     const bucket = process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME || process.env.AWS_S3_BUCKET_NAME;
     const partCmd = new UploadPartCommand({
       Bucket: bucket,
-      Key: s3Key,
-      UploadId,
+      Key: file.s3Key,
+      UploadId: uploadId,
       PartNumber: Number(partNumber),
     });
     const signedUrl = await getSignedUrl(s3Client, partCmd, { expiresIn: 14400 });
@@ -1213,7 +1472,11 @@ router.post('/multipart/sign-part', authMiddleware, async (req, res) => {
 router.post('/multipart/complete', authMiddleware, async (req, res) => {
   try {
     const { fileId, s3Key, uploadId, parts } = req.body;
-    const userId = req.user.id || req.user._id;
+    const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
+    if (!rawUserId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    const userId = rawUserId;
 
     if (!fileId || !s3Key || !uploadId || !Array.isArray(parts) || parts.length === 0) {
       return res.status(400).json({ error: 'Missing required multipart completion parameters' });
@@ -1223,8 +1486,15 @@ router.post('/multipart/complete', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'Invalid fileId' });
     }
 
-    const file = await File.findOne({ _id: fileId, userId });
+    const file = await File.findOne(buildTenantQuery(rawUserId, { _id: fileId }));
     if (!file) return res.status(404).json({ error: 'File record not found' });
+
+    if (file.s3Key !== s3Key) {
+      return res.status(403).json({ error: 'Storage key mismatch for file record' });
+    }
+    if (file.securityStatus !== 'pending_scan') {
+      return res.status(409).json({ error: 'Upload is already finalized' });
+    }
 
     if (!file.size || file.size <= 0) {
       return res.status(400).json({ error: 'Invalid or empty file size for multipart completion' });
@@ -1515,6 +1785,46 @@ router.post('/multipart/refresh-part-url', authMiddleware, async (req, res) => {
 // -------------------------------------------------------------
 // 4. FINALIZE UPLOAD & THREAT AUTO-DELETE PIPELINE
 // -------------------------------------------------------------
+function isTransientUploadError(err) {
+  const status = err?.status || err?.response?.status || err?.$metadata?.httpStatusCode;
+  const code = err?.code || err?.name;
+  return Boolean(
+    !status ||
+    status >= 500 ||
+    status === 429 ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNABORTED' ||
+    code === 'ERR_NETWORK' ||
+    code === 'MongoNetworkError' ||
+    code === 'MongoServerSelectionError'
+  );
+}
+
+async function uploadThumbnailWithRetry(bucket, thumbS3Key, buffer, contentType) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await s3Client.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: thumbS3Key,
+          Body: buffer,
+          ContentType: contentType,
+        })
+      );
+      return true;
+    } catch (thumbErr) {
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        continue;
+      }
+      console.warn('[Thumbnail S3 Save Notice]:', thumbErr.message || thumbErr);
+      return false;
+    }
+  }
+  return false;
+}
+
 router.post('/finalize-upload', authMiddleware, async (req, res) => {
   let file;
   try {
@@ -1531,6 +1841,12 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
 
     const bucket = process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME || process.env.AWS_S3_BUCKET_NAME;
 
+    // 1. Idempotency Guard: If already clean & non-malicious, return immediately without re-scanning or double-incrementing quota
+    if (file.securityStatus === 'clean' && !file.isMalicious) {
+      const enrichedClean = await attachSignedThumbnailUrl(file, req, rawUserId, bucket);
+      return res.status(200).json({ success: true, isMalicious: false, file: enrichedClean });
+    }
+
     let actualBytes;
     try {
       const headResult = await s3Client.send(
@@ -1542,7 +1858,11 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
       actualBytes = headResult.ContentLength;
     } catch (headErr) {
       console.error('[S3 HeadObject Error]:', headErr.message || headErr);
-      return res.status(400).json({ success: false, error: 'Uploaded object not found in storage.' });
+      const headStatus = headErr?.$metadata?.httpStatusCode;
+      if (headErr?.name === 'NotFound' || headStatus === 404) {
+        return res.status(400).json({ success: false, error: 'Uploaded object not found in storage.' });
+      }
+      throw headErr;
     }
 
     // Guard against size <= 0: reject empty files immediately
@@ -1609,6 +1929,10 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
 
     file.size = actualBytes;
 
+    if (typeof sha256 === 'string' && /^[a-f0-9]{64}$/i.test(sha256.trim())) {
+      file.sha256 = sha256.trim().toLowerCase();
+    }
+
     // Normalize generic octet-stream MIME type for known image extensions (.heic, .heif, .avif, etc.)
     const resolvedImageMime = inferImageMimeType(file.originalName || file.name, file.mimeType || file.mimetype);
     if (resolvedImageMime !== (file.mimeType || file.mimetype)) {
@@ -1625,32 +1949,22 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
           const contentType = rawSubtype === 'jpg' ? 'image/jpeg' : `image/${rawSubtype}`;
           const buffer = Buffer.from(matches[2], 'base64');
           const thumbS3Key = `thumbnails/${rawUserId}/${Date.now()}-${file._id}.${ext}`;
-          const bucket = process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME || process.env.AWS_S3_BUCKET_NAME;
+          const thumbBucket = process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME || process.env.AWS_S3_BUCKET_NAME;
 
-          await s3Client.send(new PutObjectCommand({
-            Bucket: bucket,
-            Key: thumbS3Key,
-            Body: buffer,
-            ContentType: contentType,
-          }));
-
-          file.thumbnailKey = thumbS3Key;
+          const uploaded = await uploadThumbnailWithRetry(thumbBucket, thumbS3Key, buffer, contentType);
+          file.thumbnailKey = uploaded ? thumbS3Key : null;
         }
       } catch (thumbErr) {
         console.warn('[Thumbnail S3 Save Notice]:', thumbErr.message);
+        file.thumbnailKey = null;
       }
     }
 
-    // Idempotency: If already clean, return immediately without re-incrementing storage
-    if (file.securityStatus === 'clean') {
-      if (file.isModified()) {
-        await file.save();
-      }
-      const enrichedClean = await attachSignedThumbnailUrl(file, req, rawUserId, bucket);
-      return res.status(200).json({ success: true, isMalicious: false, file: enrichedClean });
-    }
-
-    const normalizedHash = (sha256 || '').toLowerCase().trim();
+    const normalizedHash =
+      file.sha256 ||
+      (typeof sha256 === 'string' && /^[a-f0-9]{64}$/i.test(sha256.trim())
+        ? sha256.trim().toLowerCase()
+        : '');
 
     // 0. STRICT CRYPTOGRAPHIC WHITELIST: Antigravity ONLY via verified SHA-256
     if (normalizedHash && ANTIGRAVITY_HASH_WHITELIST.has(normalizedHash)) {
@@ -1666,6 +1980,7 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
             size: actualBytes,
             mimeType: file.mimeType,
             mimetype: file.mimetype,
+            ...(normalizedHash ? { sha256: normalizedHash } : {}),
             ...(file.thumbnailKey ? { thumbnailKey: file.thumbnailKey } : {}),
           },
         },
@@ -1673,19 +1988,13 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
       );
 
       if (claimedFile) {
-        const u = await User.findByIdAndUpdate(
-          rawUserId,
-          { $inc: { storageUsed: claimedFile.size } },
-          { new: true }
-        );
-        if (u) {
-          const newStorageUsed = u.storageUsed || 0;
-          await User.findByIdAndUpdate(rawUserId, {
-            $max: {
-              peakStorageBytes: newStorageUsed,
-              'subscription.peakStorageBytes': newStorageUsed,
-            },
-          });
+        const reservedUser = await reserveUserStorageQuota(file.userId || rawUserId, claimedFile.size);
+        if (!reservedUser) {
+          try {
+            await permanentlyDeleteS3Keys([file.s3Key, file.thumbnailKey].filter(Boolean), rawUserId);
+          } catch {}
+          await File.deleteOne({ _id: file._id });
+          return res.status(403).json({ error: 'Storage quota exceeded.' });
         }
         const enrichedClaimed = await attachSignedThumbnailUrl(claimedFile, req, rawUserId, bucket);
         return res.status(200).json({
@@ -1788,6 +2097,7 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
             size: actualBytes,
             mimeType: file.mimeType,
             mimetype: file.mimetype,
+            ...(normalizedHash ? { sha256: normalizedHash } : {}),
             ...(file.thumbnailKey ? { thumbnailKey: file.thumbnailKey } : {}),
           },
         },
@@ -1795,19 +2105,13 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
       );
 
       if (claimedFile) {
-        const u = await User.findByIdAndUpdate(
-          rawUserId || file.userId,
-          { $inc: { storageUsed: claimedFile.size } },
-          { new: true }
-        );
-        if (u) {
-          const newStorageUsed = u.storageUsed || 0;
-          await User.findByIdAndUpdate(rawUserId || file.userId, {
-            $max: {
-              peakStorageBytes: newStorageUsed,
-              'subscription.peakStorageBytes': newStorageUsed,
-            },
-          });
+        const reservedUser = await reserveUserStorageQuota(file.userId || rawUserId, claimedFile.size);
+        if (!reservedUser) {
+          try {
+            await permanentlyDeleteS3Keys([file.s3Key, file.thumbnailKey].filter(Boolean), rawUserId);
+          } catch {}
+          await File.deleteOne({ _id: file._id });
+          return res.status(403).json({ error: 'Storage quota exceeded.' });
         }
       }
 
@@ -1822,40 +2126,84 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
       });
     }
 
-    // 3. AI Service Deep Scan (Extended 20s timeout for large binaries like AC4BFSP.exe)
+    // 3. AI Service Deep Scan (Extended 20s timeout + 1 transient retry for burst resilience)
     if (!isMalicious) {
-      try {
-        const aiBase = process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000';
-        const scanUrl = aiBase.endsWith('/scan') ? aiBase : `${aiBase}/scan`;
-        const scanRes = await axios.post(
-          scanUrl,
-          { 
-            s3Key: file.s3Key, 
-            fileName: file.name, 
-            fileSize: file.size,
-            sha256,
-            fileKey: file.s3Key,
-            filename: file.name
-          },
-          { timeout: 20000 } // 20s timeout for large executables
-        );
+      const aiBase = process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000';
+      const scanUrl = aiBase.endsWith('/scan') ? aiBase : `${aiBase}/scan`;
+      const scanPayload = {
+        s3Key: file.s3Key,
+        fileName: file.name,
+        fileSize: file.size,
+        sha256,
+        fileKey: file.s3Key,
+        filename: file.name,
+      };
 
-        if (scanRes.data && (scanRes.data.isMalicious || scanRes.data.status === 'malicious')) {
-          isMalicious = true;
-          threatReason = scanRes.data.reason || 'AI heuristic threat detected';
-        }
-      } catch (scanErr) {
-        console.warn('AI Scanner unreachable/timed out:', scanErr.message);
-        // Only mark unverified if it's an executable and the scanner dropped
-        if (lowerName.endsWith('.exe') || lowerName.endsWith('.dll')) {
-          file.securityStatus = 'unverified';
-          await file.save();
-          return res.status(200).json({
-            success: true,
-            isMalicious: false,
-            warning: 'Deep scan timed out. Marked unverified.',
-            file,
-          });
+      for (let scanAttempt = 0; scanAttempt < 2; scanAttempt += 1) {
+        try {
+          const scanRes = await axios.post(scanUrl, scanPayload, { timeout: 20000 });
+          if (scanRes.data && (scanRes.data.isMalicious || scanRes.data.status === 'malicious')) {
+            isMalicious = true;
+            threatReason = scanRes.data.reason || 'AI heuristic threat detected';
+          }
+          break;
+        } catch (scanErr) {
+          const scanStatus = scanErr?.response?.status;
+          const scanCode = scanErr?.code;
+          const isTransientScan = Boolean(
+            scanCode === 'ECONNRESET' ||
+            scanCode === 'ETIMEDOUT' ||
+            scanCode === 'ECONNABORTED' ||
+            scanStatus === 502 ||
+            scanStatus === 503 ||
+            scanStatus === 504
+          );
+
+          if (scanAttempt === 0 && isTransientScan) {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            continue;
+          }
+
+          console.warn('AI Scanner unreachable/timed out:', scanErr.message);
+          // Fail-secure: mark risky executable/script extensions unverified rather than clean
+          if (RISKY_EXEC_REGEX.test(lowerName)) {
+            const unverifiedFile = await File.findOneAndUpdate(
+              buildTenantQuery(rawUserId, { _id: file._id, securityStatus: 'pending_scan' }),
+              {
+                $set: {
+                  securityStatus: 'unverified',
+                  isMalicious: false,
+                  status: 'unverified',
+                  size: actualBytes,
+                  mimeType: file.mimeType,
+                  mimetype: file.mimetype,
+                  ...(normalizedHash ? { sha256: normalizedHash } : {}),
+                  ...(file.thumbnailKey ? { thumbnailKey: file.thumbnailKey } : {}),
+                },
+              },
+              { new: true }
+            );
+            if (unverifiedFile) {
+              const reservedUser = await reserveUserStorageQuota(file.userId || rawUserId, unverifiedFile.size);
+              if (!reservedUser) {
+                try {
+                  await permanentlyDeleteS3Keys([file.s3Key, file.thumbnailKey].filter(Boolean), rawUserId);
+                } catch {}
+                await File.deleteOne({ _id: file._id });
+                return res.status(403).json({ error: 'Storage quota exceeded.' });
+              }
+            }
+            const returnUnverified = unverifiedFile || (await File.findOne(buildTenantQuery(rawUserId, { _id: file._id }))) || file;
+            const enrichedUnverified = await attachSignedThumbnailUrl(returnUnverified, req, rawUserId, bucket);
+            return res.status(200).json({
+              success: true,
+              isMalicious: false,
+              securityStatus: 'unverified',
+              warning: 'Deep scan timed out. Marked unverified.',
+              file: enrichedUnverified,
+            });
+          }
+          break;
         }
       }
     }
@@ -1904,6 +2252,7 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
           size: actualBytes,
           mimeType: file.mimeType,
           mimetype: file.mimetype,
+          ...(normalizedHash ? { sha256: normalizedHash } : {}),
           ...(file.thumbnailKey ? { thumbnailKey: file.thumbnailKey } : {}),
         },
       },
@@ -1911,19 +2260,13 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
     );
 
     if (claimedFile) {
-      const u = await User.findByIdAndUpdate(
-        rawUserId || file.userId,
-        { $inc: { storageUsed: claimedFile.size } },
-        { new: true }
-      );
-      if (u) {
-        const newStorageUsed = u.storageUsed || 0;
-        await User.findByIdAndUpdate(rawUserId || file.userId, {
-          $max: {
-            peakStorageBytes: newStorageUsed,
-            'subscription.peakStorageBytes': newStorageUsed,
-          },
-        });
+      const reservedUser = await reserveUserStorageQuota(file.userId || rawUserId, claimedFile.size);
+      if (!reservedUser) {
+        try {
+          await permanentlyDeleteS3Keys([file.s3Key, file.thumbnailKey].filter(Boolean), rawUserId);
+        } catch {}
+        await File.deleteOne({ _id: file._id });
+        return res.status(403).json({ error: 'Storage quota exceeded.' });
       }
       const enrichedClaimed = await attachSignedThumbnailUrl(claimedFile, req, rawUserId, bucket);
       return res.status(200).json({
@@ -1942,21 +2285,27 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
       file: enrichedExisting,
     });
   } catch (err) {
-    console.error('[Finalize Upload Error] Initiating S3 rollback cleanup:', err.message);
+    console.error('[Finalize Upload Error]:', err.message || err);
 
-    // If s3Key exists in request or resolved file, purge the binary so an incomplete upload never remains orphaned
+    if (isTransientUploadError(err)) {
+      return res.status(503).json({
+        error: 'Temporary server error while finalizing upload. Please retry.',
+        retryable: true,
+      });
+    }
+
+    // Preserve uploaded B2 binary on transient errors; only roll back on fatal non-retryable failure
     const targetS3Key = req.body?.s3Key || file?.s3Key;
     if (targetS3Key) {
       try {
-        const bucket = process.env.AWS_S3_BUCKET || process.env.AWS_BUCKET_NAME || process.env.AWS_S3_BUCKET_NAME;
-        await permanentlyDeleteS3Keys(s3Client, bucket, targetS3Key);
+        await permanentlyDeleteS3Keys([targetS3Key], req.user?.id || req.user?._id);
         console.log(`[Rollback] Removed orphaned S3 object: ${targetS3Key}`);
       } catch (cleanupErr) {
         console.warn('[Rollback Warning] Could not remove S3 object on finalize failure:', cleanupErr.message);
       }
     }
 
-    return res.status(500).json({ error: 'Failed to finalize upload' });
+    return res.status(500).json({ error: 'Failed to finalize upload', retryable: false });
   }
 });
 
@@ -2357,7 +2706,9 @@ const handleBinRestore = async (req, res) => {
     const activeFolderSet = new Set(allActiveFolders.map((f) => String(f._id)));
 
     if (validFileIds.length > 0) {
-      const restoredFiles = await File.find({ _id: { $in: validFileIds } }).select('_id folder folderId').lean();
+      const restoredFiles = await File.find(buildTenantQuery(rawUserId, { _id: { $in: validFileIds } }))
+        .select('_id folder folderId')
+        .lean();
       const orphanedFileIds = restoredFiles
         .filter((f) => {
           const pId = String(f.folderId || f.folder || '');
@@ -2367,14 +2718,18 @@ const handleBinRestore = async (req, res) => {
 
       if (orphanedFileIds.length > 0) {
         await File.updateMany(
-          { _id: { $in: orphanedFileIds } },
+          buildTenantQuery(rawUserId, { _id: { $in: orphanedFileIds } }),
           { $set: { folder: null, folderId: null } }
         );
       }
     }
 
     if (uniqueFolderObjectIds.length > 0) {
-      const restoredFolders = await Folder.find({ _id: { $in: uniqueFolderObjectIds } }).select('_id parentId parentFolder').lean();
+      const restoredFolders = await Folder.find(
+        buildTenantQuery(rawUserId, { _id: { $in: uniqueFolderObjectIds } })
+      )
+        .select('_id parentId parentFolder')
+        .lean();
       const orphanedFolderIds = restoredFolders
         .filter((f) => {
           const pId = String(f.parentId || f.parentFolder || '');
@@ -2384,7 +2739,7 @@ const handleBinRestore = async (req, res) => {
 
       if (orphanedFolderIds.length > 0) {
         await Folder.updateMany(
-          { _id: { $in: orphanedFolderIds } },
+          buildTenantQuery(rawUserId, { _id: { $in: orphanedFolderIds } }),
           { $set: { parentId: null, parentFolder: null } }
         );
       }
@@ -2854,12 +3209,20 @@ const handleGetDownloadUrl = async (req, res) => {
       return res.status(401).json({ error: 'Unauthorized: User identity missing' });
     }
 
+    if (!req.params.id || !mongoose.Types.ObjectId.isValid(String(req.params.id))) {
+      return res.status(400).json({ error: 'Invalid file ID' });
+    }
+
     const query = req.user?.isAdmin
       ? { _id: req.params.id }
       : buildTenantQuery(rawUserId, { _id: req.params.id });
 
     const file = await File.findOne(query);
     if (!file) return res.status(404).json({ error: 'File not found' });
+
+    if (file.isMalicious || file.securityStatus === 'threat_purged' || file.securityStatus === 'pending_scan') {
+      return res.status(403).json({ error: 'Access denied: File unavailable for download.' });
+    }
 
     let targetKey = file.s3Key || file.key;
     if (!targetKey && file.location) {
@@ -2909,16 +3272,22 @@ router.get('/:id/download', authMiddleware, handleGetDownloadUrl);
 const handleFileMove = async (req, res) => {
   try {
     const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
-    const userId = rawUserId;
-    const userMatch = mongoose.Types.ObjectId.isValid(userId)
-      ? { $in: [String(userId), new mongoose.Types.ObjectId(userId)] }
-      : String(userId);
+    if (!rawUserId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id))) {
+      return res.status(400).json({ error: 'Invalid file ID' });
+    }
 
     const { folderId, folder, parentId, targetFolderId } = req.body;
     const rawTarget = folderId !== undefined ? folderId : (folder !== undefined ? folder : (parentId !== undefined ? parentId : targetFolderId));
     const targetParentId = !rawTarget || rawTarget === 'null' || rawTarget === 'undefined' || rawTarget === 'root' ? null : rawTarget;
 
     if (targetParentId) {
+      if (!mongoose.Types.ObjectId.isValid(String(targetParentId))) {
+        return res.status(400).json({ success: false, error: 'Invalid destination folder ID' });
+      }
       const destFolder = await Folder.findOne(
         buildTenantQuery(rawUserId, { _id: targetParentId, isTrash: { $ne: true } })
       );
@@ -2927,11 +3296,12 @@ const handleFileMove = async (req, res) => {
       }
     }
 
-    const file = await File.findOne({
-      _id: req.params.id,
-      $or: [{ userId: userMatch }, { user: userMatch }],
-      isTrash: false
-    });
+    const file = await File.findOne(
+      buildTenantQuery(rawUserId, {
+        _id: req.params.id,
+        isTrash: false
+      })
+    );
 
     if (!file) {
       return res.status(404).json({ error: 'File not found' });
@@ -2959,9 +3329,9 @@ const handleFileRename = async (req, res) => {
     const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
     if (!rawUserId) return res.status(401).json({ error: 'Authentication required' });
 
-    const userMatch = mongoose.Types.ObjectId.isValid(rawUserId)
-      ? { $in: [String(rawUserId), new mongoose.Types.ObjectId(rawUserId)] }
-      : String(rawUserId);
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id))) {
+      return res.status(400).json({ error: 'Invalid file ID' });
+    }
 
     const { name, newName } = req.body;
     const rawName = (name || newName || '').trim();
@@ -2974,11 +3344,12 @@ const handleFileRename = async (req, res) => {
     }
     const trimmedName = nameVal.sanitized;
 
-    const file = await File.findOne({
-      _id: req.params.id,
-      $or: [{ userId: userMatch }, { user: userMatch }],
-      isTrash: false
-    });
+    const file = await File.findOne(
+      buildTenantQuery(rawUserId, {
+        _id: req.params.id,
+        isTrash: false
+      })
+    );
 
     if (!file) {
       return res.status(404).json({ error: 'File not found' });
@@ -3003,7 +3374,14 @@ router.put('/:id/rename', authMiddleware, handleFileRename);
  */
 const handleFolderRenameInFiles = async (req, res) => {
   try {
+    const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
+    if (!rawUserId) return res.status(401).json({ error: 'Authentication required' });
+
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(String(id))) {
+      return res.status(400).json({ error: 'Invalid folder ID' });
+    }
+
     const { name, newName, parentId, targetFolderId } = req.body;
     const rawName = (name || newName || '').trim();
 
@@ -3011,18 +3389,21 @@ const handleFolderRenameInFiles = async (req, res) => {
     if (!rawName && (parentId !== undefined || targetFolderId !== undefined)) {
       const dest = parentId !== undefined ? parentId : targetFolderId;
       const targetParentId = dest === 'null' || dest === 'root' || !dest ? null : dest;
-      if (id === targetParentId) {
+      if (String(id) === String(targetParentId)) {
         return res.status(400).json({ error: 'Cannot move a folder into itself' });
       }
       if (targetParentId) {
+        if (!mongoose.Types.ObjectId.isValid(String(targetParentId))) {
+          return res.status(400).json({ success: false, error: 'Invalid destination folder ID' });
+        }
         const destFolder = await Folder.findOne(
-          buildTenantQuery(userId, { _id: targetParentId, isTrash: { $ne: true } })
+          buildTenantQuery(rawUserId, { _id: targetParentId, isTrash: { $ne: true } })
         );
         if (!destFolder) {
           return res.status(404).json({ success: false, error: 'Destination folder not found or unauthorized' });
         }
       }
-      const targetFolder = await Folder.findOne({ _id: id, $or: [{ userId: userMatch }, { user: userMatch }] });
+      const targetFolder = await Folder.findOne(buildTenantQuery(rawUserId, { _id: id }));
       if (!targetFolder) return res.status(404).json({ error: 'Folder not found' });
       targetFolder.parentId = targetParentId;
       targetFolder.parentFolder = targetParentId;
@@ -3046,7 +3427,7 @@ const handleFolderRenameInFiles = async (req, res) => {
     }
 
     // 1. Find the target folder
-    const targetFolder = await Folder.findOne({ _id: id, $or: [{ userId: userMatch }, { user: userMatch }] });
+    const targetFolder = await Folder.findOne(buildTenantQuery(rawUserId, { _id: id }));
     if (!targetFolder) {
       return res.status(404).json({ error: 'Folder not found' });
     }
@@ -3057,12 +3438,13 @@ const handleFolderRenameInFiles = async (req, res) => {
     }
 
     // 3. Check for any OTHER folder in the SAME parent directory with the same name
-    const existingDuplicate = await Folder.findOne({
-      _id: { $ne: id },
-      parentId: targetFolder.parentId || null,
-      name: trimmedName,
-      $or: [{ userId: userMatch }, { user: userMatch }],
-    });
+    const existingDuplicate = await Folder.findOne(
+      buildTenantQuery(rawUserId, {
+        _id: { $ne: id },
+        parentId: targetFolder.parentId || null,
+        name: trimmedName,
+      })
+    );
 
     if (existingDuplicate) {
       return res.status(409).json({

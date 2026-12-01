@@ -123,11 +123,19 @@ const handleMoveFolder = async (req, res) => {
     const userIdObj = new mongoose.Types.ObjectId(String(rawUserId));
 
     const folderId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(String(folderId))) {
+      return res.status(400).json({ error: 'Invalid folder ID' });
+    }
+
     const { parentId, parentFolder, destinationId, targetFolderId } = req.body;
 
     // Resolve target destination (null = Home / Root)
     const rawTarget = parentId !== undefined ? parentId : (parentFolder !== undefined ? parentFolder : (destinationId !== undefined ? destinationId : targetFolderId));
     const targetParentId = !rawTarget || rawTarget === 'null' || rawTarget === 'undefined' || rawTarget === 'root' ? null : rawTarget;
+
+    if (targetParentId && !mongoose.Types.ObjectId.isValid(String(targetParentId))) {
+      return res.status(400).json({ error: 'Invalid destination folder ID' });
+    }
 
     // 1. Guard against circular moving (cannot move a folder into itself)
     if (folderId === targetParentId) {
@@ -211,6 +219,9 @@ const handleFolderUpdate = async (req, res) => {
     const rawUserId = req.user?.id || req.user?._id || req.user?.userId;
     if (!rawUserId || !mongoose.Types.ObjectId.isValid(String(rawUserId))) {
       return res.status(401).json({ error: 'Unauthorized: Valid session required' });
+    }
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id))) {
+      return res.status(400).json({ error: 'Invalid folder ID' });
     }
     const userIdObj = new mongoose.Types.ObjectId(String(rawUserId));
 
@@ -318,8 +329,11 @@ const handleBatchMove = async (req, res) => {
     const targetDestinationId =
       !rawDest || rawDest === 'null' || rawDest === 'undefined' || rawDest === 'root' ? null : String(rawDest);
 
-    // If destination is a folder, verify it exists and belongs to the user
+    // If destination is a folder, verify it is a valid ObjectId, exists, and belongs to the user
     if (targetDestinationId) {
+      if (!mongoose.Types.ObjectId.isValid(targetDestinationId)) {
+        return res.status(400).json({ error: 'Invalid destination folder ID' });
+      }
       const destFolder = await Folder.findOne({
         _id: targetDestinationId,
         isTrash: { $ne: true },
@@ -344,6 +358,9 @@ const handleBatchMove = async (req, res) => {
       for (const item of rawItems) {
         if (!item) continue;
         if (typeof item === 'string') {
+          if (!mongoose.Types.ObjectId.isValid(item)) {
+            return res.status(400).json({ error: 'Invalid item ID in selection' });
+          }
           // Check if ID matches a folder first, otherwise treat as file
           const isFolder = await Folder.exists({ _id: item, ...userQuery });
           if (isFolder) folderIds.push(item);
@@ -351,6 +368,9 @@ const handleBatchMove = async (req, res) => {
         } else if (typeof item === 'object') {
           const id = item._id || item.id;
           if (!id) continue;
+          if (!mongoose.Types.ObjectId.isValid(String(id))) {
+            return res.status(400).json({ error: 'Invalid item ID in selection' });
+          }
           if (item.type === 'folder' || item.isFolder) {
             folderIds.push(id);
           } else {
@@ -363,6 +383,13 @@ const handleBatchMove = async (req, res) => {
     // Deduplicate IDs
     folderIds = [...new Set(folderIds.map(String))];
     fileIds = [...new Set(fileIds.map(String))];
+
+    if (
+      folderIds.some((id) => !mongoose.Types.ObjectId.isValid(id)) ||
+      fileIds.some((id) => !mongoose.Types.ObjectId.isValid(id))
+    ) {
+      return res.status(400).json({ error: 'Invalid item ID in selection' });
+    }
 
     // Prevent circular moving: cannot move destination into itself
     if (targetDestinationId && folderIds.includes(targetDestinationId)) {
@@ -761,6 +788,9 @@ router.delete('/:id', authMiddleware, async (req, res) => {
   try {
     const rawUserId = req.user.id || req.user._id || req.user.userId;
     const folderId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(String(folderId))) {
+      return res.status(400).json({ error: 'Invalid folder ID' });
+    }
     const userIdObj = mongoose.Types.ObjectId.isValid(rawUserId)
       ? new mongoose.Types.ObjectId(rawUserId)
       : rawUserId;

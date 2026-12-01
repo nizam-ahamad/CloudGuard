@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import axios from 'axios';
-import { Upload, UploadCloud, CheckCircle2, AlertTriangle, X, Loader2, Folder, WifiOff } from 'lucide-react';
+import { Upload, UploadCloud, CheckCircle2, AlertTriangle, X, Loader2, Folder, WifiOff, RotateCw } from 'lucide-react';
 import { computeFileSHA256 } from '../utils/cryptoHelper';
 import { generateMediaThumbnail } from '../utils/thumbnailHelper';
 import { useToast } from './ToastContext';
@@ -20,6 +20,39 @@ const MAX_OFFLINE_WAIT_MS = 23 * 60 * 60 * 1000; // 23h ceiling (inside B2's 24h
 const SINGLE_PUT_REFRESH_AFTER_MS = 12 * 60 * 1000; // Refresh 15m PUT URL after 12m
 const MULTIPART_PART_REFRESH_AFTER_MS = 3.5 * 60 * 60 * 1000; // Refresh 4h part URL after 3.5h
 const TERMINAL_STATUSES = new Set(['clean', 'unverified', 'threat_purged', 'error']);
+const AUTO_RETRY_DELAYS_MS = [1200, 3000];
+
+function isRetryableTransientError(err) {
+  if (!err || isUserAbortError(err) || err?.isQuota || err?.isFatalUploadError) return false;
+  const status = err.status || err.response?.status;
+  if (status === 401 || status === 403 || status === 404) return false;
+  if (err.response?.data?.isMalicious) return false;
+  if (status === 500 || status === 502 || status === 503 || status === 504 || status === 429) {
+    return true;
+  }
+  if (!err.response && (err.code === 'ECONNABORTED' || err.message?.includes('timeout'))) {
+    return true;
+  }
+  return false;
+}
+
+function formatHumanUploadError(err) {
+  if (!err) return 'Upload failed — tap Retry';
+  const status = err.status || err.response?.status;
+  if (status === 401) return 'Session expired — please sign in again';
+  const rawServerMsg = err.response?.data?.error;
+  if (rawServerMsg && !/^Request failed with status code/i.test(rawServerMsg)) {
+    return rawServerMsg;
+  }
+  if (status >= 500 || status === 429 || err.code === 'ECONNABORTED' || err.message?.includes('timeout')) {
+    return 'Temporary server error — tap Retry';
+  }
+  const msg = err.message || '';
+  if (!msg || /^Request failed with status code/i.test(msg)) {
+    return 'Temporary server error — tap Retry';
+  }
+  return msg;
+}
 
 function isUserAbortError(err) {
   return Boolean(
@@ -976,6 +1009,10 @@ export function UploadProvider({ children }) {
         progress: isEmpty ? 100 : 0,
         error: isEmpty ? 'File is empty (0 bytes) or could not be read from device' : null,
         uploadedBytes: 0,
+        ticket: null,
+        s3Uploaded: false,
+        sha256: null,
+        thumbnail: null,
       };
     });
 
@@ -1777,9 +1814,20 @@ export function UploadProvider({ children }) {
     const headers = token && token !== 'null' && token !== 'undefined' && token !== 'cookie-session' ? { Authorization: `Bearer ${token}` } : {};
 
     try {
-      let fileId, s3Key, sha256, thumbnail;
+      let ticket = item.ticket || null;
+      let s3Uploaded = Boolean(item.s3Uploaded && item.ticket?.fileId);
+      let sha256 = item.sha256 || null;
+      let thumbnail = item.thumbnail || null;
+      let fileId = ticket?.fileId || null;
+      let s3Key = ticket?.s3Key || null;
 
-      if (uploadFile.size >= MULTIPART_THRESHOLD) {
+      if (s3Uploaded && fileId) {
+        activeTicketsRef.current.set(id, {
+          fileId,
+          s3Key,
+          uploadId: ticket?.uploadId || null,
+        });
+      } else if (uploadFile.size >= MULTIPART_THRESHOLD) {
         try {
           ({ fileId, s3Key, sha256, thumbnail } = await uploadLargeFileMultipart({
             id,
@@ -1789,6 +1837,9 @@ export function UploadProvider({ children }) {
             updateItem,
             signal: controller.signal,
           }));
+          ticket = { fileId, s3Key, uploadId: null };
+          s3Uploaded = true;
+          updateItem(id, { ticket, s3Uploaded: true, sha256, thumbnail });
         } catch (mpErr) {
           const isCancelled =
             batchCancelledRef.current ||
@@ -1845,104 +1896,121 @@ export function UploadProvider({ children }) {
       } else {
         updateItem(id, { status: 'uploading', progress: 0, uploadedBytes: 0, statusLabel: 'Starting...' });
 
-        // Parallelize thumbnail generation and ticket retrieval
-        let ticket;
-        while (true) {
-          if (batchCancelledRef.current || controller.signal.aborted || cancelledIdsRef.current.has(id)) {
-            return;
-          }
-          try {
-            const [ticketRes, thumb] = await Promise.all([
-              axios.post(
-                `${API_BASE_URL || ''}/api/files/presigned-url`,
-                {
-                  fileName: uploadFile.name,
-                  fileSize: uploadFile.size,
-                  mimeType: uploadFile.type || 'application/octet-stream',
-                  folderId: folderId || null,
-                },
-                { headers, signal: controller.signal }
-              ),
-              generateThumbnailWithTimeout(uploadFile),
-            ]);
-            ticket = ticketRes.data;
-            thumbnail = thumb;
-            fileId = ticket.fileId;
-            s3Key = ticket.s3Key;
-            activeTicketsRef.current.set(id, { fileId, s3Key, uploadId: null });
-
-            if (batchCancelledRef.current || controller.signal.aborted) {
-              notifyCancelBackend({ fileId, s3Key, uploadId: null });
+        // Acquire ticket with silent backoff retry on transient errors
+        let ticketRetryCount = 0;
+        if (!ticket?.fileId || !ticket?.presignedUrl) {
+          while (true) {
+            if (batchCancelledRef.current || controller.signal.aborted || cancelledIdsRef.current.has(id)) {
               return;
             }
-            break;
-          } catch (err) {
-            if (
-              batchCancelledRef.current ||
-              cancelledIdsRef.current.has(id) ||
-              controller.signal.aborted ||
-              isUserAbortError(err)
-            ) {
-              return;
-            }
-            if (isOfflineNetworkError(err)) {
-              updateItem(id, { status: 'paused_offline', statusLabel: null });
-              await waitForInternetConnection(controller.signal);
-              updateItem(id, { status: 'uploading', statusLabel: 'Starting...' });
-              continue;
-            }
-            const errorData = err.response?.data;
-            const errorCode = errorData?.code || errorData?.error;
+            try {
+              const [ticketRes, thumb] = await Promise.all([
+                axios.post(
+                  `${API_BASE_URL || ''}/api/files/presigned-url`,
+                  {
+                    fileName: uploadFile.name,
+                    fileSize: uploadFile.size,
+                    mimeType: uploadFile.type || 'application/octet-stream',
+                    folderId: folderId || null,
+                  },
+                  { headers, signal: controller.signal }
+                ),
+                thumbnail ? Promise.resolve(thumbnail) : generateThumbnailWithTimeout(uploadFile),
+              ]);
+              ticket = ticketRes.data;
+              thumbnail = thumb;
+              fileId = ticket.fileId;
+              s3Key = ticket.s3Key;
+              activeTicketsRef.current.set(id, { fileId, s3Key, uploadId: null });
+              updateItem(id, { ticket, thumbnail });
 
-            if (err.response?.status === 403 && ['SUBSCRIPTION_EXPIRED', 'SUBSCRIPTION_PAST_DUE', 'TRIAL_EXPIRED'].includes(errorCode)) {
-              updateItem(id, {
-                status: 'error',
-                error: errorData?.error || 'Uploads locked: subscription expired or past due.',
-                progress: 100,
-              });
-              if (!batchCancelledRef.current && !controller.signal.aborted) {
-                toast.error(errorData?.error || 'Your subscription has expired. Select a plan on the Pricing page to resume uploading.', { id: `write-lock-${id}` });
+              if (batchCancelledRef.current || controller.signal.aborted) {
+                notifyCancelBackend({ fileId, s3Key, uploadId: null });
+                return;
               }
-              return;
-            }
-
-            if (err.response?.status === 403 && errorCode === 'QUOTA_EXCEEDED') {
-              // 1. Mark upload state as paused_for_upgrade instead of failed
-              setQueue((prev) =>
-                prev.map((qItem) =>
-                  qItem.id === id
-                    ? { ...qItem, status: 'paused_for_upgrade', progress: 0 }
-                    : qItem
-                )
-              );
-
-              // 2. Open Quota Upgrade Modal with error data and active file reference
-              setQuotaUpgradeState({
-                fileItem: item, // Preserves DOM File object
-                quotaInfo: errorData
-              });
-              return;
-            }
-
-            if (err.response?.status === 403) {
-              updateItem(id, {
-                status: 'error',
-                error: errorData?.error || 'Storage quota exceeded',
-                progress: 100,
-              });
-              if (!batchCancelledRef.current && !controller.signal.aborted) {
-                toast.error(`Not enough vault storage for "${uploadFile.name}".`, { id: `quota-${id}` });
+              break;
+            } catch (err) {
+              if (
+                batchCancelledRef.current ||
+                cancelledIdsRef.current.has(id) ||
+                controller.signal.aborted ||
+                isUserAbortError(err)
+              ) {
+                return;
               }
-              return;
+
+              const errorData = err.response?.data;
+              const errorCode = errorData?.code || errorData?.error;
+
+              if (err.response?.status === 403 && ['SUBSCRIPTION_EXPIRED', 'SUBSCRIPTION_PAST_DUE', 'TRIAL_EXPIRED'].includes(errorCode)) {
+                updateItem(id, {
+                  status: 'error',
+                  error: errorData?.error || 'Uploads locked: subscription expired or past due.',
+                  progress: 100,
+                });
+                if (!batchCancelledRef.current && !controller.signal.aborted) {
+                  toast.error(errorData?.error || 'Your subscription has expired. Select a plan on the Pricing page to resume uploading.', { id: `write-lock-${id}` });
+                }
+                return;
+              }
+
+              if (err.response?.status === 403 && errorCode === 'QUOTA_EXCEEDED') {
+                setQueue((prev) =>
+                  prev.map((qItem) =>
+                    qItem.id === id
+                      ? { ...qItem, status: 'paused_for_upgrade', progress: 0 }
+                      : qItem
+                  )
+                );
+                setQuotaUpgradeState({
+                  fileItem: item,
+                  quotaInfo: errorData,
+                });
+                return;
+              }
+
+              if (err.response?.status === 403) {
+                updateItem(id, {
+                  status: 'error',
+                  error: errorData?.error || 'Storage quota exceeded',
+                  progress: 100,
+                });
+                if (!batchCancelledRef.current && !controller.signal.aborted) {
+                  toast.error(`Not enough vault storage for "${uploadFile.name}".`, { id: `quota-${id}` });
+                }
+                return;
+              }
+
+              if (
+                typeof navigator !== 'undefined' &&
+                navigator.onLine !== false &&
+                isRetryableTransientError(err) &&
+                ticketRetryCount < AUTO_RETRY_DELAYS_MS.length
+              ) {
+                const delayMs = AUTO_RETRY_DELAYS_MS[ticketRetryCount];
+                ticketRetryCount += 1;
+                await sleepOrOnline(delayMs, controller.signal);
+                continue;
+              }
+
+              if (isOfflineNetworkError(err)) {
+                updateItem(id, { status: 'paused_offline', statusLabel: null });
+                await waitForInternetConnection(controller.signal);
+                updateItem(id, { status: 'uploading', statusLabel: 'Starting...' });
+                continue;
+              }
+
+              throw err;
             }
-            throw new Error(err.response?.data?.error || 'Failed to acquire upload ticket');
           }
+        } else {
+          activeTicketsRef.current.set(id, { fileId, s3Key, uploadId: null });
         }
 
         if (batchCancelledRef.current || controller.signal.aborted) return;
         updateItem(id, { status: 'uploading', progress: 0, statusLabel: 'Starting...' });
 
-        const hashPromise = computeFileSHA256(uploadFile);
+        const hashPromise = sha256 ? Promise.resolve(sha256) : computeFileSHA256(uploadFile);
 
         await uploadSingleFileWithRetry({
           id,
@@ -1962,16 +2030,20 @@ export function UploadProvider({ children }) {
           hashPromise,
           new Promise((resolve) => setTimeout(() => resolve(null), 500)),
         ]).catch(() => null);
+
+        s3Uploaded = true;
+        updateItem(id, { ticket, s3Uploaded: true, sha256, thumbnail });
       }
 
       if (batchCancelledRef.current || controller.signal.aborted) return;
 
-      // Step 3: Finalize upload with backend, attaching thumbnail (offline-aware retry)
+      // Step 3: Finalize upload with backend, attaching thumbnail (silent backoff retry + offline-aware retry)
       updateItem(id, { status: 'finalizing', progress: 96, uploadedBytes: uploadFile.size });
 
       if (batchCancelledRef.current || controller.signal.aborted) return;
 
       let finalizeRes;
+      let finalizeRetryCount = 0;
       while (true) {
         if (batchCancelledRef.current || controller.signal.aborted || cancelledIdsRef.current.has(id)) {
           throw createAbortError();
@@ -1991,6 +2063,17 @@ export function UploadProvider({ children }) {
         } catch (finErr) {
           if (isUserAbortError(finErr) || controller.signal.aborted || batchCancelledRef.current || cancelledIdsRef.current.has(id)) {
             throw finErr;
+          }
+          if (
+            typeof navigator !== 'undefined' &&
+            navigator.onLine !== false &&
+            isRetryableTransientError(finErr) &&
+            finalizeRetryCount < AUTO_RETRY_DELAYS_MS.length
+          ) {
+            const delayMs = AUTO_RETRY_DELAYS_MS[finalizeRetryCount];
+            finalizeRetryCount += 1;
+            await sleepOrOnline(delayMs, controller.signal);
+            continue;
           }
           if (isOfflineNetworkError(finErr)) {
             updateItem(id, { status: 'paused_offline', statusLabel: null });
@@ -2073,10 +2156,14 @@ export function UploadProvider({ children }) {
       const errorCode = errorData?.code || errorData?.error;
       const isWriteLock = err.response?.status === 403 && ['SUBSCRIPTION_EXPIRED', 'SUBSCRIPTION_PAST_DUE', 'TRIAL_EXPIRED'].includes(errorCode);
 
+      const humanError = isWriteLock
+        ? (errorData?.error || 'Uploads locked: subscription expired or past due.')
+        : formatHumanUploadError(err);
+
       updateItem(id, {
         status: 'error',
         progress: 100,
-        error: isWriteLock ? (errorData?.error || 'Uploads locked: subscription expired or past due.') : (err.response?.data?.error || err.message || 'Upload failed'),
+        error: humanError,
       });
       if (!batchCancelledRef.current && !controller.signal.aborted && !cancelledIdsRef.current.has(id)) {
         if (isWriteLock) {
@@ -2139,6 +2226,52 @@ export function UploadProvider({ children }) {
     setQueue((prev) => prev.filter((item) => item.id !== fileId));
     setQuotaUpgradeState(null);
   };
+
+  const retryItem = useCallback((id) => {
+    batchCancelledRef.current = false;
+    cancelledIdsRef.current.delete(id);
+    inFlightIdsRef.current.delete(id);
+    processingIdsRef.current.delete(id);
+    setQueue((prev) => {
+      const next = prev.map((item) => {
+        if (item.id !== id) return item;
+        const hasCheckpoint = Boolean(item.s3Uploaded && item.ticket?.fileId);
+        return {
+          ...item,
+          status: 'queued',
+          error: null,
+          statusLabel: hasCheckpoint ? 'Resuming...' : null,
+          progress: hasCheckpoint ? 96 : 0,
+          uploadedBytes: hasCheckpoint ? (item.file?.size || item.size || 0) : 0,
+        };
+      });
+      queueRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const retryAllFailed = useCallback(() => {
+    batchCancelledRef.current = false;
+    setQueue((prev) => {
+      const next = prev.map((item) => {
+        if (item.status !== 'error' && item.status !== 'failed') return item;
+        cancelledIdsRef.current.delete(item.id);
+        inFlightIdsRef.current.delete(item.id);
+        processingIdsRef.current.delete(item.id);
+        const hasCheckpoint = Boolean(item.s3Uploaded && item.ticket?.fileId);
+        return {
+          ...item,
+          status: 'queued',
+          error: null,
+          statusLabel: hasCheckpoint ? 'Resuming...' : null,
+          progress: hasCheckpoint ? 96 : 0,
+          uploadedBytes: hasCheckpoint ? (item.file?.size || item.size || 0) : 0,
+        };
+      });
+      queueRef.current = next;
+      return next;
+    });
+  }, []);
 
   const removeQueueItem = (id) => {
     const targetItem = (queueRef.current || []).find((item) => item.id === id);
@@ -2247,6 +2380,8 @@ export function UploadProvider({ children }) {
         quotaUpgradeState,
         resumePausedUpload,
         cancelPausedUpload,
+        retryItem,
+        retryAllFailed,
         folderPrep,
         startFolderPrep,
         updateFolderPrep,
@@ -2282,6 +2417,8 @@ export const useUpload = () => {
       quotaUpgradeState: null,
       resumePausedUpload: () => {},
       cancelPausedUpload: () => {},
+      retryItem: () => {},
+      retryAllFailed: () => {},
       folderPrep: null,
       startFolderPrep: () => {},
       updateFolderPrep: () => {},
@@ -2306,6 +2443,8 @@ export const HeaderUploadButton = () => {
     clearFinished,
     globalSpeed,
     removeQueueItem,
+    retryItem,
+    retryAllFailed,
     cancelAllUploads,
     folderPrep,
     cancelFolderPrep,
@@ -2532,13 +2671,25 @@ export const HeaderUploadButton = () => {
                   Cancel all
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={activeClear}
-                  className="text-[11px] font-medium text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300 transition-colors cursor-pointer"
-                >
-                  Clear all
-                </button>
+                <>
+                  {errorCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={retryAllFailed}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 transition-colors cursor-pointer"
+                    >
+                      <RotateCw className="w-3 h-3" />
+                      <span>Retry Failed ({errorCount})</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={activeClear}
+                    className="text-[11px] font-medium text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300 transition-colors cursor-pointer"
+                  >
+                    Clear all
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -2676,6 +2827,17 @@ export const HeaderUploadButton = () => {
                           ? <span className="text-red-500 font-medium">Failed</span>
                           : `${item.progress || 0}%`}
                       </span>
+                      {(item.status === 'error' || item.status === 'failed') && (
+                        <button
+                          type="button"
+                          onClick={() => retryItem(item.id)}
+                          title="Retry upload"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 transition-colors cursor-pointer"
+                        >
+                          <RotateCw className="w-2.5 h-2.5" />
+                          <span>Retry</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => removeQueueItem(item.id)}
