@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import JSZip from 'jszip';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   FileArchive,
   Folder,
@@ -17,7 +19,10 @@ import {
 import { useToast } from '../context/ToastContext';
 import { useDownload } from '../context/DownloadContext';
 import { API_BASE_URL } from '../config';
-import MobilePdfViewer from './MobilePdfViewer';
+
+if (pdfjsLib.GlobalWorkerOptions) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+}
 
 const INNER_ENTRY_MAX_BYTES = 100 * 1024 * 1024; // 100 MB uncompressed safety guard
 const MAX_ARCHIVE_ENTRIES = 1000;
@@ -62,6 +67,210 @@ function getPreviewMimeForExt(ext) {
   if (ext === 'css') return 'text/css';
   if (ext === 'xml') return 'application/xml';
   return 'text/plain';
+}
+
+function ZipPdfCanvasViewer({ pdfBytes, fileName, onDownload }) {
+  const scrollRef = useRef(null);
+  const pagesRef = useRef(null);
+  const [loading, setLoading] = useState(true);
+  const [numPages, setNumPages] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [renderError, setRenderError] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let loadingTask = null;
+    let pdfDoc = null;
+
+    const containerEl = pagesRef.current;
+    if (containerEl) {
+      containerEl.replaceChildren();
+    }
+
+    setLoading(true);
+    setNumPages(0);
+    setCurrentPage(1);
+    setRenderError(false);
+
+    if (!pdfBytes || pdfBytes.byteLength === 0) {
+      setRenderError(true);
+      setLoading(false);
+      return undefined;
+    }
+
+    const renderAllPages = async () => {
+      try {
+        const dataCopy = new Uint8Array(pdfBytes);
+        loadingTask = pdfjsLib.getDocument({
+          data: dataCopy,
+          useWorkerFetch: false,
+          isEvalSupported: false,
+        });
+        pdfDoc = await loadingTask.promise;
+
+        if (cancelled) {
+          pdfDoc.destroy().catch(() => {});
+          return;
+        }
+
+        const total = pdfDoc.numPages || 0;
+        setNumPages(total);
+        if (total === 0) {
+          setLoading(false);
+          return;
+        }
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const rawWidth =
+          scrollRef.current?.clientWidth ||
+          pagesRef.current?.clientWidth ||
+          (typeof window !== 'undefined' ? window.innerWidth - 32 : 360);
+        const targetCssWidth = Math.min(Math.max(rawWidth - 24, 280), 760);
+
+        for (let pageNum = 1; pageNum <= total; pageNum += 1) {
+          if (cancelled) break;
+
+          const page = await pdfDoc.getPage(pageNum);
+          if (cancelled) {
+            try {
+              page.cleanup();
+            } catch {}
+            break;
+          }
+
+          const baseViewport = page.getViewport({ scale: 1 });
+          const cssScale = targetCssWidth / (baseViewport.width || 595);
+          const renderViewport = page.getViewport({ scale: cssScale * dpr });
+
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(renderViewport.width));
+          canvas.height = Math.max(1, Math.round(renderViewport.height));
+          canvas.className = 'w-full max-w-full h-auto rounded-lg shadow-md bg-white block';
+          canvas.setAttribute('aria-label', `${fileName || 'PDF'} page ${pageNum}`);
+
+          const ctx = canvas.getContext('2d', { alpha: false });
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+          }
+
+          try {
+            page.cleanup();
+          } catch {}
+
+          if (cancelled) break;
+
+          if (pagesRef.current) {
+            pagesRef.current.appendChild(canvas);
+          }
+
+          if (pageNum === 1) {
+            setLoading(false);
+          }
+        }
+
+        if (!cancelled) {
+          setLoading(false);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        console.error('[ZIP PDF Preview Error]', err);
+        setRenderError(true);
+        setLoading(false);
+      }
+    };
+
+    renderAllPages();
+
+    return () => {
+      cancelled = true;
+      try {
+        if (loadingTask && typeof loadingTask.destroy === 'function') {
+          loadingTask.destroy().catch(() => {});
+        }
+      } catch {}
+      try {
+        if (pdfDoc && typeof pdfDoc.destroy === 'function') {
+          pdfDoc.destroy().catch(() => {});
+        }
+      } catch {}
+      try {
+        if (pagesRef.current) {
+          pagesRef.current.replaceChildren();
+        }
+      } catch {}
+    };
+  }, [pdfBytes, fileName]);
+
+  const handleScroll = () => {
+    const scrollEl = scrollRef.current;
+    const pagesEl = pagesRef.current;
+    if (!scrollEl || !pagesEl || numPages <= 1) return;
+
+    const canvases = pagesEl.children;
+    if (!canvases || canvases.length === 0) return;
+
+    const viewportCenter = scrollEl.scrollTop + scrollEl.clientHeight * 0.35;
+    let activePage = 1;
+    for (let i = 0; i < canvases.length; i += 1) {
+      if (canvases[i].offsetTop <= viewportCenter) {
+        activePage = i + 1;
+      } else {
+        break;
+      }
+    }
+    if (activePage !== currentPage) {
+      setCurrentPage(activePage);
+    }
+  };
+
+  return (
+    <div className="relative w-full h-full flex flex-col items-center justify-center overflow-hidden rounded-lg bg-neutral-950">
+      {loading && !renderError && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center text-neutral-300 gap-2 z-20 pointer-events-none">
+          <Loader2 className="w-7 h-7 animate-spin text-emerald-400" />
+          <span className="text-xs font-medium">Rendering PDF pages...</span>
+        </div>
+      )}
+
+      {renderError ? (
+        <div className="flex flex-col items-center justify-center text-center gap-3 p-6 text-neutral-300 max-w-sm">
+          <AlertTriangle className="w-9 h-9 text-amber-400" />
+          <p className="text-sm font-medium text-neutral-100">Could not render PDF preview</p>
+          <p className="text-xs text-neutral-400 break-words">
+            {fileName ? `Use Download to open "${fileName}" locally.` : 'Use Download to open this PDF locally.'}
+          </p>
+          {typeof onDownload === 'function' && (
+            <button
+              type="button"
+              onClick={onDownload}
+              className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white text-neutral-900 text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download PDF</span>
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          <div
+            ref={scrollRef}
+            onScroll={handleScroll}
+            className="w-full h-full overflow-y-auto px-2 sm:px-3 py-3"
+          >
+            <div ref={pagesRef} className="w-full max-w-[760px] mx-auto flex flex-col items-center space-y-3" />
+          </div>
+
+          {numPages > 0 && !loading && (
+            <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-full bg-black/75 text-white text-xs font-medium tabular-nums backdrop-blur-sm border border-white/10 shadow-lg">
+              Page {currentPage} / {numPages}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize, onDownloadFull }) {
@@ -377,6 +586,30 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
 
     setBusyPath(item.path);
     try {
+      if (PREVIEWABLE_PDF_EXTS.has(item.ext)) {
+        const declaredSize = Number(item.entry?._data?.uncompressedSize || 0);
+        if (declaredSize > INNER_ENTRY_MAX_BYTES) {
+          toast?.error?.('This file exceeds 100 MB uncompressed. Download the full ZIP to extract it.');
+          return;
+        }
+        const rawBytes = await item.entry.async('uint8array');
+        if (!rawBytes || rawBytes.byteLength > INNER_ENTRY_MAX_BYTES) {
+          toast?.error?.('This file exceeds 100 MB uncompressed. Download the full ZIP to extract it.');
+          return;
+        }
+        revokeInnerObjectUrl();
+        setActiveInnerPreview({
+          path: item.displayPath,
+          name: item.baseName,
+          ext: item.ext,
+          objectUrl: null,
+          textContent: null,
+          pdfBytes: new Uint8Array(rawBytes),
+          item,
+        });
+        return;
+      }
+
       const rawBlob = await extractSafeEntryBlob(item.entry);
       if (!rawBlob) return;
 
@@ -398,6 +631,7 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
         ext: item.ext,
         objectUrl,
         textContent,
+        pdfBytes: null,
         item,
       });
     } catch (err) {
@@ -559,8 +793,8 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
               className="max-w-full max-h-full object-contain rounded-lg shadow-sm"
             />
           ) : isPdf ? (
-            <MobilePdfViewer
-              url={activeInnerPreview.objectUrl}
+            <ZipPdfCanvasViewer
+              pdfBytes={activeInnerPreview.pdfBytes}
               fileName={activeInnerPreview.name}
               onDownload={
                 activeInnerPreview.item
