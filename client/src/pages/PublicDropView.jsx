@@ -64,6 +64,14 @@ function formatExpiry(dateVal) {
   }
 }
 
+function formatSpeed(bytesPerSec) {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '';
+  if (bytesPerSec >= 1024 * 1024) {
+    return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+  }
+  return `${Math.max(1, Math.round(bytesPerSec / 1024))} KB/s`;
+}
+
 function readStoredDropPin(token) {
   if (!token) return '';
   try {
@@ -99,10 +107,63 @@ export default function PublicDropView() {
   const [isDragging, setIsDragging] = useState(false);
   const [dropNotice, setDropNotice] = useState('');
   const [items, setItems] = useState([]);
+  const [globalSpeed, setGlobalSpeed] = useState('');
   const itemsRef = useRef([]);
   const activeCountRef = useRef(0);
+  const speedSamplesRef = useRef([]);
+  const emaSpeedRef = useRef(0);
   const fileInputRef = useRef(null);
   const mountedRef = useRef(true);
+
+  const hasUploading = items.some((it) => it.status === 'uploading');
+
+  useEffect(() => {
+    if (!hasUploading) {
+      setGlobalSpeed('');
+      speedSamplesRef.current = [];
+      emaSpeedRef.current = 0;
+      return undefined;
+    }
+
+    const tickSpeed = () => {
+      const now = Date.now();
+      const activeItems = (itemsRef.current || []).filter((it) => it.status === 'uploading');
+      if (activeItems.length === 0) {
+        setGlobalSpeed('');
+        speedSamplesRef.current = [];
+        emaSpeedRef.current = 0;
+        return;
+      }
+
+      const totalUploadedBytes = activeItems.reduce(
+        (sum, it) => sum + (Number(it.uploadedBytes) || 0),
+        0
+      );
+      const samples = speedSamplesRef.current.filter((s) => now - s.time <= 2000);
+      if (samples.length > 0 && totalUploadedBytes < samples[0].bytes) {
+        speedSamplesRef.current = [{ time: now, bytes: totalUploadedBytes }];
+        return;
+      }
+      samples.push({ time: now, bytes: totalUploadedBytes });
+      speedSamplesRef.current = samples;
+
+      const oldest = samples[0];
+      const deltaSec = (now - oldest.time) / 1000;
+      const deltaBytes = Math.max(0, totalUploadedBytes - oldest.bytes);
+      if (deltaSec >= 0.4 && deltaBytes > 0) {
+        const instantSpeed = deltaBytes / deltaSec;
+        emaSpeedRef.current =
+          emaSpeedRef.current > 0
+            ? 0.35 * instantSpeed + 0.65 * emaSpeedRef.current
+            : instantSpeed;
+        setGlobalSpeed(formatSpeed(emaSpeedRef.current));
+      }
+    };
+
+    tickSpeed();
+    const intervalId = setInterval(tickSpeed, 500);
+    return () => clearInterval(intervalId);
+  }, [hasUploading]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -237,7 +298,7 @@ export default function PublicDropView() {
       };
 
       try {
-        setItemPatch({ status: 'hashing', progress: 0, error: null });
+        setItemPatch({ status: 'hashing', progress: 0, uploadedBytes: 0, speed: '', error: null });
         const isMediaFile =
           Boolean(file.type?.startsWith('image/') || file.type?.startsWith('video/')) ||
           DROP_MEDIA_EXT_REGEX.test(file.name || '');
@@ -271,7 +332,7 @@ export default function PublicDropView() {
           throw new Error(ticketData?.error || 'Failed to prepare upload');
         }
 
-        setItemPatch({ status: 'uploading', progress: 1 });
+        setItemPatch({ status: 'uploading', progress: 1, uploadedBytes: 0, speed: '' });
 
         let uploadedThumbnailKey = null;
         const thumbUploadPromise =
@@ -297,6 +358,11 @@ export default function PublicDropView() {
                 })
             : Promise.resolve();
 
+        let lastSpeedSampleTime = Date.now();
+        let lastSpeedSampleBytes = 0;
+        let itemEmaSpeed = 0;
+        let currentItemSpeed = '';
+
         await Promise.all([
           thumbUploadPromise,
           s3DropAxios.put(ticketData.presignedUrl, file, {
@@ -311,14 +377,36 @@ export default function PublicDropView() {
               },
             ],
             onUploadProgress: (evt) => {
-              if (!mountedRef.current || !evt.total) return;
-              const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
-              setItemPatch({ status: 'uploading', progress: pct });
+              if (!mountedRef.current) return;
+              const loaded = Number(evt.loaded) || 0;
+              const total = Number(evt.total) || file.size || 0;
+              const pct = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 0;
+
+              const now = Date.now();
+              const deltaMs = now - lastSpeedSampleTime;
+              if (deltaMs >= 400) {
+                const deltaBytes = Math.max(0, loaded - lastSpeedSampleBytes);
+                if (deltaBytes > 0) {
+                  const instantRate = deltaBytes / (deltaMs / 1000);
+                  itemEmaSpeed =
+                    itemEmaSpeed > 0 ? 0.4 * instantRate + 0.6 * itemEmaSpeed : instantRate;
+                  currentItemSpeed = formatSpeed(itemEmaSpeed);
+                }
+                lastSpeedSampleTime = now;
+                lastSpeedSampleBytes = loaded;
+              }
+
+              setItemPatch({
+                status: 'uploading',
+                progress: pct,
+                uploadedBytes: Math.min(loaded, file.size || loaded),
+                ...(currentItemSpeed ? { speed: currentItemSpeed } : {}),
+              });
             },
           }),
         ]);
 
-        setItemPatch({ status: 'scanning', progress: 98 });
+        setItemPatch({ status: 'scanning', progress: 98, uploadedBytes: file.size || 0, speed: '' });
 
         const finRes = await fetch(
           `${API_BASE_URL}/api/drops/public/${encodeURIComponent(token)}/finalize-upload`,
@@ -424,6 +512,8 @@ export default function PublicDropView() {
         file,
         name: file.name,
         size: file.size,
+        uploadedBytes: 0,
+        speed: '',
         status: 'queued',
         progress: 0,
         error: null,
@@ -441,7 +531,11 @@ export default function PublicDropView() {
 
   const handleRetryItem = (id) => {
     updateItems((prev) =>
-      prev.map((it) => (it.id === id ? { ...it, status: 'queued', progress: 0, error: null } : it))
+      prev.map((it) =>
+        it.id === id
+          ? { ...it, status: 'queued', progress: 0, uploadedBytes: 0, speed: '', error: null }
+          : it
+      )
     );
   };
 
@@ -653,9 +747,16 @@ export default function PublicDropView() {
               {/* Upload Progress / Delivery List */}
               {items.length > 0 && (
                 <div className="space-y-2.5">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
-                    Uploads ({items.length})
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
+                      Uploads ({items.length})
+                    </h2>
+                    {globalSpeed && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0">
+                        {globalSpeed}
+                      </span>
+                    )}
+                  </div>
                   <div className="rounded-xl border border-neutral-800 bg-[#0d0d0f] divide-y divide-neutral-800/80 overflow-hidden max-h-72 overflow-y-auto">
                     {items.map((item) => (
                       <div key={item.id} className="px-4 py-3 space-y-2">
@@ -666,9 +767,15 @@ export default function PublicDropView() {
                               <p className="text-xs sm:text-sm font-medium text-neutral-100 truncate" title={item.name}>
                                 {item.name}
                               </p>
-                              <p className="text-[11px] text-neutral-400">
-                                {formatBytes(item.size)}
-                                {item.error ? ` • ${item.error}` : ''}
+                              <p className="text-[11px] text-neutral-400 tabular-nums truncate">
+                                {item.status === 'uploading'
+                                  ? `${formatBytes(item.uploadedBytes || 0)} / ${formatBytes(item.size)}${item.speed ? ` • ${item.speed}` : ''}`
+                                  : (
+                                    <>
+                                      {formatBytes(item.size)}
+                                      {item.error ? ` • ${item.error}` : ''}
+                                    </>
+                                  )}
                               </p>
                             </div>
                           </div>
