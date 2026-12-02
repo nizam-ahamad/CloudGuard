@@ -30,6 +30,7 @@ import LandingPage from './pages/LandingPage';
 import AuthPage from './pages/AuthPage';
 import PrivacyPolicy from './pages/PrivacyPolicy';
 import TermsOfService from './pages/TermsOfService';
+import SecurityTrust from './pages/SecurityTrust';
 import Pricing from './pages/Pricing';
 import RefundPolicy from './pages/RefundPolicy';
 import ContactUs from './pages/ContactUs';
@@ -4733,6 +4734,7 @@ function AppContent() {
           <Route path="/register" element={<AuthPage />} />
           <Route path="/signup" element={<AuthPage />} />
           <Route path="/pricing" element={<Pricing />} />
+          <Route path="/security" element={<SecurityTrust />} />
           <Route path="/privacy" element={<PrivacyPolicy />} />
           <Route path="/privacy-policy" element={<Navigate to="/privacy" replace />} />
           <Route path="/terms" element={<TermsOfService />} />
@@ -4928,56 +4930,70 @@ function AppContent() {
           <SidebarUpgradeCard user={user} isCollapsed={isCollapsed} />
         </div>
 
-        {/* Smart Storage Cleaner Trigger */}
-        <div className="px-3 pb-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setIsSidebarOpen(false);
-              setIsCleanerOpen(true);
-            }}
-            title={isCollapsed ? 'Clean Up Storage' : undefined}
-            className="group relative w-full h-10 flex items-center px-3.5 rounded-full font-semibold cursor-pointer active:opacity-80 transition-colors duration-200 text-left text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20"
-          >
-            <span className="w-5 h-5 shrink-0 flex items-center justify-center">
-              <Sparkles className="w-4 h-4 shrink-0" />
-            </span>
-            <span
-              className={`font-semibold text-[13px] whitespace-nowrap overflow-hidden transition-[max-width,opacity,transform,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                isCollapsed
-                  ? 'max-w-0 opacity-0 -translate-x-1 ml-0 pointer-events-none'
-                  : 'max-w-[160px] opacity-100 translate-x-0 ml-3'
+        {/* Tools Section (Matches Upper Sidebar Tab Pill Styling) */}
+        <div className="px-3 pt-1.5 pb-2 shrink-0">
+          {!isCollapsed && (
+            <div className="px-3.5 mb-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500 select-none">
+              Tools
+            </div>
+          )}
+          <div className="flex flex-col gap-0.5">
+            {/* Smart Storage Cleaner Trigger */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsSidebarOpen(false);
+                setIsCleanerOpen(true);
+              }}
+              title={isCollapsed ? 'Clean Up Storage' : undefined}
+              className={`group relative w-full h-10 flex items-center px-3.5 rounded-full font-semibold cursor-pointer active:opacity-80 transition-colors duration-200 text-left ${
+                isCleanerOpen
+                  ? 'text-secondary bg-surface-container-low dark:bg-[#282a2c] dark:text-[#e3e3e3]'
+                  : 'text-on-surface-variant dark:text-[#c4c7c5] hover:text-on-surface hover:bg-surface-container-high dark:hover:bg-[#333538] dark:hover:text-[#e3e3e3]'
               }`}
             >
-              Clean Up Storage
-            </span>
-          </button>
-        </div>
+              <span className="w-5 h-5 shrink-0 flex items-center justify-center">
+                <Sparkles className="w-4 h-4 shrink-0 text-emerald-500 dark:text-emerald-400" />
+              </span>
+              <span
+                className={`font-semibold text-[13px] sm:text-sm whitespace-nowrap overflow-hidden transition-[max-width,opacity,transform,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  isCollapsed
+                    ? 'max-w-0 opacity-0 -translate-x-1 ml-0 pointer-events-none'
+                    : 'max-w-[160px] opacity-100 translate-x-0 ml-3'
+                }`}
+              >
+                Clean Up Storage
+              </span>
+            </button>
 
-        {/* Request Files Trigger */}
-        <div className="px-3 pb-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setIsSidebarOpen(false);
-              setRequestFilesModalState({ isOpen: true, folder: null });
-            }}
-            title={isCollapsed ? 'Request Files' : undefined}
-            className="group relative w-full h-10 flex items-center px-3.5 rounded-full font-semibold cursor-pointer active:opacity-80 transition-colors duration-200 text-left text-neutral-600 dark:text-neutral-300 bg-neutral-100/80 dark:bg-neutral-800/60 hover:bg-neutral-200/70 dark:hover:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700/60"
-          >
-            <span className="w-5 h-5 shrink-0 flex items-center justify-center">
-              <FolderUp className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            </span>
-            <span
-              className={`font-semibold text-[13px] whitespace-nowrap overflow-hidden transition-[max-width,opacity,transform,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                isCollapsed
-                  ? 'max-w-0 opacity-0 -translate-x-1 ml-0 pointer-events-none'
-                  : 'max-w-[160px] opacity-100 translate-x-0 ml-3'
+            {/* Request Files Trigger */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsSidebarOpen(false);
+                setRequestFilesModalState({ isOpen: true, folder: null });
+              }}
+              title={isCollapsed ? 'Request Files' : undefined}
+              className={`group relative w-full h-10 flex items-center px-3.5 rounded-full font-semibold cursor-pointer active:opacity-80 transition-colors duration-200 text-left ${
+                requestFilesModalState.isOpen
+                  ? 'text-secondary bg-surface-container-low dark:bg-[#282a2c] dark:text-[#e3e3e3]'
+                  : 'text-on-surface-variant dark:text-[#c4c7c5] hover:text-on-surface hover:bg-surface-container-high dark:hover:bg-[#333538] dark:hover:text-[#e3e3e3]'
               }`}
             >
-              Request Files
-            </span>
-          </button>
+              <span className="w-5 h-5 shrink-0 flex items-center justify-center">
+                <FolderUp className="w-4 h-4 shrink-0" />
+              </span>
+              <span
+                className={`font-semibold text-[13px] sm:text-sm whitespace-nowrap overflow-hidden transition-[max-width,opacity,transform,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  isCollapsed
+                    ? 'max-w-0 opacity-0 -translate-x-1 ml-0 pointer-events-none'
+                    : 'max-w-[160px] opacity-100 translate-x-0 ml-3'
+                }`}
+              >
+                Request Files
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Footer Navigation */}
@@ -7756,6 +7772,7 @@ function AppContent() {
         <Route path="/dashboard" element={dashboardContent} />
         <Route path="/dashboard/photos" element={dashboardContent} />
         <Route path="/pricing" element={<Pricing />} />
+        <Route path="/security" element={<SecurityTrust />} />
         <Route path="/privacy" element={<PrivacyPolicy />} />
         <Route path="/privacy-policy" element={<Navigate to="/privacy" replace />} />
         <Route path="/terms" element={<TermsOfService />} />

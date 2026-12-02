@@ -2,7 +2,6 @@ const express = require('express');
 const mongoose = require('mongoose');
 const axios = require('axios');
 const crypto = require('crypto');
-const PDFDocument = require('pdfkit');
 const auth = require('../middleware/auth');
 const User = require('../models/User');
 const Payment = require('../models/Payment');
@@ -1072,20 +1071,225 @@ router.get('/invoices', auth, async (req, res) => {
   }
 });
 
-/**
- * Helper to sanitize non-ASCII glyphs for PDFKit standard Helvetica (WinAnsi encoding)
- */
-function sanitizePdfText(str) {
-  if (!str) return '';
-  return String(str)
-    .replace(/[—–]/g, '-')
-    .replace(/Δ/g, 'Delta')
+function normalizePdfPlainText(value) {
+  return String(value ?? '')
     .replace(/₹/g, 'INR ')
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[^\x00-\x7F]/g, ' ')
+    .replace(/[–—]/g, '-')
+    .replace(/[^\x20-\x7E]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * Escape PDF literal strings cleanly once at stream emission time so byte offsets stay exact.
+ */
+function escapePdfText(value) {
+  return String(value ?? '')
+    .replace(/₹/g, 'INR ')
+    .replace(/[–—]/g, '-')
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
+}
+
+/**
+ * Word-wrap text on word boundaries to fit within maxChars per PDF column line.
+ */
+function wrapPdfLines(text, maxChars = 36) {
+  const clean = normalizePdfPlainText(text);
+  if (!clean) return [''];
+
+  const words = clean.split(' ');
+  const lines = [];
+  let current = '';
+
+  for (const word of words) {
+    if (!current) {
+      if (word.length <= maxChars) {
+        current = word;
+      } else {
+        for (let i = 0; i < word.length; i += maxChars) {
+          const chunk = word.slice(i, i + maxChars);
+          if (chunk.length === maxChars && i + maxChars < word.length) {
+            lines.push(chunk);
+          } else {
+            current = chunk;
+          }
+        }
+      }
+    } else if (current.length + 1 + word.length <= maxChars) {
+      current = `${current} ${word}`;
+    } else {
+      lines.push(current);
+      if (word.length <= maxChars) {
+        current = word;
+      } else {
+        current = '';
+        for (let i = 0; i < word.length; i += maxChars) {
+          const chunk = word.slice(i, i + maxChars);
+          if (i + maxChars < word.length) {
+            lines.push(chunk);
+          } else {
+            current = chunk;
+          }
+        }
+      }
+    }
+  }
+  if (current) lines.push(current);
+  return lines.length > 0 ? lines : [''];
+}
+
+/**
+ * Build a zero-dependency A4 PDF 1.4 binary receipt Buffer with exact byte xref offsets.
+ */
+function buildInvoicePdfBuffer(payment) {
+  const invoiceDate = new Date(payment.createdAt || Date.now()).toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+  const periodStart = payment.periodStart
+    ? new Date(payment.periodStart).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+    : invoiceDate;
+  const periodEnd = payment.periodEnd
+    ? new Date(payment.periodEnd).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+    : 'N/A';
+
+  const invoiceNo = String(payment.invoiceNumber || 'N/A');
+  const orderId = String(payment.orderId || 'N/A');
+  const customerName = String(payment.customerDetails?.name || payment.userId?.name || 'Subscriber');
+  const customerEmail = String(payment.customerDetails?.email || payment.userId?.email || 'N/A');
+  const periodText = `${periodStart} - ${periodEnd}`;
+
+  let planTitle = String(payment.planName || 'CloudGuard Storage');
+  if (payment.storageGB && !new RegExp(`\\b${payment.storageGB}\\s*GB\\b`, 'i').test(planTitle)) {
+    planTitle = `${planTitle} (${payment.storageGB} GB)`;
+  }
+  planTitle = planTitle.replace(/(\(\s*\d+\s*GB\s*\))\s*\1+/gi, '$1').trim();
+  const wrappedPlanLines = wrapPdfLines(planTitle, 36);
+  const amountFormatted = Number(payment.amount || 0).toFixed(2);
+
+  const ops = [];
+  const addText = (font, size, x, y, text, rgb = '0.06 0.09 0.16') => {
+    ops.push(`BT /${font} ${size} Tf ${rgb} rg 1 0 0 1 ${x} ${y} Tm (${escapePdfText(text)}) Tj ET`);
+  };
+  const addLine = (x1, y1, x2, y2, width = 1, rgb = '0.80 0.84 0.88') => {
+    ops.push(`${width} w ${rgb} RG ${x1} ${y1} m ${x2} ${y2} l S`);
+  };
+  const addRectFill = (x, y, w, h, rgb) => {
+    ops.push(`${rgb} rg ${x} ${y} ${w} ${h} re f`);
+  };
+
+  // Header
+  addText('F2', 22, 45, 785, 'CloudGuard', '0.06 0.09 0.16');
+  addRectFill(45, 756, 170, 18, '0.88 0.95 1.00');
+  addText('F2', 8.5, 53, 762, 'OFFICIAL PAYMENT RECEIPT', '0.01 0.41 0.63');
+
+  addText('F2', 9.5, 365, 792, `Invoice No: ${invoiceNo}`, '0.06 0.09 0.16');
+  addText('F1', 9, 365, 777, `Date: ${invoiceDate}`, '0.20 0.25 0.33');
+  addText('F1', 8.5, 365, 762, `Order ID: ${orderId}`, '0.39 0.45 0.55');
+  addText('F2', 9, 365, 747, 'Status: PAID', '0.09 0.64 0.29');
+
+  addLine(45, 735, 550, 735, 1.5, '0.06 0.09 0.16');
+
+  // Supplier Column (Left)
+  addText('F2', 9, 45, 712, 'SOLD BY (SUPPLIER)', '0.39 0.45 0.55');
+  addText('F2', 9.5, 45, 696, 'CloudGuard (Proprietor: Nizam Ahamad)', '0.06 0.09 0.16');
+  addText('F1', 8.5, 45, 682, 'House No. 120, Main Market, Ward No. 3,', '0.20 0.25 0.33');
+  addText('F1', 8.5, 45, 669, 'Shaktifarm, Udham Singh Nagar, Uttarakhand - 263151, India', '0.20 0.25 0.33');
+  addText('F1', 8.5, 45, 655, 'Udyam Reg: UDYAM-UK-12-0107479', '0.20 0.25 0.33');
+  addText('F1', 8.5, 45, 641, 'Tax Status: GST Exempt (Under Threshold)', '0.20 0.25 0.33');
+
+  // Customer Column (Right)
+  addText('F2', 9, 330, 712, 'BILLED TO (CUSTOMER)', '0.39 0.45 0.55');
+  addText('F2', 9.5, 330, 696, customerName, '0.06 0.09 0.16');
+  addText('F1', 8.5, 330, 682, `Email: ${customerEmail}`, '0.20 0.25 0.33');
+  addText('F1', 8.5, 330, 668, 'Country: India', '0.20 0.25 0.33');
+  addText('F1', 8.5, 330, 654, 'Payment Gateway: Cashfree Payments', '0.20 0.25 0.33');
+
+  // Line Item Table Header
+  addRectFill(45, 588, 505, 22, '0.95 0.96 0.98');
+  addLine(45, 588, 550, 588, 1, '0.80 0.84 0.88');
+  addText('F2', 8.5, 52, 596, 'Description', '0.20 0.25 0.33');
+  addText('F2', 8.5, 290, 596, 'SAC Code', '0.20 0.25 0.33');
+  addText('F2', 8.5, 355, 596, 'Billing Period', '0.20 0.25 0.33');
+  addText('F2', 8.5, 475, 596, 'Amount', '0.20 0.25 0.33');
+
+  // Line Item Row (dynamically wraps long descriptions)
+  const firstRowY = 568;
+  const lineHeight = 14;
+  wrappedPlanLines.forEach((lineText, idx) => {
+    addText('F2', 9.5, 52, firstRowY - idx * lineHeight, lineText, '0.06 0.09 0.16');
+  });
+  const lastTitleY = firstRowY - (wrappedPlanLines.length - 1) * lineHeight;
+  const subtitleY = lastTitleY - lineHeight;
+  addText('F1', 8, 52, subtitleY, 'Cloud storage quota and AI malware threat inspection', '0.39 0.45 0.55');
+
+  addText('F1', 9, 295, firstRowY, '998315', '0.20 0.25 0.33');
+  addText('F1', 8.5, 355, firstRowY, periodText, '0.20 0.25 0.33');
+  addText('F2', 9.5, 475, firstRowY, `INR ${amountFormatted}`, '0.06 0.09 0.16');
+
+  const rowBottomY = subtitleY - 14;
+  addLine(45, rowBottomY, 550, rowBottomY, 0.75, '0.89 0.91 0.94');
+
+  // Totals (anchored dynamically below rowBottomY)
+  const subtotalY = rowBottomY - 26;
+  const taxY = subtotalY - 16;
+  const totalsDividerY = taxY - 10;
+  const totalPaidY = totalsDividerY - 18;
+
+  addText('F1', 9, 345, subtotalY, 'Subtotal:', '0.39 0.45 0.55');
+  addText('F1', 9, 475, subtotalY, `INR ${amountFormatted}`, '0.06 0.09 0.16');
+  addText('F1', 9, 345, taxY, 'Tax (GST Exempt):', '0.39 0.45 0.55');
+  addText('F1', 9, 475, taxY, 'INR 0.00', '0.06 0.09 0.16');
+  addLine(345, totalsDividerY, 550, totalsDividerY, 1.5, '0.06 0.09 0.16');
+  addText('F2', 10.5, 345, totalPaidY, 'Total Paid:', '0.06 0.09 0.16');
+  addText('F2', 10.5, 475, totalPaidY, `INR ${amountFormatted}`, '0.06 0.09 0.16');
+
+  // Footer
+  const footerDividerY = totalPaidY - 38;
+  const termsTitleY = footerDividerY - 16;
+  addLine(45, footerDividerY, 550, footerDividerY, 0.75, '0.89 0.91 0.94');
+  addText('F2', 8.5, 45, termsTitleY, 'Terms & Notes:', '0.28 0.33 0.41');
+  addText('F1', 8, 45, termsTitleY - 15, '- Electronically generated official payment receipt. No physical signature required.', '0.39 0.45 0.55');
+  addText('F1', 8, 45, termsTitleY - 28, '- Payment verified and settled via Cashfree Payments.', '0.39 0.45 0.55');
+  addText('F1', 8, 45, termsTitleY - 41, '- For billing or support queries, contact support@cloudguard.site.', '0.39 0.45 0.55');
+
+  const streamContent = ops.join('\n');
+  const streamByteLen = Buffer.byteLength(streamContent, 'utf8');
+
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n',
+    `6 0 obj\n<< /Length ${streamByteLen} >>\nstream\n${streamContent}\nendstream\nendobj\n`,
+  ];
+
+  const header = '%PDF-1.4\n';
+  const chunks = [Buffer.from(header, 'utf8')];
+  let byteOffset = chunks[0].length;
+  const offsets = [];
+
+  for (const objStr of objects) {
+    offsets.push(byteOffset);
+    const objBuf = Buffer.from(objStr, 'utf8');
+    chunks.push(objBuf);
+    byteOffset += objBuf.length;
+  }
+
+  const xrefOffset = byteOffset;
+  let xrefStr = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) {
+    xrefStr += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  }
+  xrefStr += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  chunks.push(Buffer.from(xrefStr, 'utf8'));
+
+  return Buffer.concat(chunks);
 }
 
 /**
@@ -1152,191 +1356,13 @@ router.get('/invoice/:orderId', auth, async (req, res) => {
       await payment.save();
     }
 
-    const invoiceDate = new Date(payment.createdAt).toLocaleDateString('en-IN', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric'
-    });
-    const periodStart = payment.periodStart
-      ? new Date(payment.periodStart).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
-      : invoiceDate;
-    const periodEnd = payment.periodEnd
-      ? new Date(payment.periodEnd).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
-      : 'N/A';
-    const periodText = sanitizePdfText(`${periodStart} - ${periodEnd}`);
-
-    const customerName = sanitizePdfText(payment.customerDetails?.name || payment.userId?.name || 'Subscriber');
-    const customerEmail = sanitizePdfText(payment.customerDetails?.email || payment.userId?.email || 'N/A');
-
-    // Plan name formatting, sanitization, and deduplication
-    let cleanPlanTitle = sanitizePdfText(payment.planName || 'CloudGuard Storage');
-    const storageSuffix = payment.storageGB ? `${payment.storageGB} GB` : '';
-    if (storageSuffix) {
-      const hasStorage = new RegExp(`\\b${payment.storageGB}\\s*GB\\b`, 'i').test(cleanPlanTitle);
-      if (!hasStorage) {
-        cleanPlanTitle = `${cleanPlanTitle} (${storageSuffix})`;
-      }
-    }
-    // Strip duplicate (XX GB) suffix if repeated
-    cleanPlanTitle = cleanPlanTitle.replace(/(\(\s*\d+\s*GB\s*\))\s*\1+/gi, '$1').trim();
-
-    const amountVal = typeof payment.amount === 'number' ? payment.amount : Number(payment.amount || 0);
-    const amountFormatted = amountVal.toFixed(2);
-
-    const safeFilename = `${payment.invoiceNumber || orderId}.pdf`;
+    const safeName = String(payment.invoiceNumber || payment.orderId || orderId).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const pdfBuffer = buildInvoicePdfBuffer(payment);
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
-
-    const doc = new PDFDocument({ size: 'A4', margin: 45 });
-    doc.pipe(res);
-
-    const leftMargin = 45;
-    const rightMargin = 550;
-    const pageWidth = rightMargin - leftMargin; // 505pt
-
-    // --- HEADER ---
-    doc.fontSize(22).font('Helvetica-Bold').fillColor('#0f172a').text('CloudGuard', leftMargin, 40);
-
-    // Badge below logo
-    const badgeY = 68;
-    doc.roundedRect(leftMargin, badgeY, 195, 18, 4).fillAndStroke('#e0f2fe', '#bae6fd');
-    doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#0369a1').text('BILL OF SUPPLY / OFFICIAL RECEIPT', leftMargin + 8, badgeY + 4.5);
-
-    // Invoice Details Top Right
-    doc.fontSize(9.5).font('Helvetica-Bold').fillColor('#0f172a').text(`Invoice No: ${sanitizePdfText(payment.invoiceNumber) || 'N/A'}`, leftMargin, 40, { align: 'right', width: pageWidth });
-    doc.fontSize(9).font('Helvetica').fillColor('#334155').text(`Date: ${invoiceDate}`, leftMargin, 55, { align: 'right', width: pageWidth });
-    doc.fontSize(8.5).font('Helvetica').fillColor('#64748b').text(`Order ID: ${sanitizePdfText(payment.orderId)}`, leftMargin, 70, { align: 'right', width: pageWidth });
-
-    // Header Divider
-    const dividerY = 100;
-    doc.moveTo(leftMargin, dividerY).lineTo(rightMargin, dividerY).lineWidth(1.5).strokeColor('#0f172a').stroke();
-
-    // --- TWO-COLUMN DETAILS ---
-    const detailsY = 115;
-
-    // Left Column: Supplier (x = 45, width = 245)
-    doc.fontSize(9).font('Helvetica-Bold').fillColor('#64748b').text('SOLD BY (SUPPLIER)', leftMargin, detailsY);
-    let currY = detailsY + 14;
-
-    doc.fontSize(9.5).font('Helvetica-Bold').fillColor('#0f172a').text('CloudGuard', leftMargin, currY, { continued: true });
-    doc.font('Helvetica').fillColor('#334155').text(' (Proprietor: Nizam Ahamad)');
-    currY += 13;
-
-    doc.fontSize(9).font('Helvetica').fillColor('#334155');
-    doc.text('House No. 120, Main Market, Ward No. 2', leftMargin, currY, { width: 245 });
-    currY += 12;
-    doc.text('Shaktifarm, Udham Singh Nagar', leftMargin, currY, { width: 245 });
-    currY += 12;
-    doc.text('Uttarakhand - 263151, India', leftMargin, currY, { width: 245 });
-    currY += 12;
-    doc.font('Helvetica-Bold').text('Udyam Reg: ', leftMargin, currY, { continued: true });
-    doc.font('Helvetica').text('UDYAM-UK-12-0107479');
-    currY += 12;
-    doc.font('Helvetica-Bold').text('GSTIN: ', leftMargin, currY, { continued: true });
-    doc.font('Helvetica').text('Exempted (Under Threshold)');
-
-    // Right Column: Customer (x = 310, width = 240)
-    const rightColX = 310;
-    doc.fontSize(9).font('Helvetica-Bold').fillColor('#64748b').text('BILLED TO (CUSTOMER)', rightColX, detailsY);
-    let rCurrY = detailsY + 14;
-
-    doc.fontSize(10).font('Helvetica-Bold').fillColor('#0f172a').text(customerName, rightColX, rCurrY, { width: 240 });
-    rCurrY += 14;
-
-    doc.fontSize(9).font('Helvetica').fillColor('#334155');
-    doc.text(`Email: ${customerEmail}`, rightColX, rCurrY, { width: 240 });
-    rCurrY += 13;
-    doc.text('Country: India', rightColX, rCurrY, { width: 240 });
-    rCurrY += 13;
-
-    doc.font('Helvetica-Bold').text('Status: ', rightColX, rCurrY, { continued: true });
-    doc.font('Helvetica-Bold').fillColor('#16a34a').text('PAID (Cashfree Gateway)');
-
-    // --- LINE-ITEM TABLE ---
-    const tableTop = 230;
-    const tableHeaderH = 22;
-
-    // Header background fill (x = 45 to 550, width = 505)
-    doc.rect(leftMargin, tableTop, pageWidth, tableHeaderH).fillColor('#f1f5f9').fill();
-    doc.moveTo(leftMargin, tableTop + tableHeaderH).lineTo(rightMargin, tableTop + tableHeaderH).lineWidth(1).strokeColor('#cbd5e1').stroke();
-
-    // Column Headers
-    doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#334155');
-    doc.text('Description', 50, tableTop + 6, { width: 235, align: 'left' });
-    doc.text('SAC Code', 292, tableTop + 6, { width: 60, align: 'center' });
-    doc.text('Billing Period', 358, tableTop + 6, { width: 105, align: 'center' });
-    doc.text('Amount (INR)', 468, tableTop + 6, { width: 77, align: 'right' });
-
-    // Measure row content height
-    const rowY = tableTop + tableHeaderH + 10;
-    doc.font('Helvetica-Bold').fontSize(9.5);
-    const titleHeight = doc.heightOfString(cleanPlanTitle, { width: 235 });
-
-    const subtitleText = 'Cloud storage quota and automated AI malware threat inspection';
-    doc.font('Helvetica').fontSize(8);
-    const subtitleHeight = doc.heightOfString(subtitleText, { width: 235 });
-
-    const descTotalHeight = titleHeight + 2 + subtitleHeight;
-
-    doc.font('Helvetica').fontSize(8.5);
-    const periodHeight = doc.heightOfString(periodText, { width: 105 });
-
-    const rowHeight = Math.max(descTotalHeight, periodHeight, 24);
-
-    // Render Table Row
-    // Column 1: Description (x = 50, width = 235, align: 'left')
-    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#0f172a').text(cleanPlanTitle, 50, rowY, { width: 235, align: 'left' });
-    doc.font('Helvetica').fontSize(8).fillColor('#64748b').text(subtitleText, 50, rowY + titleHeight + 2, { width: 235, align: 'left' });
-
-    // Column 2: SAC Code (x = 292, width = 60, align: 'center')
-    doc.font('Helvetica').fontSize(9).fillColor('#334155').text('998315', 292, rowY, { width: 60, align: 'center' });
-
-    // Column 3: Billing Period (x = 358, width = 105, align: 'center')
-    doc.font('Helvetica').fontSize(8.5).fillColor('#334155').text(periodText, 358, rowY, { width: 105, align: 'center' });
-
-    // Column 4: Amount (x = 468, width = 77, align: 'right')
-    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#0f172a').text(`INR ${amountFormatted}`, 468, rowY, { width: 77, align: 'right' });
-
-    // Bottom border of item row dynamically below tallest cell + 12
-    const rowBottom = rowY + rowHeight + 12;
-    doc.moveTo(leftMargin, rowBottom).lineTo(rightMargin, rowBottom).lineWidth(0.5).strokeColor('#e2e8f0').stroke();
-
-    // --- TOTALS SECTION ---
-    let totalY = rowBottom + 12;
-    const totalsX = 330;
-    const totalsWidth = 215; // 330 + 215 = 545
-
-    doc.fontSize(9).font('Helvetica').fillColor('#64748b').text('Subtotal:', totalsX, totalY);
-    doc.font('Helvetica').fillColor('#0f172a').text(`INR ${amountFormatted}`, totalsX, totalY, { align: 'right', width: totalsWidth });
-    totalY += 16;
-
-    doc.fontSize(9).font('Helvetica').fillColor('#64748b').text('Taxes (GST Exempt):', totalsX, totalY);
-    doc.font('Helvetica').fillColor('#0f172a').text('INR 0.00', totalsX, totalY, { align: 'right', width: totalsWidth });
-    totalY += 16;
-
-    doc.moveTo(totalsX, totalY).lineTo(545, totalY).lineWidth(1.5).strokeColor('#0f172a').stroke();
-    totalY += 8;
-
-    doc.fontSize(10.5).font('Helvetica-Bold').fillColor('#0f172a').text('Total Paid:', totalsX, totalY);
-    doc.fontSize(10.5).font('Helvetica-Bold').fillColor('#0f172a').text(`INR ${amountFormatted}`, totalsX, totalY, { align: 'right', width: totalsWidth });
-    totalY += 28;
-
-    // --- FOOTER / TERMS & NOTES ---
-    const footerY = Math.max(totalY + 16, 420);
-    doc.moveTo(leftMargin, footerY).lineTo(rightMargin, footerY).lineWidth(0.75).strokeColor('#e2e8f0').stroke();
-
-    doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#475569').text('Terms & Notes:', leftMargin, footerY + 12);
-    doc.fontSize(8).font('Helvetica').fillColor('#64748b').text(
-      '• This is an electronically generated Bill of Supply issued under Section 31(3)(c) of the CGST Act, 2017. No physical signature is required.\n' +
-      '• Payment verified and settled via Cashfree Payments.\n' +
-      '• For billing support or refund queries, contact support@cloudguard.site within 7 days of transaction date.',
-      leftMargin,
-      footerY + 26,
-      { lineGap: 3.5, width: pageWidth }
-    );
-
-    doc.end();
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}.pdf"`);
+    res.setHeader('Content-Length', pdfBuffer.length);
+    return res.send(pdfBuffer);
   } catch (err) {
     console.error('Invoice PDF Generation Error:', err);
     if (!res.headersSent) {

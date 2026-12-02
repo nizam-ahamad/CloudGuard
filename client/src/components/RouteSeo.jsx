@@ -14,6 +14,11 @@ const PUBLIC_SEO_MAP = {
     description:
       'Explore CloudGuard Vault plans: start with a 14-day 5 GB free evaluation trial, or upgrade to Essential (50 GB), Pro (100 GB), or Ultra (200 GB) storage.',
   },
+  '/security': {
+    title: 'Security & Trust | CloudGuard Vault',
+    description:
+      'Learn how CloudGuard protects your files with TLS 1.3 encryption in transit, AES-256 encryption at rest, automated AI malware defense, and DPDP Act, 2023 privacy safeguards.',
+  },
   '/login': {
     title: 'Sign In or Create Account – CloudGuard Vault',
     description:

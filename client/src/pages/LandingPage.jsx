@@ -104,18 +104,18 @@ export default function LandingPage() {
       </div>
 
       {/* Top Navigation Bar */}
-      <nav className="w-full flex items-center justify-between px-8 py-6 border-b border-[#222] bg-black/50 backdrop-blur-md sticky top-0 z-50">
+      <nav className="w-full flex items-center justify-between px-4 sm:px-6 lg:px-8 py-5 sm:py-6 border-b border-[#222] bg-black/50 backdrop-blur-md sticky top-0 z-50">
         <div className="flex items-center gap-2 sm:gap-2.5 cursor-pointer select-none shrink-0">
           <CloudGuardLogo className="w-12 h-12 sm:w-12 sm:h-12 shrink-0 transition-transform active:scale-95" />
           <span className="text-lg sm:text-xl font-bold tracking-tight text-neutral-900 dark:text-white">
             CloudGuard
           </span>
         </div>
-        <div className="flex items-center gap-6">
-          <Link to="/pricing" className="text-xs font-mono uppercase tracking-widest text-slate-300 hover:text-white transition-colors">
+        <div className="ml-auto flex items-center gap-3 sm:gap-5 shrink-0">
+          <Link to="/pricing" className="text-xs font-mono uppercase tracking-widest text-slate-300 hover:text-white transition-colors whitespace-nowrap">
             Pricing
           </Link>
-          <Link to="/login" className="px-6 py-2 text-xs font-mono uppercase tracking-widest text-slate-400 transition-all duration-300 border border-slate-700 rounded hover:border-white hover:text-white hover:bg-white/5">
+          <Link to="/login" className="px-3 py-1.5 sm:px-4 sm:py-2 text-xs font-mono uppercase tracking-widest text-slate-400 transition-all duration-300 border border-slate-700 rounded hover:border-white hover:text-white hover:bg-white/5 whitespace-nowrap">
             LOGIN
           </Link>
         </div>

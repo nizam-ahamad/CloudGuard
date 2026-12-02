@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
-import { Loader2, AlertTriangle, X, Smartphone, Check, Download, ExternalLink, Shield, ShieldCheck, ShieldAlert, KeyRound, Copy, Eye, EyeOff } from 'lucide-react';
+import { Loader2, AlertTriangle, X, Smartphone, Check, Download, Shield, ShieldCheck, ShieldAlert, KeyRound, Copy, Eye, EyeOff } from 'lucide-react';
 import toast, { Toaster } from 'react-hot-toast';
 import PasswordInput from '../PasswordInput';
 import { useToast } from '../context/ToastContext';
@@ -150,7 +150,6 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
   const [displayName, setDisplayName] = useState(user?.name || '');
   const [isUpdatingName, setIsUpdatingName] = useState(false);
   const [nameSaved, setNameSaved] = useState(false);
-  const [downloadingInvoiceOrderId, setDownloadingInvoiceOrderId] = useState(null);
 
   useEffect(() => {
     if (user?.name !== undefined) {
@@ -257,34 +256,11 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
     };
   }, [fetchSubscriptionData]);
 
-  const handleOpenInvoice = async (orderId) => {
-    if (!orderId || downloadingInvoiceOrderId === orderId) return;
-    setDownloadingInvoiceOrderId(orderId);
-    try {
-      const res = await api.get(`/payments/invoice/${encodeURIComponent(orderId)}`, {
-        responseType: 'blob',
-      });
-      const blob = new Blob([res.data], {
-        type: res.headers?.['content-type'] || 'application/pdf',
-      });
-      const blobUrl = URL.createObjectURL(blob);
-      const opened = window.open(blobUrl, '_blank', 'noopener,noreferrer');
-      if (!opened) {
-        const link = document.createElement('a');
-        link.href = blobUrl;
-        link.download = `CloudGuard-Invoice-${orderId}.pdf`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-      }
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-    } catch (err) {
-      console.error('Failed to open invoice PDF:', err);
-      toast.error('Failed to load invoice PDF. Please try again.');
-    } finally {
-      setDownloadingInvoiceOrderId(null);
-    }
-  };
+  const apiBaseUrl = (api?.defaults?.baseURL || import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
+  const getInvoiceDownloadUrl = (orderId) =>
+    apiBaseUrl.endsWith('/api')
+      ? `${apiBaseUrl}/payments/invoice/${encodeURIComponent(orderId)}`
+      : `${apiBaseUrl}/api/payments/invoice/${encodeURIComponent(orderId)}`;
 
   // Sync 2FA state from props or fresh fetch
   useEffect(() => {
@@ -1384,19 +1360,14 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
                       ₹{item.amount}
                     </td>
                     <td className="py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenInvoice(item.orderId)}
-                        disabled={downloadingInvoiceOrderId === item.orderId}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors disabled:opacity-60 cursor-pointer"
+                      <a
+                        href={getInvoiceDownloadUrl(item.orderId)}
+                        download={`${item.invoiceNumber || item.orderId}.pdf`}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
                       >
-                        {downloadingInvoiceOrderId === item.orderId ? (
-                          <Loader2 className="w-3 h-3 mr-0.5 animate-spin" />
-                        ) : (
-                          <ExternalLink className="w-3 h-3 mr-0.5" />
-                        )}
-                        <span>{downloadingInvoiceOrderId === item.orderId ? 'Opening...' : 'View / PDF'}</span>
-                      </button>
+                        <Download className="w-3.5 h-3.5" />
+                        Download
+                      </a>
                     </td>
                   </tr>
                 ))}

@@ -10,6 +10,9 @@ export default function Footer() {
           <Link className="hover:text-neutral-900 dark:hover:text-white transition-colors" to="/pricing">Pricing</Link>
           <span className="hidden sm:inline text-neutral-300 dark:text-neutral-700">•</span>
 
+          <Link className="hover:text-neutral-900 dark:hover:text-white transition-colors" to="/security">Security &amp; Trust</Link>
+          <span className="hidden sm:inline text-neutral-300 dark:text-neutral-700">•</span>
+
           <Link className="hover:text-neutral-900 dark:hover:text-white transition-colors" to="/terms">Terms of Service</Link>
           <span className="hidden sm:inline text-neutral-300 dark:text-neutral-700">•</span>
 
