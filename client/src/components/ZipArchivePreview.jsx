@@ -17,6 +17,7 @@ import {
 import { useToast } from '../context/ToastContext';
 import { useDownload } from '../context/DownloadContext';
 import { API_BASE_URL } from '../config';
+import MobilePdfViewer from './MobilePdfViewer';
 
 const INNER_ENTRY_MAX_BYTES = 100 * 1024 * 1024; // 100 MB uncompressed safety guard
 const MAX_ARCHIVE_ENTRIES = 1000;
@@ -397,6 +398,7 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
         ext: item.ext,
         objectUrl,
         textContent,
+        item,
       });
     } catch (err) {
       console.warn('[ZipArchivePreview] Inner preview failed:', err);
@@ -518,7 +520,7 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
 
     return (
       <div className="relative z-10 w-full h-[68vh] sm:h-[72vh] flex flex-col bg-white dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 rounded-xl overflow-hidden">
-        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/70 shrink-0">
+        <div className="flex items-center justify-between gap-2.5 px-3.5 py-2.5 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/70 shrink-0">
           <button
             type="button"
             onClick={handleBackToArchive}
@@ -527,12 +529,29 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Back to Archive</span>
           </button>
-          <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300 truncate min-w-0 flex-1 text-right" title={activeInnerPreview.path}>
+          <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300 truncate min-w-0 flex-1 text-center" title={activeInnerPreview.path}>
             {activeInnerPreview.path}
           </span>
+          {activeInnerPreview.item && (
+            <button
+              type="button"
+              onClick={() => handleExtractInnerEntry(activeInnerPreview.item)}
+              disabled={busyPath === activeInnerPreview.item.path}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-xs font-semibold hover:opacity-90 transition-opacity disabled:opacity-60 cursor-pointer shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download</span>
+            </button>
+          )}
         </div>
 
-        <div className="flex-1 min-h-0 p-3 flex items-center justify-center bg-neutral-50/70 dark:bg-neutral-950 overflow-auto">
+        <div
+          className={`flex-1 min-h-0 flex items-center justify-center ${
+            isPdf
+              ? 'p-1 sm:p-2 bg-neutral-950 overflow-hidden'
+              : 'p-3 bg-neutral-50/70 dark:bg-neutral-950 overflow-auto'
+          }`}
+        >
           {isImg ? (
             <img
               src={activeInnerPreview.objectUrl}
@@ -540,10 +559,14 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
               className="max-w-full max-h-full object-contain rounded-lg shadow-sm"
             />
           ) : isPdf ? (
-            <iframe
-              src={activeInnerPreview.objectUrl}
-              title={activeInnerPreview.name}
-              className="w-full h-full border-0 rounded-lg bg-white"
+            <MobilePdfViewer
+              url={activeInnerPreview.objectUrl}
+              fileName={activeInnerPreview.name}
+              onDownload={
+                activeInnerPreview.item
+                  ? () => handleExtractInnerEntry(activeInnerPreview.item)
+                  : undefined
+              }
             />
           ) : (
             <pre className="w-full h-full p-4 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-xs sm:text-sm font-mono text-neutral-800 dark:text-neutral-200 overflow-auto whitespace-pre-wrap break-words">

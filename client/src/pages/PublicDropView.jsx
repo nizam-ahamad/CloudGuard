@@ -17,9 +17,28 @@ import {
 import CloudGuardLogo from '../CloudGuardLogo';
 import { API_BASE_URL } from '../config';
 import { computeFileSHA256 } from '../utils/cryptoHelper';
+import { generateMediaThumbnail } from '../utils/thumbnailHelper';
 
 const MAX_DROP_FILE_BYTES = 500 * 1024 * 1024;
+const DROP_MEDIA_EXT_REGEX = /\.(jpe?g|png|webp|gif|bmp|svg|avif|heic|heif|tiff?|ico|mp4|webm|mov|mkv|m4v|avi)$/i;
 const s3DropAxios = axios.create({ withCredentials: false });
+
+function dataUrlToWebpBlob(dataUrl) {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/webp;base64,')) {
+    return null;
+  }
+  try {
+    const base64 = dataUrl.slice('data:image/webp;base64,'.length);
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: 'image/webp' });
+  } catch {
+    return null;
+  }
+}
 
 function formatBytes(bytes) {
   const n = Number(bytes);
@@ -219,7 +238,15 @@ export default function PublicDropView() {
 
       try {
         setItemPatch({ status: 'hashing', progress: 0, error: null });
-        const sha256 = await computeFileSHA256(file);
+        const isMediaFile =
+          Boolean(file.type?.startsWith('image/') || file.type?.startsWith('video/')) ||
+          DROP_MEDIA_EXT_REGEX.test(file.name || '');
+
+        const [sha256, thumbDataUrl] = await Promise.all([
+          computeFileSHA256(file),
+          isMediaFile ? generateMediaThumbnail(file, 512, 0.78).catch(() => null) : Promise.resolve(null),
+        ]);
+        const thumbnailBlob = dataUrlToWebpBlob(thumbDataUrl);
 
         const ticketRes = await fetch(
           `${API_BASE_URL}/api/drops/public/${encodeURIComponent(token)}/presigned-url`,
@@ -246,23 +273,50 @@ export default function PublicDropView() {
 
         setItemPatch({ status: 'uploading', progress: 1 });
 
-        await s3DropAxios.put(ticketData.presignedUrl, file, {
-          headers: { 'Content-Type': file.type || 'application/octet-stream' },
-          transformRequest: [
-            (data, reqHeaders) => {
-              if (reqHeaders) {
-                delete reqHeaders.Authorization;
-                delete reqHeaders.authorization;
-              }
-              return data;
+        let uploadedThumbnailKey = null;
+        const thumbUploadPromise =
+          thumbnailBlob && ticketData.thumbnailUploadUrl && ticketData.thumbnailKey
+            ? s3DropAxios
+                .put(ticketData.thumbnailUploadUrl, thumbnailBlob, {
+                  headers: { 'Content-Type': 'image/webp' },
+                  transformRequest: [
+                    (data, reqHeaders) => {
+                      if (reqHeaders) {
+                        delete reqHeaders.Authorization;
+                        delete reqHeaders.authorization;
+                      }
+                      return data;
+                    },
+                  ],
+                })
+                .then(() => {
+                  uploadedThumbnailKey = ticketData.thumbnailKey;
+                })
+                .catch((thumbErr) => {
+                  console.warn('[Drop Thumbnail Upload Notice]:', thumbErr?.message || thumbErr);
+                })
+            : Promise.resolve();
+
+        await Promise.all([
+          thumbUploadPromise,
+          s3DropAxios.put(ticketData.presignedUrl, file, {
+            headers: { 'Content-Type': file.type || 'application/octet-stream' },
+            transformRequest: [
+              (data, reqHeaders) => {
+                if (reqHeaders) {
+                  delete reqHeaders.Authorization;
+                  delete reqHeaders.authorization;
+                }
+                return data;
+              },
+            ],
+            onUploadProgress: (evt) => {
+              if (!mountedRef.current || !evt.total) return;
+              const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+              setItemPatch({ status: 'uploading', progress: pct });
             },
-          ],
-          onUploadProgress: (evt) => {
-            if (!mountedRef.current || !evt.total) return;
-            const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
-            setItemPatch({ status: 'uploading', progress: pct });
-          },
-        });
+          }),
+        ]);
 
         setItemPatch({ status: 'scanning', progress: 98 });
 
@@ -274,6 +328,7 @@ export default function PublicDropView() {
             body: JSON.stringify({
               fileId: ticketData.fileId,
               sha256,
+              ...(uploadedThumbnailKey ? { thumbnailKey: uploadedThumbnailKey } : {}),
               ...(unlockedPin ? { pin: unlockedPin } : {}),
             }),
           }

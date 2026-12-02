@@ -36,6 +36,8 @@ const ANTIGRAVITY_HASH_WHITELIST = new Set(
 
 const IMAGE_EXTENSIONS_REGEX = /\.(jpe?g|png|webp|gif|bmp|svg|avif|heic|heif|tiff?|ico)$/i;
 const IMAGE_MIME_REGEX = /^image\//i;
+const VIDEO_EXTENSIONS_REGEX = /\.(mp4|webm|mov|mkv|m4v|avi)$/i;
+const VIDEO_MIME_REGEX = /^video\//i;
 const RISKY_EXEC_REGEX = /\.(exe|dll|msi|bat|cmd|ps1|vbs|jar|scr|apk|sh|com|pif|hta)$/i;
 const EXTENSION_TO_MIME = {
   jpg: 'image/jpeg',
@@ -547,10 +549,33 @@ router.post('/public/:token/presigned-url', async (req, res) => {
       { expiresIn: 900 }
     );
 
+    const isMediaForThumb =
+      IMAGE_MIME_REGEX.test(mimeType) ||
+      IMAGE_EXTENSIONS_REGEX.test(fileName) ||
+      VIDEO_MIME_REGEX.test(mimeType) ||
+      VIDEO_EXTENSIONS_REGEX.test(fileName);
+
+    let thumbnailKey = null;
+    let thumbnailUploadUrl = null;
+    if (isMediaForThumb) {
+      const randomSuffix = crypto.randomBytes(6).toString('hex');
+      thumbnailKey = `thumbnails/${drop.ownerId}/${Date.now()}-${randomSuffix}.webp`;
+      thumbnailUploadUrl = await getSignedUrl(
+        s3Client,
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: thumbnailKey,
+          ContentType: 'image/webp',
+        }),
+        { expiresIn: 900 }
+      );
+    }
+
     return res.status(200).json({
       presignedUrl,
       fileId: newFile._id,
       s3Key,
+      ...(thumbnailKey && thumbnailUploadUrl ? { thumbnailKey, thumbnailUploadUrl } : {}),
     });
   } catch (err) {
     console.error('Error generating public drop presigned URL:', err);
@@ -571,13 +596,34 @@ router.post('/public/:token/finalize-upload', async (req, res) => {
       return res.status(pinCheck.status).json({ error: pinCheck.error });
     }
 
-    const { fileId, sha256 } = req.body || {};
+    const { fileId, sha256, thumbnailKey } = req.body || {};
     if (!fileId || !mongoose.Types.ObjectId.isValid(String(fileId))) {
       return res.status(400).json({ error: 'Valid fileId is required' });
     }
 
+    const expectedThumbPrefix = `thumbnails/${String(drop.ownerId)}/`;
+    let safeThumbnailKey = null;
+    if (typeof thumbnailKey === 'string' && thumbnailKey.trim()) {
+      const trimmedThumbKey = thumbnailKey.trim();
+      if (
+        trimmedThumbKey.includes('..') ||
+        trimmedThumbKey.includes('\\') ||
+        !trimmedThumbKey.startsWith(expectedThumbPrefix) ||
+        !trimmedThumbKey.endsWith('.webp') ||
+        !/^thumbnails\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+\.webp$/.test(trimmedThumbKey)
+      ) {
+        return res.status(400).json({ error: 'Invalid thumbnailKey' });
+      }
+      safeThumbnailKey = trimmedThumbKey;
+    }
+
     const file = await File.findOne(buildTenantQuery(drop.ownerId, { _id: fileId }));
     if (!file) {
+      if (safeThumbnailKey) {
+        try {
+          await permanentlyDeleteS3Keys([safeThumbnailKey], drop.ownerId);
+        } catch {}
+      }
       return res.status(404).json({ error: 'File record not found' });
     }
 
@@ -597,12 +643,17 @@ router.post('/public/:token/finalize-upload', async (req, res) => {
       actualBytes = headResult.ContentLength;
     } catch (headErr) {
       console.error('[Drop HeadObject Error]:', headErr.message || headErr);
+      if (safeThumbnailKey) {
+        try {
+          await permanentlyDeleteS3Keys([safeThumbnailKey], drop.ownerId);
+        } catch {}
+      }
       return res.status(400).json({ error: 'Uploaded object not found in storage.' });
     }
 
     if (actualBytes === undefined || actualBytes === null || actualBytes <= 0 || actualBytes > MAX_PUBLIC_DROP_BYTES) {
       try {
-        await permanentlyDeleteS3Keys([file.s3Key], drop.ownerId);
+        await permanentlyDeleteS3Keys([file.s3Key, safeThumbnailKey].filter(Boolean), drop.ownerId);
       } catch {}
       await File.deleteOne({ _id: file._id });
       return res.status(400).json({
@@ -723,7 +774,7 @@ router.post('/public/:token/finalize-upload', async (req, res) => {
     if (isMalicious) {
       console.log(`[Drop Threat Blocked] Purging ${file.s3Key} (${threatReason})`);
       try {
-        await permanentlyDeleteS3Keys([file.s3Key], drop.ownerId);
+        await permanentlyDeleteS3Keys([file.s3Key, safeThumbnailKey].filter(Boolean), drop.ownerId);
       } catch (delErr) {
         console.error('[Drop B2 Delete Error]:', delErr.message);
       }
@@ -752,6 +803,7 @@ router.post('/public/:token/finalize-upload', async (req, res) => {
           status: 'safe',
           size: actualBytes,
           ...(normalizedHash ? { sha256: normalizedHash } : {}),
+          ...(safeThumbnailKey ? { thumbnailKey: safeThumbnailKey } : {}),
         },
       },
       { new: true }
