@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
-import { Loader2, AlertTriangle, X, Smartphone, Check, Download, Shield, ShieldCheck, ShieldAlert, KeyRound, Copy, Eye, EyeOff } from 'lucide-react';
+import { Loader2, AlertTriangle, X, Smartphone, Monitor, Tablet, Tv, Check, Download, Shield, ShieldCheck, ShieldAlert, KeyRound, Copy, Eye, EyeOff } from 'lucide-react';
 import toast, { Toaster } from 'react-hot-toast';
 import PasswordInput from '../PasswordInput';
 import { useToast } from '../context/ToastContext';
@@ -139,6 +139,16 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
 
+  // Active Device Sessions state hooks
+  const [sessions, setSessions] = useState([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsError, setSessionsError] = useState('');
+  const [revokingId, setRevokingId] = useState(null);
+  const [isRevokingOthers, setIsRevokingOthers] = useState(false);
+  const isFetchingSessionsRef = useRef(false);
+  const lastSessionsFetchAtRef = useRef(0);
+  const revokingOthersLockRef = useRef(false);
+
   // 1. Add state hooks at the top of ProfileSettings component:
   const [deletePassword, setDeletePassword] = useState('');
   const [showDeletePassword, setShowDeletePassword] = useState(false);
@@ -268,6 +278,151 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
       setIs2FAEnabled(Boolean(user.twoFactorEnabled));
     }
   }, [user?.twoFactorEnabled]);
+
+  const syncRefreshedSessionToken = useCallback((newToken) => {
+    if (!newToken || typeof newToken !== 'string') return;
+    const lsToken = localStorage.getItem('token');
+    if (lsToken && lsToken !== 'cookie-session') {
+      localStorage.setItem('token', newToken);
+    }
+    const ssToken = sessionStorage.getItem('token');
+    if (ssToken && ssToken !== 'cookie-session') {
+      sessionStorage.setItem('token', newToken);
+    }
+  }, []);
+
+  const notifySessionFeedback = useCallback((type, msg) => {
+    if (typeof addToast === 'function') {
+      addToast(type, msg);
+    } else if (type === 'success') {
+      toast.success(msg);
+    } else {
+      toast.error(msg);
+    }
+  }, [addToast]);
+
+  const fetchSessions = useCallback(async ({ silent = false } = {}) => {
+    if (isFetchingSessionsRef.current) return;
+    const now = Date.now();
+    if (silent && now - lastSessionsFetchAtRef.current < 2000) return;
+
+    isFetchingSessionsRef.current = true;
+    lastSessionsFetchAtRef.current = now;
+
+    if (!silent) {
+      setSessionsLoading(true);
+      setSessionsError('');
+    }
+
+    try {
+      const res = await api.get('/auth/sessions');
+      setSessions(Array.isArray(res.data?.sessions) ? res.data.sessions : []);
+      setSessionsError('');
+    } catch (err) {
+      if (err.response?.status === 401) {
+        localStorage.removeItem('cg_session_active');
+        localStorage.removeItem('token');
+        localStorage.removeItem('user');
+        sessionStorage.removeItem('token');
+        sessionStorage.removeItem('user');
+        if (!window.location.pathname.startsWith('/login')) {
+          window.location.href = '/login?expired=true';
+        }
+        return;
+      }
+      if (!silent) {
+        setSessionsError(err.response?.data?.error || 'Failed to load active sessions.');
+      }
+    } finally {
+      isFetchingSessionsRef.current = false;
+      if (!silent) {
+        setSessionsLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchSessions();
+  }, [fetchSessions]);
+
+  useEffect(() => {
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        fetchSessions({ silent: true });
+      }
+    };
+
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchSessions({ silent: true });
+      }
+    }, 15000);
+
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+      window.clearInterval(intervalId);
+    };
+  }, [fetchSessions]);
+
+  const handleRevokeSession = async (sessionId) => {
+    if (!sessionId || revokingId) return;
+    setRevokingId(sessionId);
+    try {
+      await api.delete(`/auth/sessions/${encodeURIComponent(sessionId)}`);
+      setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
+      notifySessionFeedback('success', 'Device logged out.');
+    } catch (err) {
+      notifySessionFeedback('error', err.response?.data?.error || 'Failed to log out device.');
+    } finally {
+      setRevokingId(null);
+    }
+  };
+
+  const handleRevokeOtherSessions = async () => {
+    if (revokingOthersLockRef.current || isRevokingOthers) return;
+    revokingOthersLockRef.current = true;
+    setIsRevokingOthers(true);
+    try {
+      const res = await api.post('/auth/sessions/revoke-others');
+      syncRefreshedSessionToken(res.data?.token);
+      if (Array.isArray(res.data?.sessions)) {
+        setSessions(res.data.sessions);
+      } else {
+        await fetchSessions({ silent: true });
+      }
+      notifySessionFeedback('success', res.data?.message || 'Logged out of all other devices.');
+    } catch (err) {
+      notifySessionFeedback('error', err.response?.data?.error || 'Failed to log out of other devices.');
+    } finally {
+      revokingOthersLockRef.current = false;
+      setIsRevokingOthers(false);
+    }
+  };
+
+  const formatSessionActivity = (isoDate) => {
+    if (!isoDate) return 'Active now';
+    const ts = new Date(isoDate).getTime();
+    if (Number.isNaN(ts)) return 'Active now';
+    const diffMs = Math.max(0, Date.now() - ts);
+    const diffMins = Math.floor(diffMs / 60000);
+    if (diffMins < 2) return 'Active now';
+    if (diffMins < 60) return `${diffMins} mins ago`;
+    const diffHours = Math.floor(diffMins / 60);
+    if (diffHours < 24) return `${diffHours} ${diffHours === 1 ? 'hour' : 'hours'} ago`;
+    const diffDays = Math.floor(diffHours / 24);
+    return `${diffDays} ${diffDays === 1 ? 'day' : 'days'} ago`;
+  };
+
+  const renderSessionDeviceIcon = (deviceType) => {
+    if (deviceType === 'mobile') return <Smartphone className="w-4 h-4 text-neutral-600 dark:text-neutral-300 shrink-0" />;
+    if (deviceType === 'tablet') return <Tablet className="w-4 h-4 text-neutral-600 dark:text-neutral-300 shrink-0" />;
+    if (deviceType === 'tv') return <Tv className="w-4 h-4 text-neutral-600 dark:text-neutral-300 shrink-0" />;
+    return <Monitor className="w-4 h-4 text-neutral-600 dark:text-neutral-300 shrink-0" />;
+  };
 
   useEffect(() => {
     api.get('/auth/me')
@@ -612,7 +767,9 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
     setIsUpdatingPassword(true);
     try {
       const payload = isGoogleUserWithoutPassword ? { newPassword } : { currentPassword, newPassword };
-      await api.put('/auth/password', payload);
+      const res = await api.put('/auth/password', payload);
+      syncRefreshedSessionToken(res.data?.token);
+      fetchSessions({ silent: true });
 
       const updatedUser = { ...user, hasPassword: true };
       if (typeof setUser === 'function') setUser(updatedUser);
@@ -809,6 +966,116 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
             )}
           </button>
         </form>
+      </div>
+
+      {/* Active Sessions & Devices Card */}
+      <div className="bg-white dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 rounded-xl p-5 sm:p-6 transition-colors shadow-sm dark:shadow-none">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-base font-semibold text-neutral-900 dark:text-white">
+              Active Sessions & Devices
+            </h3>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+              Review devices currently signed in to your CloudGuard vault and sign out unfamiliar sessions.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleRevokeOtherSessions}
+            disabled={isRevokingOthers || sessionsLoading}
+            className={`shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200 transition-colors ${
+              isRevokingOthers || sessionsLoading
+                ? 'opacity-60 cursor-not-allowed'
+                : 'hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer'
+            }`}
+          >
+            {isRevokingOthers && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+            <span>Log out of all other devices</span>
+          </button>
+        </div>
+
+        {sessionsLoading ? (
+          <div className="space-y-2.5">
+            {[0, 1].map((idx) => (
+              <div
+                key={idx}
+                className="flex items-center justify-between gap-3 p-3 rounded-lg border border-neutral-200/80 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#0d0d0d] animate-pulse"
+              >
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="w-8 h-8 rounded-lg bg-neutral-200 dark:bg-neutral-800 shrink-0" />
+                  <div className="space-y-1.5 flex-1 min-w-0">
+                    <div className="h-3.5 w-40 max-w-full rounded bg-neutral-200 dark:bg-neutral-800" />
+                    <div className="h-3 w-28 max-w-full rounded bg-neutral-200 dark:bg-neutral-800" />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : sessionsError ? (
+          <div className="flex items-center justify-between gap-3 p-3 rounded-lg border border-red-200 dark:border-red-900/40 bg-red-50/50 dark:bg-red-950/20 text-xs text-red-600 dark:text-red-400">
+            <span className="min-w-0 flex-1">{sessionsError}</span>
+            <button
+              type="button"
+              onClick={() => fetchSessions()}
+              className="shrink-0 underline font-medium cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        ) : sessions.length === 0 ? (
+          <p className="text-xs text-neutral-500 dark:text-neutral-400 py-2">
+            No active device sessions recorded.
+          </p>
+        ) : (
+          <div className="divide-y divide-neutral-200/80 dark:divide-neutral-800 border border-neutral-200/80 dark:border-neutral-800 rounded-lg overflow-hidden">
+            {sessions.map((session) => {
+              const isRowRevoking = revokingId === session.sessionId;
+              const activityText = formatSessionActivity(session.lastActiveAt);
+              return (
+                <div
+                  key={session.sessionId}
+                  className="flex items-center justify-between gap-3 p-3 sm:px-4 bg-neutral-50/40 dark:bg-[#0d0d0d]"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="w-8 h-8 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] flex items-center justify-center shrink-0">
+                      {renderSessionDeviceIcon(session.deviceType)}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs sm:text-sm font-medium text-neutral-900 dark:text-white truncate">
+                          {session.deviceLabel || 'Unknown Device'}
+                        </span>
+                        {session.isCurrent && (
+                          <span className="shrink-0 text-[10px] uppercase font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-semibold">
+                            This device
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate mt-0.5">
+                        {session.ipAddress ? `${session.ipAddress} • ${activityText}` : activityText}
+                      </p>
+                    </div>
+                  </div>
+                  {!session.isCurrent && (
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeSession(session.sessionId)}
+                      disabled={isRowRevoking || isRevokingOthers}
+                      className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#141414] text-neutral-700 dark:text-neutral-200 transition-colors ${
+                        isRowRevoking || isRevokingOthers
+                          ? 'opacity-60 cursor-not-allowed'
+                          : 'hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer'
+                      }`}
+                    >
+                      {isRowRevoking && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+                      <span>Log out</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Two-Factor Authentication (2FA) Card */}

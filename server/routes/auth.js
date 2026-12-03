@@ -20,6 +20,7 @@ const DeletedAccountLog = require('../models/DeletedAccountLog');
 const { hashDeletedEmail } = require('../models/DeletedAccountLog');
 const authMiddleware = require('../middleware/auth');
 const { attachVaultEdgeCookie, clearVaultEdgeCookie, attachAuthCookie, clearAuthCookie } = require('../utils/edgeAuth');
+const { buildSessionEntry, createAndPruneSession } = require('../utils/sessionHelper');
 const { sendActivationOtp, sendResetOtp, sendWelcomeEmail, sendNotificationEmail, sendAccountDeletedEmail } = require('../utils/emailService');
 const { authLimiter, otpLimiter } = require('../middleware/rateLimiter');
 const { permanentlyDeleteS3Keys } = require('../utils/s3Delete');
@@ -212,6 +213,21 @@ const validateEmailDomain = async (email) => {
 // User verification middleware for authenticated routes (e.g. PUT /password)
 const verifyToken = authMiddleware;
 
+const signSessionToken = (user, sessionId, tokenVersionOverride) =>
+  jwt.sign(
+    {
+      id: user._id,
+      _id: user._id,
+      email: user.email,
+      name: user.name,
+      isAdmin: user.isAdmin || false,
+      tokenVersion: tokenVersionOverride ?? user.tokenVersion ?? 0,
+      sid: sessionId,
+    },
+    process.env.JWT_SECRET || 'cloudguard_fallback_secret',
+    { expiresIn: '7d' }
+  );
+
 // Formatter for consistent user response
 const formatUserResponse = (user) => ({
   id: user._id,
@@ -347,18 +363,8 @@ router.post('/google', async (req, res) => {
       });
     }
 
-    const token = jwt.sign(
-      {
-        id: user._id,
-        _id: user._id,
-        email: user.email,
-        name: user.name,
-        isAdmin: user.isAdmin || false,
-        tokenVersion: user.tokenVersion ?? 0,
-      },
-      process.env.JWT_SECRET || 'cloudguard_fallback_secret',
-      { expiresIn: '7d' }
-    );
+    const sessionId = await createAndPruneSession(user._id, req);
+    const token = signSessionToken(user, sessionId);
     attachAuthCookie(res, token);
     attachVaultEdgeCookie(res, user._id);
     return res.status(200).json({ token, user: formatUserResponse(user) });
@@ -605,18 +611,8 @@ router.post('/verify-activation-otp', otpLimiter, async (req, res) => {
     // Send Wholesome Welcome Email upon successful activation
     sendWelcomeEmail(user.email, user.name);
 
-    const token = jwt.sign(
-      {
-        id: user._id,
-        _id: user._id,
-        email: user.email,
-        name: user.name,
-        isAdmin: user.isAdmin || false,
-        tokenVersion: user.tokenVersion ?? 0,
-      },
-      process.env.JWT_SECRET || 'cloudguard_fallback_secret',
-      { expiresIn: '7d' }
-    );
+    const sessionId = await createAndPruneSession(user._id, req);
+    const token = signSessionToken(user, sessionId);
     attachAuthCookie(res, token);
     attachVaultEdgeCookie(res, user._id);
     return res.status(200).json({
@@ -732,18 +728,8 @@ router.post('/verify-otp', otpLimiter, async (req, res) => {
 
     sendWelcomeEmail(user.email, user.name);
 
-    const token = jwt.sign(
-      {
-        id: user._id,
-        _id: user._id,
-        email: user.email,
-        name: user.name,
-        isAdmin: user.isAdmin || false,
-        tokenVersion: user.tokenVersion ?? 0,
-      },
-      process.env.JWT_SECRET || 'cloudguard_fallback_secret',
-      { expiresIn: '7d' }
-    );
+    const sessionId = await createAndPruneSession(user._id, req);
+    const token = signSessionToken(user, sessionId);
     attachAuthCookie(res, token);
     attachVaultEdgeCookie(res, user._id);
     return res.status(200).json({
@@ -919,18 +905,8 @@ router.post('/login', authLimiter, async (req, res) => {
     }
 
     // Generate JWT Session Token
-    const token = jwt.sign(
-      {
-        id: user._id,
-        _id: user._id,
-        email: user.email,
-        name: user.name,
-        isAdmin: user.isAdmin || false,
-        tokenVersion: user.tokenVersion ?? 0,
-      },
-      process.env.JWT_SECRET || 'cloudguard_fallback_secret',
-      { expiresIn: '7d' }
-    );
+    const sessionId = await createAndPruneSession(user._id, req);
+    const token = signSessionToken(user, sessionId);
 
     console.log(`[Auth Success] User logged in successfully: ${normalizedEmail}`);
 
@@ -948,14 +924,39 @@ router.post('/login', authLimiter, async (req, res) => {
 });
 
 // ==========================================
-// 4b. LOGOUT -> REVOKES ALL SESSIONS
+// 4b. LOGOUT -> REVOKES CURRENT DEVICE SESSION
 // ==========================================
-router.post('/logout', authMiddleware, async (req, res) => {
+router.post('/logout', async (req, res) => {
   try {
-    const rawUserId = req.user?._id || req.user?.id || req.user?.userId;
-    if (rawUserId) {
-      await User.updateOne({ _id: rawUserId }, { $inc: { tokenVersion: 1 } });
+    const rawToken =
+      req.cookies?.cg_auth_token ||
+      authMiddleware.parseTokenFromRawCookie(req.headers?.cookie) ||
+      authMiddleware.parseTokenFromAuthHeader(req.headers?.authorization || req.headers?.Authorization);
+
+    if (rawToken) {
+      const secret = process.env.JWT_SECRET || 'cloudguard_fallback_secret';
+      try {
+        const decoded = jwt.verify(rawToken, secret, {
+          algorithms: ['HS256'],
+          ignoreExpiration: true,
+        });
+        const decodedUserId = decoded?.id || decoded?._id || decoded?.userId;
+        if (decodedUserId && decoded?.sid) {
+          await User.updateOne(
+            { _id: decodedUserId },
+            { $pull: { sessions: { sessionId: decoded.sid } } }
+          );
+        } else if (decodedUserId) {
+          await User.updateOne(
+            { _id: decodedUserId },
+            { $inc: { tokenVersion: 1 } }
+          );
+        }
+      } catch {
+        // Ignore invalid/tampered token signature and still clear cookies
+      }
     }
+
     clearAuthCookie(res);
     clearVaultEdgeCookie(res);
     return res.status(200).json({ success: true, message: 'Logged out successfully' });
@@ -1082,6 +1083,7 @@ router.post('/reset-password', otpLimiter, async (req, res) => {
     user.isVerified = true; // Setting password verifies account
     user.unverifiedExpiresAt = undefined;
     user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.sessions = [];
     await user.save();
 
     return res.status(200).json({ message: 'Password reset successfully. You can now log in.' });
@@ -1143,6 +1145,7 @@ router.put('/reset-password/:token', otpLimiter, async (req, res) => {
     user.isVerified = true;
     user.unverifiedExpiresAt = undefined;
     user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.sessions = [];
     await user.save();
 
     return res.status(200).json({ message: 'Password reset successfully. You can now log in.' });
@@ -1153,9 +1156,9 @@ router.put('/reset-password/:token', otpLimiter, async (req, res) => {
 });
 
 // ==========================================
-// 7. PROFILE SETTINGS PASSWORD UPDATE (PUT /password)
+// 7. PROFILE SETTINGS PASSWORD UPDATE (PUT /password & POST /change-password)
 // ==========================================
-router.put('/password', verifyToken, async (req, res) => {
+const handleAuthenticatedPasswordUpdate = async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
     if (!newPassword) {
@@ -1196,72 +1199,38 @@ router.put('/password', verifyToken, async (req, res) => {
 
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(newPassword, salt);
+    const nextVersion = (user.tokenVersion || 0) + 1;
+    const currentSession = buildSessionEntry(req);
 
-    user.password = hashedPassword;
-    user.authProvider = user.googleId ? 'hybrid' : 'local';
-    user.tokenVersion = (user.tokenVersion || 0) + 1;
-    await user.save();
+    await User.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          password: hashedPassword,
+          authProvider: user.googleId ? 'hybrid' : 'local',
+          tokenVersion: nextVersion,
+          sessions: [currentSession],
+        },
+      }
+    );
 
-    return res.status(200).json({ message: 'Password updated successfully', hasPassword: true });
+    const newToken = signSessionToken(user, currentSession.sessionId, nextVersion);
+    attachAuthCookie(res, newToken);
+    attachVaultEdgeCookie(res, user._id);
+
+    return res.status(200).json({
+      message: 'Password updated successfully',
+      hasPassword: true,
+      token: newToken,
+    });
   } catch (err) {
     console.error('Password update error:', err);
     return res.status(500).json({ error: err.message || 'Failed to update password' });
   }
-});
+};
 
-// Alias: POST /change-password
-router.post('/change-password', verifyToken, async (req, res) => {
-  try {
-    const { currentPassword, newPassword } = req.body || {};
-    if (!newPassword) {
-      return res.status(400).json({ error: 'New password is required' });
-    }
-    const newPwdVal = validatePasswordInput(newPassword);
-    if (!newPwdVal.valid) {
-      return res.status(400).json({ error: newPwdVal.error, message: newPwdVal.error });
-    }
-    if (currentPassword) {
-      const curPwdVal = validatePasswordInput(currentPassword);
-      if (!curPwdVal.valid) {
-        return res.status(400).json({ error: curPwdVal.error, message: curPwdVal.error });
-      }
-    }
-
-    const passwordRegex = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
-    if (!passwordRegex.test(newPassword)) {
-      return res.status(400).json({ error: 'Password must be at least 8 characters long and contain at least 1 letter and 1 number' });
-    }
-
-    const userId = req.user.id || req.user._id;
-    const user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-
-    if (user.password) {
-      if (!currentPassword) {
-        return res.status(400).json({ error: 'Current password is required' });
-      }
-      const validPass = await bcrypt.compare(currentPassword, user.password);
-      if (!validPass) {
-        return res.status(400).json({ error: 'Invalid current password' });
-      }
-    }
-
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(newPassword, salt);
-
-    user.password = hashedPassword;
-    user.authProvider = user.googleId ? 'hybrid' : 'local';
-    user.tokenVersion = (user.tokenVersion || 0) + 1;
-    await user.save();
-
-    return res.status(200).json({ message: 'Password updated successfully', hasPassword: true });
-  } catch (err) {
-    console.error('Password update error:', err);
-    return res.status(500).json({ error: err.message || 'Failed to update password' });
-  }
-});
+router.put('/password', verifyToken, handleAuthenticatedPasswordUpdate);
+router.post('/change-password', verifyToken, handleAuthenticatedPasswordUpdate);
 
 // ==========================================
 // 8. ACCOUNT DELETION & RIGHT TO ERASURE (DPDP Act 2023 Section 12)
@@ -1604,18 +1573,8 @@ router.post('/2fa/verify-login', otpLimiter, async (req, res) => {
     }
 
     // Generate full 7-day session token
-    const token = jwt.sign(
-      {
-        id: user._id,
-        _id: user._id,
-        email: user.email,
-        name: user.name,
-        isAdmin: user.isAdmin || false,
-        tokenVersion: user.tokenVersion ?? 0,
-      },
-      process.env.JWT_SECRET || 'cloudguard_fallback_secret',
-      { expiresIn: '7d' }
-    );
+    const sessionId = await createAndPruneSession(user._id, req);
+    const token = signSessionToken(user, sessionId);
 
     attachAuthCookie(res, token);
     attachVaultEdgeCookie(res, user._id);
@@ -1738,6 +1697,105 @@ const handleProfileUpdate = async (req, res) => {
 
 router.put('/profile', authMiddleware, handleProfileUpdate);
 router.put('/name', authMiddleware, handleProfileUpdate);
+
+// ==========================================
+// 10b. ACTIVE DEVICE SESSIONS & REMOTE LOGOUT
+// ==========================================
+router.get('/sessions', authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user?._id || req.user?.id || req.user?.userId;
+    const dbUser = await User.findById(userId).select('sessions').lean();
+    if (!dbUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const rawSessions = Array.isArray(dbUser.sessions) ? dbUser.sessions : [];
+    const mapped = rawSessions.map((s) => ({
+      sessionId: s.sessionId,
+      deviceLabel: s.deviceLabel || 'Unknown Device',
+      deviceType: s.deviceType || 'unknown',
+      browser: s.browser || 'Unknown Browser',
+      os: s.os || 'Unknown OS',
+      ipAddress: s.ipAddress || '',
+      createdAt: s.createdAt,
+      lastActiveAt: s.lastActiveAt,
+      isCurrent: s.sessionId === req.sessionId,
+    }));
+
+    mapped.sort((a, b) => {
+      if (a.isCurrent && !b.isCurrent) return -1;
+      if (!a.isCurrent && b.isCurrent) return 1;
+      return new Date(b.lastActiveAt || 0).getTime() - new Date(a.lastActiveAt || 0).getTime();
+    });
+
+    return res.status(200).json({ sessions: mapped });
+  } catch (err) {
+    console.error('Get sessions error:', err);
+    return res.status(500).json({ error: 'Failed to load active sessions' });
+  }
+});
+
+router.post('/sessions/revoke-others', authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user?._id || req.user?.id || req.user?.userId;
+    const dbUser = await User.findById(userId).select('_id email name isAdmin tokenVersion').lean();
+    if (!dbUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const nextVersion = (dbUser.tokenVersion || 0) + 1;
+    const currentSession = buildSessionEntry(req);
+
+    await User.updateOne(
+      { _id: userId },
+      {
+        $set: {
+          tokenVersion: nextVersion,
+          sessions: [currentSession],
+        },
+      }
+    );
+
+    const newToken = signSessionToken(dbUser, currentSession.sessionId, nextVersion);
+    attachAuthCookie(res, newToken);
+    attachVaultEdgeCookie(res, userId);
+
+    return res.status(200).json({
+      success: true,
+      token: newToken,
+      sessions: [{ ...currentSession, isCurrent: true }],
+      message: 'Logged out of all other devices',
+    });
+  } catch (err) {
+    console.error('Revoke other sessions error:', err);
+    return res.status(500).json({ error: 'Failed to log out of other devices' });
+  }
+});
+
+router.delete('/sessions/:sessionId', authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user?._id || req.user?.id || req.user?.userId;
+    const targetSessionId = typeof req.params.sessionId === 'string' ? req.params.sessionId.trim() : '';
+
+    if (!targetSessionId || targetSessionId.length > 100) {
+      return res.status(400).json({ error: 'Invalid session ID.' });
+    }
+
+    if (targetSessionId === req.sessionId) {
+      return res.status(400).json({ error: 'Use Log Out to sign out of your current device.' });
+    }
+
+    await User.updateOne(
+      { _id: userId },
+      { $pull: { sessions: { sessionId: targetSessionId } } }
+    );
+
+    return res.status(200).json({ success: true, message: 'Device logged out' });
+  } catch (err) {
+    console.error('Delete session error:', err);
+    return res.status(500).json({ error: 'Failed to log out device' });
+  }
+});
 
 // ==========================================
 // 11. CONTACT & SUPPORT ENDPOINTS

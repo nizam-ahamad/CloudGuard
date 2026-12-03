@@ -190,6 +190,25 @@ const userSchema = new mongoose.Schema(
       default: [],
       select: false,
     },
+    sessions: {
+      type: [
+        {
+          sessionId: { type: String, required: true },
+          deviceLabel: { type: String, default: 'Unknown Device' },
+          deviceType: {
+            type: String,
+            enum: ['desktop', 'mobile', 'tablet', 'tv', 'unknown'],
+            default: 'unknown',
+          },
+          browser: { type: String, default: 'Unknown Browser' },
+          os: { type: String, default: 'Unknown OS' },
+          ipAddress: { type: String, default: '' },
+          createdAt: { type: Date, default: Date.now },
+          lastActiveAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
   },
   { timestamps: true }
 );

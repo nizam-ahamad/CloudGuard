@@ -75,7 +75,7 @@ const authMiddleware = async (req, res, next) => {
     }
 
     const dbUser = await User.findById(userId)
-      .select('_id email name role isAdmin plan storageLimit storageUsed isVerified tokenVersion subscription')
+      .select('_id email name role isAdmin plan storageLimit storageUsed isVerified tokenVersion subscription sessions')
       .lean();
 
     if (!dbUser) {
@@ -105,6 +105,36 @@ const authMiddleware = async (req, res, next) => {
       });
     }
 
+    if (!decoded.sid) {
+      console.warn('[Auth 401]', { path: req.originalUrl, reason: 'missing_sid', userId: dbUser._id, hasCookieHeader: Boolean(req.headers?.cookie) });
+      return res.status(401).json({
+        error: 'Session outdated. Please log in again.',
+        message: 'Session outdated. Please log in again.'
+      });
+    }
+
+    const activeSession = Array.isArray(dbUser.sessions)
+      ? dbUser.sessions.find((s) => s.sessionId === decoded.sid)
+      : null;
+
+    if (!activeSession) {
+      console.warn('[Auth 401]', { path: req.originalUrl, reason: 'session_revoked', sid: decoded.sid, userId: dbUser._id, hasCookieHeader: Boolean(req.headers?.cookie) });
+      return res.status(401).json({
+        error: 'Session revoked. Please log in again.',
+        message: 'Session revoked. Please log in again.'
+      });
+    }
+
+    req.sessionId = decoded.sid;
+
+    const lastActiveMs = activeSession.lastActiveAt ? new Date(activeSession.lastActiveAt).getTime() : 0;
+    if (!lastActiveMs || Date.now() - lastActiveMs > 5 * 60 * 1000) {
+      User.updateOne(
+        { _id: dbUser._id, 'sessions.sessionId': decoded.sid },
+        { $set: { 'sessions.$.lastActiveAt': new Date() } }
+      ).catch(() => {});
+    }
+
     req.user = {
       ...decoded,
       _id: dbUser._id,
@@ -128,5 +158,8 @@ const authMiddleware = async (req, res, next) => {
     return res.status(401).json({ error: 'Invalid or expired token.', message: 'Invalid or expired token.' });
   }
 };
+
+authMiddleware.parseTokenFromRawCookie = parseTokenFromRawCookie;
+authMiddleware.parseTokenFromAuthHeader = parseTokenFromAuthHeader;
 
 module.exports = authMiddleware;
