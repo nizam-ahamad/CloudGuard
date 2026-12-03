@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { GoogleLogin } from '@react-oauth/google';
+import { Capacitor } from '@capacitor/core';
 import axios from 'axios';
 import { Eye, EyeOff, ArrowRight, Loader2 } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
@@ -41,6 +42,27 @@ export default function AuthPage() {
     }
     return '/dashboard';
   }, [urlRedirect, urlPlan, urlCycle]);
+
+  const persistAuthSession = useCallback((authToken, authUser) => {
+    localStorage.setItem('cg_session_active', '1');
+    if (
+      Capacitor.isNativePlatform() &&
+      authToken &&
+      authToken !== 'cookie-session' &&
+      authToken !== 'null' &&
+      authToken !== 'undefined'
+    ) {
+      localStorage.setItem('token', authToken);
+    } else {
+      localStorage.removeItem('token');
+    }
+    sessionStorage.removeItem('token');
+    localStorage.setItem('user', JSON.stringify(authUser));
+
+    window.dispatchEvent(new Event('cloudguard:auth-changed'));
+    window.dispatchEvent(new Event('auth-change'));
+    window.dispatchEvent(new Event('storage'));
+  }, []);
 
   const [isSignUp, setIsSignUp] = useState(() => urlMode === 'signup' || window.location.pathname === '/register' || window.location.pathname === '/signup');
 
@@ -245,14 +267,7 @@ export default function AuthPage() {
         return;
       }
 
-      localStorage.setItem('cg_session_active', '1');
-      localStorage.removeItem('token');
-      sessionStorage.removeItem('token');
-      localStorage.setItem('user', JSON.stringify(res.data.user));
-
-      window.dispatchEvent(new Event('cloudguard:auth-changed'));
-      window.dispatchEvent(new Event('auth-change'));
-      window.dispatchEvent(new Event('storage'));
+      persistAuthSession(res.data?.token, res.data?.user);
 
       toast.success(`Welcome back, ${res.data.user?.name || 'User'}!`);
       const dest = getPostAuthDestination();
@@ -289,14 +304,7 @@ export default function AuthPage() {
         return;
       }
 
-      localStorage.setItem('cg_session_active', '1');
-      localStorage.removeItem('token');
-      sessionStorage.removeItem('token');
-      localStorage.setItem('user', JSON.stringify(res.data.user));
-
-      window.dispatchEvent(new Event('cloudguard:auth-changed'));
-      window.dispatchEvent(new Event('auth-change'));
-      window.dispatchEvent(new Event('storage'));
+      persistAuthSession(res.data?.token, res.data?.user);
 
       setPendingGoogleAuth(null);
       setGoogleConsentChecked(false);
@@ -408,14 +416,7 @@ export default function AuthPage() {
 
       // 1. Immediately persist authentication session
       if (res.data?.token || res.data?.user) {
-        localStorage.setItem('cg_session_active', '1');
-        localStorage.removeItem('token');
-        sessionStorage.removeItem('token');
-        localStorage.setItem('user', JSON.stringify(res.data.user));
-
-        // Notify App.jsx listeners of the authentication update
-        window.dispatchEvent(new Event('auth-change'));
-        window.dispatchEvent(new Event('storage'));
+        persistAuthSession(res.data?.token, res.data?.user);
       }
 
       toast.success(`Welcome to CloudGuard, ${res.data?.user?.name || ''}!`);
@@ -454,14 +455,7 @@ export default function AuthPage() {
       });
 
       if (res.data?.token || res.data?.user) {
-        localStorage.setItem('cg_session_active', '1');
-        localStorage.removeItem('token');
-        sessionStorage.removeItem('token');
-        localStorage.setItem('user', JSON.stringify(res.data.user));
-
-        window.dispatchEvent(new Event('cloudguard:auth-changed'));
-        window.dispatchEvent(new Event('auth-change'));
-        window.dispatchEvent(new Event('storage'));
+        persistAuthSession(res.data?.token, res.data?.user);
 
         toast.success(`Welcome back, ${res.data.user?.name || 'User'}!`);
         const dest = getPostAuthDestination();
@@ -653,15 +647,7 @@ export default function AuthPage() {
       }
 
       // 1. Store authentication tokens
-      localStorage.setItem('cg_session_active', '1');
-      localStorage.removeItem('token');
-      sessionStorage.removeItem('token');
-      localStorage.setItem('user', JSON.stringify(res.data.user || { email: formData.email }));
-
-      // 2. Dispatch custom event for any listening components
-      window.dispatchEvent(new Event('cloudguard:auth-changed'));
-      window.dispatchEvent(new Event('auth-change'));
-      window.dispatchEvent(new Event('storage'));
+      persistAuthSession(res.data.token, res.data.user || { email: formData.email });
 
       toast.success(`Welcome back, ${res.data.user?.name || 'User'}!`);
 

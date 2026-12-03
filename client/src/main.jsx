@@ -2,6 +2,7 @@ import { Component, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import { GoogleOAuthProvider } from '@react-oauth/google'
+import { Capacitor } from '@capacitor/core'
 import axios from 'axios'
 import './index.css'
 import App from './App.jsx'
@@ -9,6 +10,12 @@ import { ToastProvider } from './context/ToastContext'
 import { DownloadProvider } from './context/DownloadContext'
 import { UploadProvider } from './context/UploadContext'
 import { API_BASE_URL } from './config'
+
+const NATIVE_API_BASE = (import.meta.env.VITE_API_URL || 'https://api.cloudguard.site').replace(/\/+$/, '');
+
+if (Capacitor.isNativePlatform()) {
+  axios.defaults.baseURL = NATIVE_API_BASE;
+}
 
 // Ensure cross-origin Set-Cookie (cg_vault_session, cg_auth_token) from api.cloudguard.site is sent & received on all API requests
 axios.defaults.withCredentials = true;
@@ -37,7 +44,13 @@ axios.interceptors.request.use((config) => {
 // Wrap native window.fetch to guarantee credentials: 'include' on all cross-subdomain API & file requests
 const originalFetch = window.fetch.bind(window);
 window.fetch = (input, init = {}) => {
-  const url = typeof input === 'string' ? input : input?.url || '';
+  const isNative = Capacitor.isNativePlatform();
+  let resolvedInput = input;
+  const rawUrl = typeof input === 'string' ? input : input?.url || '';
+  if (isNative && typeof input === 'string' && input.startsWith('/api/')) {
+    resolvedInput = `${NATIVE_API_BASE}${input}`;
+  }
+  const url = typeof resolvedInput === 'string' ? resolvedInput : rawUrl;
   const isApiCall =
     url.includes('/api/') ||
     url.startsWith('/api') ||
@@ -47,16 +60,28 @@ window.fetch = (input, init = {}) => {
     url.includes('localhost:5000') ||
     (API_BASE_URL && url.startsWith(API_BASE_URL));
 
-  if (!isApiCall) return originalFetch(input, init);
+  if (!isApiCall) return originalFetch(resolvedInput, init);
 
-  const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
+  const headers = new Headers(init.headers || (resolvedInput instanceof Request ? resolvedInput.headers : undefined));
   const authVal = headers.get('Authorization') || headers.get('authorization') || '';
   if (/^Bearer\s+(null|undefined|cookie-session|\[object Object\]|)$/i.test(authVal.trim())) {
     headers.delete('Authorization');
     headers.delete('authorization');
   }
 
-  return originalFetch(input, {
+  if (isNative && !headers.get('Authorization') && !headers.get('authorization')) {
+    const nativeToken = localStorage.getItem('token') || sessionStorage.getItem('token');
+    if (
+      nativeToken &&
+      nativeToken !== 'null' &&
+      nativeToken !== 'undefined' &&
+      nativeToken !== 'cookie-session'
+    ) {
+      headers.set('Authorization', `Bearer ${nativeToken}`);
+    }
+  }
+
+  return originalFetch(resolvedInput, {
     ...init,
     credentials: init.credentials || 'include',
     headers,

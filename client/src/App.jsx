@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Routes, Route, Navigate, useSearchParams, useLocation, useNavigate, NavLink, Link } from 'react-router-dom';
+import { Capacitor } from '@capacitor/core';
 import axios from 'axios';
 import JSZip from 'jszip';
 import ResetPassword from './ResetPassword';
@@ -173,6 +174,9 @@ function SharedPdfCardPreview({ file, fileName }) {
 let globalStorageStatsCache = null;
 
 // Global axios defaults & request interceptor to attach valid tokens, guarantee withCredentials, and strip invalid Authorization headers
+if (Capacitor.isNativePlatform()) {
+  axios.defaults.baseURL = import.meta.env.VITE_API_URL || 'https://api.cloudguard.site';
+}
 axios.defaults.withCredentials = true;
 axios.interceptors.request.use((config) => {
   config.withCredentials = true;
@@ -4545,14 +4549,25 @@ function AppContent() {
           <div className="min-h-screen bg-white dark:bg-[#131314] text-slate-900 dark:text-zinc-100 flex items-center justify-center p-4">
             <OTPVerification 
               email={authForm.email} 
-              onVerifySuccess={(token, user) => {
-                if (user) {
+              onVerifySuccess={(verifiedToken, verifiedUser) => {
+                if (verifiedUser) {
                   localStorage.setItem('cg_session_active', '1');
-                  localStorage.removeItem('token');
+                  const useNativeBearer =
+                    Capacitor.isNativePlatform() &&
+                    verifiedToken &&
+                    verifiedToken !== 'cookie-session' &&
+                    verifiedToken !== 'null' &&
+                    verifiedToken !== 'undefined';
+                  if (useNativeBearer) {
+                    localStorage.setItem('token', verifiedToken);
+                    setToken(verifiedToken);
+                  } else {
+                    localStorage.removeItem('token');
+                    setToken('cookie-session');
+                  }
                   sessionStorage.removeItem('token');
-                  localStorage.setItem('user', JSON.stringify(user));
-                  setToken('cookie-session');
-                  setUser(user);
+                  localStorage.setItem('user', JSON.stringify(verifiedUser));
+                  setUser(verifiedUser);
                 } else {
                   setAuthMode('login');
                 }

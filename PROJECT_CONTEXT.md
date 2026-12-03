@@ -260,3 +260,7 @@ CloudGuard/
 23. **Fail-Fast 500 MB Archive Preview Guard (`server/routes/files.js`, `client/src/components/ZipArchivePreview.jsx`):**
    - `GET /api/files/:id/stream-zip` rejects files with `Number(file.size) > 500 * 1024 * 1024` immediately with HTTP `413` before initiating any Backblaze B2 S3 stream (`MAX_ZIP_PROXY_BYTES`).
    - `ZipArchivePreview.jsx` suppresses auto-loading, `/stream-zip`, and the **Load Archive Contents** button above `500 MB`, immediately rendering the formatted archive size notice alongside **Download .ZIP**.
+24. **Capacitor Android App Initialization (`server/server.js`, `client/capacitor.config.json`, `client/android/`, `client/src/main.jsx`, `client/src/App.jsx`, `client/src/pages/AuthPage.jsx`):**
+   - `server/server.js` appends `'https://localhost'`, `'http://localhost'`, and `'capacitor://localhost'` to `ALLOWED_ORIGINS` without modifying existing web origins or `HttpOnly` cookie sessions.
+   - `client/capacitor.config.json` (`appId: "site.cloudguard.app"`, `androidScheme: "https"`) + `@capacitor/core`, `@capacitor/cli`, and `@capacitor/android` power the native Android wrapper at `client/android/`.
+   - Strictly gated by `Capacitor.isNativePlatform()`, `client/src/main.jsx` and `client/src/App.jsx` target `VITE_API_URL || 'https://api.cloudguard.site'` for Axios and relative `/api/` `fetch()` calls, and `AuthPage.jsx` (`persistAuthSession`) + `App.jsx` (`OTPVerification`) store real JWTs in `localStorage` for `Authorization: Bearer` headers on native WebView.

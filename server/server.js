@@ -63,6 +63,9 @@ const ALLOWED_ORIGINS = [
   'https://cloudguard-app.duckdns.org',
   'https://cloudguard.site',
   'https://www.cloudguard.site',
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost',
 ];
 
 // Configure CORS for Vite frontend (Mounted before rate limiters to handle OPTIONS preflights cleanly)
