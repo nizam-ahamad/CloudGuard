@@ -420,7 +420,7 @@ async function checkMalwareBazaarNode(sha256) {
   return { isMalicious: false };
 }
 
-const MAX_ZIP_PROXY_BYTES = 50 * 1024 * 1024; // 50 MB hard cap for zero-RAM CORS pipe fallback
+const MAX_ZIP_PROXY_BYTES = 500 * 1024 * 1024; // 500 MB hard cap for zero-RAM CORS pipe fallback
 
 function resolveS3FileKey(file) {
   let targetKey = file?.s3Key || file?.key;
@@ -864,9 +864,9 @@ router.get('/:id/stream-zip', authMiddleware, async (req, res) => {
       return res.status(403).json({ error: 'Access denied: File flagged as threat.' });
     }
 
-    if ((Number(file.size) || 0) > MAX_ZIP_PROXY_BYTES) {
+    if (Number(file.size) > MAX_ZIP_PROXY_BYTES) {
       return res.status(413).json({
-        error: 'Archive exceeds 50 MB inline preview limit. Download the file directly.',
+        error: 'Archive exceeds 500 MB preview limit. Please download to view.',
       });
     }
 

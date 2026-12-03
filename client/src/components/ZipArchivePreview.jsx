@@ -317,8 +317,9 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
     };
   }, [fileId, fileUrl, fileName]);
 
+  const exceedsHardPreviewLimit = Number(fileSize || 0) > MAX_ARCHIVE_UNCOMPRESSED_BYTES;
   const exceedsAutoLimit = Number(fileSize || 0) > autoPreviewLimit;
-  const shouldAutoLoad = !exceedsAutoLimit || manualLoadRequested;
+  const shouldAutoLoad = !exceedsHardPreviewLimit && (!exceedsAutoLimit || manualLoadRequested);
 
   useEffect(() => {
     if (!shouldAutoLoad) return undefined;
@@ -679,7 +680,7 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
     setActiveInnerPreview(null);
   };
 
-  // 1. Over auto-preview size cap: ask user before fetching full ZIP into memory
+  // 1. Over hard 500 MB cap or auto-preview size threshold: prompt before fetching (or refuse preview > 500 MB)
   if (!shouldAutoLoad) {
     return (
       <div className="relative z-10 w-full max-w-md bg-white dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 rounded-2xl p-6 sm:p-8 shadow-xl flex flex-col items-center text-center gap-3">
@@ -691,17 +692,21 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
             {fileName || 'Archive.zip'}
           </h4>
           <p className="text-xs text-neutral-500 dark:text-neutral-400">
-            {formatBytes(fileSize)} • Larger than {formatBytes(autoPreviewLimit)} auto-preview limit
+            {exceedsHardPreviewLimit
+              ? `This archive (${formatBytes(fileSize)}) is too large for browser preview — download to extract locally`
+              : `${formatBytes(fileSize)} • Larger than ${formatBytes(autoPreviewLimit)} auto-preview limit`}
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2 w-full">
-          <button
-            type="button"
-            onClick={() => setManualLoadRequested(true)}
-            className="px-4 py-2 rounded-xl bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
-          >
-            Load Archive Contents
-          </button>
+          {!exceedsHardPreviewLimit && (
+            <button
+              type="button"
+              onClick={() => setManualLoadRequested(true)}
+              className="px-4 py-2 rounded-xl bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              Load Archive Contents
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onDownloadFull && onDownloadFull()}
