@@ -3371,7 +3371,7 @@ const handleFileRename = async (req, res) => {
     file.originalName = trimmedName;
     await file.save();
 
-    return res.status(200).json({ success: true, file });
+    return res.status(200).json({ success: true, file, name: file.name });
   } catch (err) {
     console.error('File rename error:', err);
     return res.status(500).json({ error: 'Failed to rename file' });

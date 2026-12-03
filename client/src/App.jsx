@@ -55,7 +55,7 @@ import {
   NotificationFeedList,
   useNotifications,
 } from './context/NotificationContext';
-import { getCachedAccessUrl, fetchAccessUrl, prefetchAccessUrl } from './utils/accessUrlCache';
+import { getCachedAccessUrl, fetchAccessUrl, prefetchAccessUrl, evictCachedAccessUrl } from './utils/accessUrlCache';
 import { Folder, FolderInput, X, Search, MoreVertical, Pencil, Info, LayoutGrid, List, Check, Trash2, Image, Play, ChevronLeft, ChevronRight, Download, Clock, UploadCloud, FolderPlus, Menu, Sun, Moon, Loader2, FileText, ChevronDown, FileUp, FolderUp, ArrowUp, ArrowDown, ShieldCheck, Users, Share2, Lock, Sparkles } from 'lucide-react';
 import { extractDroppedItems, createFolderHierarchy } from './utils/folderUpload';
 
@@ -1590,22 +1590,53 @@ function AppContent() {
   const [showRenameFileModal, setShowRenameFileModal] = useState(false);
   const [fileToRename, setFileToRename] = useState(null);
   const [newRenameFileName, setNewRenameFileName] = useState('');
+  const [isRenamingFile, setIsRenamingFile] = useState(false);
   const [showFolderDetailsModal, setShowFolderDetailsModal] = useState(false);
   const [folderToView, setFolderToView] = useState(null);
   const [fileDetailsTarget, setFileDetailsTarget] = useState(null);
 
   const handleRenameFileSubmit = async (e) => {
     e.preventDefault();
-    if (!fileToRename || !newRenameFileName.trim()) return;
+    const trimmed = (newRenameFileName || '').trim();
+    if (!fileToRename || !trimmed || isRenamingFile) return;
+
+    const targetId = String(fileToRename._id || fileToRename.id || '');
+    if (!targetId) return;
+
     try {
-      await axios.patch(`${API_BASE_URL}/api/files/${fileToRename._id || fileToRename.id}/rename`, { newName: newRenameFileName }, { headers: getAuthHeaders(token) });
+      setIsRenamingFile(true);
+      const res = await axios.patch(
+        `${API_BASE_URL}/api/files/${targetId}/rename`,
+        { newName: trimmed, name: trimmed },
+        { headers: getAuthHeaders(token) }
+      );
+      const updatedFields = res.data?.file || {};
+      const finalName = updatedFields.name || res.data?.name || trimmed;
+      const finalOriginalName = updatedFields.originalName || finalName;
+
+      const patchFileRecord = (entry) =>
+        entry && String(entry._id || entry.id) === targetId
+          ? { ...entry, ...updatedFields, name: finalName, originalName: finalOriginalName }
+          : entry;
+
+      setFiles((prev) => prev.map(patchFileRecord));
+      setFileDetailsTarget((prev) => patchFileRecord(prev));
+      setPreviewFile((prev) => patchFileRecord(prev));
+
+      accessUrlCache.delete(targetId);
+      evictCachedAccessUrl(targetId);
+
       setShowRenameFileModal(false);
       setFileToRename(null);
       setNewRenameFileName('');
-      addToast('success', 'File renamed successfully');
-      fetchFiles();
+      addToast('success', 'File renamed');
+      window.dispatchEvent(
+        new CustomEvent('cloudguard:files-updated', { detail: { folderId: currentFolderId } })
+      );
     } catch (err) {
-      addToast('error', 'Failed to rename file');
+      addToast('error', err.response?.data?.error || 'Failed to rename file');
+    } finally {
+      setIsRenamingFile(false);
     }
   };
 
@@ -7240,17 +7271,31 @@ function AppContent() {
               <div className="flex items-center justify-end gap-3">
                 <button 
                   type="button" 
-                  onClick={() => { setShowRenameFileModal(false); setFileToRename(null); setNewRenameFileName(''); }}
-                  className="px-4 py-2 text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors duration-200"
+                  disabled={isRenamingFile}
+                  onClick={() => {
+                    if (!isRenamingFile) {
+                      setShowRenameFileModal(false);
+                      setFileToRename(null);
+                      setNewRenameFileName('');
+                    }
+                  }}
+                  className="px-4 py-2 text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors duration-200 disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button 
                   type="submit" 
-                  disabled={!newRenameFileName.trim()}
-                  className={`px-6 py-2 text-sm font-medium bg-primary text-on-primary rounded-xl transition-colors duration-200 ${!newRenameFileName.trim() ? 'opacity-50 cursor-not-allowed' : 'hover:bg-primary/90'}`}
+                  disabled={isRenamingFile || !newRenameFileName.trim()}
+                  className={`flex items-center justify-center gap-2 px-6 py-2 text-sm font-medium bg-primary text-on-primary rounded-xl transition-colors duration-200 min-w-[100px] ${(!newRenameFileName.trim() || isRenamingFile) ? 'opacity-50 cursor-not-allowed' : 'hover:bg-primary/90'}`}
                 >
-                  Rename
+                  {isRenamingFile ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      <span>Renaming...</span>
+                    </>
+                  ) : (
+                    <span>Rename</span>
+                  )}
                 </button>
               </div>
             </form>

@@ -86,3 +86,13 @@ export const prefetchAccessUrl = (fileId, token) => {
   fetchAccessUrl(idStr, token).catch(() => {});
 };
 
+/**
+ * Evicts a cached access URL so re-opening fetches updated presigned headers (e.g. after rename).
+ */
+export const evictCachedAccessUrl = (fileId) => {
+  if (!fileId) return;
+  const idStr = String(fileId);
+  accessCache.delete(idStr);
+  inFlightPrefetches.delete(idStr);
+};
+
