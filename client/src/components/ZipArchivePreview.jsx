@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import JSZip from 'jszip';
-import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   FileArchive,
@@ -19,10 +18,6 @@ import {
 import { useToast } from '../context/ToastContext';
 import { useDownload } from '../context/DownloadContext';
 import { API_BASE_URL } from '../config';
-
-if (pdfjsLib.GlobalWorkerOptions) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-}
 
 const INNER_ENTRY_MAX_BYTES = 100 * 1024 * 1024; // 100 MB uncompressed safety guard
 const MAX_ARCHIVE_ENTRIES = 1000;
@@ -100,6 +95,11 @@ function ZipPdfCanvasViewer({ pdfBytes, fileName, onDownload }) {
 
     const renderAllPages = async () => {
       try {
+        const pdfjsLib = await import('pdfjs-dist');
+        if (cancelled) return;
+        if (pdfjsLib.GlobalWorkerOptions) {
+          pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+        }
         const dataCopy = new Uint8Array(pdfBytes);
         loadingTask = pdfjsLib.getDocument({
           data: dataCopy,

@@ -249,3 +249,7 @@ CloudGuard/
    - `handleFileRename` (`PATCH/PUT /api/files/:id/rename`) updates both `file.name` and `file.originalName` under `buildTenantQuery` scoping and returns `{ success: true, file, name: file.name }`.
    - `client/src/utils/accessUrlCache.js` exports `evictCachedAccessUrl(fileId)` to remove stale entries from `accessCache` and `inFlightPrefetches`.
    - `handleRenameFileSubmit` (`client/src/App.jsx`) guards duplicate submits with `isRenamingFile`, patches `files`, `fileDetailsTarget`, and `previewFile` synchronously in-place on `200 OK`, clears both local `accessUrlCache` and `evictCachedAccessUrl(targetId)`, shows `"File renamed"`, and dispatches `cloudguard:files-updated`.
+21. **Smart TV & Chromium 87+ Compatibility (`client/vite.config.js`, `client/index.html`, `client/src/components/ZipArchivePreview.jsx`, `client/src/main.jsx`):**
+   - `client/vite.config.js` sets `build.target` to `['chrome87', 'edge88', 'firefox78', 'safari14']` without legacy multi-bundle bloat.
+   - `client/index.html` defines a lightweight `<head>` guard polyfilling `Promise.withResolvers` when missing; `client/src/components/ZipArchivePreview.jsx` dynamically imports `pdfjs-dist` on PDF preview open so boot routes never load PDF.js.
+   - `client/src/main.jsx` wraps `<App />` in a root `ErrorBoundary` rendering a dark-mode fallback card (`"Unable to render on this browser"`) with a link to `https://cloudguard.site`.

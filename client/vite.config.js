@@ -8,6 +8,9 @@ export default defineConfig({
     react(),
     tailwindcss(),
   ],
+  build: {
+    target: ['chrome87', 'edge88', 'firefox78', 'safari14'],
+  },
   server: {
     allowedHosts: true,
     proxy: {

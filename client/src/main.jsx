@@ -1,4 +1,4 @@
-import { StrictMode } from 'react'
+import { Component, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import { GoogleOAuthProvider } from '@react-oauth/google'
@@ -87,6 +87,44 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error) {
+    console.error('Root ErrorBoundary caught:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#09090b] text-zinc-100 flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-2xl border border-zinc-800 bg-zinc-900/90 p-6 text-center shadow-2xl space-y-4">
+            <h1 className="text-lg font-semibold text-white">Unable to render on this browser</h1>
+            <p className="text-sm text-zinc-400">
+              Your browser could not initialize this page cleanly. Try reloading or visiting CloudGuard in an updated browser.
+            </p>
+            <a
+              href="https://cloudguard.site"
+              className="inline-block rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-zinc-950 hover:bg-emerald-400 transition-colors"
+            >
+              https://cloudguard.site
+            </a>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
@@ -94,7 +132,9 @@ createRoot(document.getElementById('root')).render(
         <ToastProvider>
           <DownloadProvider>
             <UploadProvider>
-              <App />
+              <ErrorBoundary>
+                <App />
+              </ErrorBoundary>
             </UploadProvider>
           </DownloadProvider>
         </ToastProvider>
