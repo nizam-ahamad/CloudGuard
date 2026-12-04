@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -86,11 +87,38 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
 
   static const String _webBridgeScriptTemplate = r'''
 (function() {
-  // --- 0. Anti-Overdraw & 120Hz Scroll Stylesheet + Toast Text Cleanup ---
+  // --- 0. Viewport Lock, Anti-Overdraw & 120Hz Scroll Stylesheet + Toast Cleanup ---
+  var VIEWPORT_CONTENT = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover';
+
+  function ensureViewportLock() {
+    try {
+      var targetHead = document.head || document.documentElement;
+      if (!targetHead) return;
+      var metas = document.querySelectorAll('meta[name="viewport"]');
+      if (metas && metas.length > 0) {
+        for (var i = 0; i < metas.length; i++) {
+          if (i === 0) {
+            if (metas[0].getAttribute('content') !== VIEWPORT_CONTENT) {
+              metas[0].setAttribute('content', VIEWPORT_CONTENT);
+            }
+          } else if (metas[i].parentNode) {
+            metas[i].parentNode.removeChild(metas[i]);
+          }
+        }
+      } else {
+        var meta = document.createElement('meta');
+        meta.setAttribute('name', 'viewport');
+        meta.setAttribute('content', VIEWPORT_CONTENT);
+        targetHead.appendChild(meta);
+      }
+    } catch (e) {}
+  }
+
   function ensurePerfStyle() {
     try {
       var targetHead = document.head || document.documentElement;
-      if (!document.getElementById('cg-native-perf') && targetHead) {
+      if (!targetHead) return;
+      if (!document.getElementById('cg-native-perf')) {
         var perfStyle = document.createElement('style');
         perfStyle.id = 'cg-native-perf';
         perfStyle.textContent = [
@@ -99,6 +127,120 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           'html, body, .overflow-y-auto, .overflow-auto, [data-scroll-container] { -webkit-overflow-scrolling: touch; }'
         ].join('\n');
         targetHead.appendChild(perfStyle);
+      }
+      if (!document.getElementById('cg-native-app-feel')) {
+        var appStyle = document.createElement('style');
+        appStyle.id = 'cg-native-app-feel';
+        appStyle.textContent = [
+          'html, body { overscroll-behavior-y: none; touch-action: pan-x pan-y; -webkit-tap-highlight-color: transparent; }',
+          'button, a, nav, header, [role="button"], .select-none { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }',
+          'input, textarea, [contenteditable="true"] { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }'
+        ].join('\n');
+        targetHead.appendChild(appStyle);
+      }
+      if (!document.getElementById('cg-native-transitions')) {
+        var transStyle = document.createElement('style');
+        transStyle.id = 'cg-native-transitions';
+        transStyle.textContent = [
+          '@keyframes cgFloatingPillIn { from { opacity: 0; } to { opacity: 1; } }',
+          'div.fixed.bottom-6.left-1\\/2 { animation: cgFloatingPillIn 160ms ease both !important; will-change: opacity; }',
+          'div.origin-top-right, div.origin-bottom-right { transition-duration: 160ms !important; transition-timing-function: cubic-bezier(0.05, 0.7, 0.1, 1.0) !important; }',
+          'button, [role="button"], a { transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), opacity 110ms ease; }',
+          'button:not(:disabled):active, [role="button"]:not([aria-disabled="true"]):active { transform: scale(0.97); }',
+          '@media (max-width: 767px) {',
+          '  aside.fixed.left-0.top-0 { will-change: transform; }',
+          '  aside.fixed.left-0.top-0.translate-x-0:not(.cg-dragging) { transition: transform 220ms cubic-bezier(0.05, 0.7, 0.1, 1.0) !important; transform: translate3d(0, 0, 0) !important; }',
+          '  aside.fixed.left-0.top-0.-translate-x-full:not(.cg-dragging) { transition: transform 180ms cubic-bezier(0.3, 0.0, 0.8, 0.15) !important; transform: translate3d(-100%, 0, 0) !important; }',
+          '}',
+          '#cg-mobile-sidebar-backdrop { position: fixed; inset: 0; z-index: 45; background: rgba(0, 0, 0, 0.48); opacity: 0; pointer-events: none; transition: opacity 180ms cubic-bezier(0.3, 0.0, 0.8, 0.15); will-change: opacity; }',
+          '#cg-mobile-sidebar-backdrop.cg-open { opacity: 1; pointer-events: auto; transition: opacity 220ms cubic-bezier(0.05, 0.7, 0.1, 1.0); }',
+          '@media (min-width: 768px) { #cg-mobile-sidebar-backdrop { display: none !important; } }'
+        ].join('\n');
+        targetHead.appendChild(transStyle);
+      }
+      if (!document.getElementById('cg-floating-bar-fix')) {
+        var fbStyle = document.createElement('style');
+        fbStyle.id = 'cg-floating-bar-fix';
+        fbStyle.textContent = [
+          'div.fixed.bottom-6.left-1\\/2 {',
+          '  left: 50% !important;',
+          '  right: auto !important;',
+          '  bottom: calc(20px + env(safe-area-inset-bottom, 0px)) !important;',
+          '  translate: none !important;',
+          '  transform: translate3d(-50%, 0, 0) !important;',
+          '  margin-left: 0 !important;',
+          '  margin-right: 0 !important;',
+          '  max-width: calc(100vw - 24px) !important;',
+          '  width: max-content !important;',
+          '  justify-content: center !important;',
+          '}'
+        ].join('\n');
+        targetHead.appendChild(fbStyle);
+      }
+      if (!document.getElementById('cg-drag-multiselect')) {
+        var msStyle = document.createElement('style');
+        msStyle.id = 'cg-drag-multiselect';
+        msStyle.textContent = [
+          'body.cg-drag-selecting, body.cg-drag-selecting * { user-select: none !important; -webkit-user-select: none !important; -webkit-touch-callout: none !important; }',
+          'main div.group, main div.group *, main tbody tr, main tbody tr *, main div.divide-y > div, main div.divide-y > div * { -webkit-touch-callout: none !important; }'
+        ].join('\n');
+        targetHead.appendChild(msStyle);
+      }
+      if (!document.getElementById('cg-unified-lightbox-style')) {
+        var lbStyle = document.createElement('style');
+        lbStyle.id = 'cg-unified-lightbox-style';
+        lbStyle.textContent = [
+          '#cg-fullscreen-media-lightbox { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 99999; background: #000000 !important; display: flex; flex-direction: column; touch-action: none; user-select: none; -webkit-user-select: none; overflow: hidden !important; opacity: 0; transition: opacity 180ms cubic-bezier(0.05, 0.7, 0.1, 1.0); }',
+          '#cg-fullscreen-media-lightbox.cg-lb-visible { opacity: 1; }',
+          '.cg-lb-top-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px clamp(10px, 3vw, 18px); min-height: 48px; background: linear-gradient(180deg, rgba(0,0,0,0.82) 0%, rgba(0,0,0,0.35) 65%, rgba(0,0,0,0) 100%); transition: opacity 180ms ease, transform 180ms cubic-bezier(0.2, 0, 0, 1); will-change: opacity, transform; }',
+          '.cg-lb-bottom-bar { position: fixed; bottom: 0; left: 0; right: 0; z-index: 30; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 14px 16px calc(env(safe-area-inset-bottom, 0px) + 12px) 16px; background: linear-gradient(0deg, rgba(0,0,0,0.78) 0%, rgba(0,0,0,0) 100%); pointer-events: none; transition: opacity 180ms ease, transform 180ms cubic-bezier(0.2, 0, 0, 1); will-change: opacity, transform; }',
+          '.cg-lb-chrome-hidden { opacity: 0 !important; pointer-events: none !important; }',
+          '#cg-fullscreen-media-lightbox.cg-lb-immersive .cg-lb-top-bar, #cg-fullscreen-media-lightbox .cg-lb-top-bar.cg-lb-chrome-hidden { opacity: 0 !important; transform: translate3d(0, -14px, 0) !important; pointer-events: none !important; }',
+          '#cg-fullscreen-media-lightbox.cg-lb-immersive .cg-lb-bottom-bar, #cg-fullscreen-media-lightbox .cg-lb-bottom-bar.cg-lb-chrome-hidden { opacity: 0 !important; transform: translate3d(0, 14px, 0) !important; pointer-events: none !important; }',
+          '#cg-fullscreen-media-lightbox.cg-lb-immersive .cg-lb-loading-pill, #cg-fullscreen-media-lightbox .cg-lb-loading-pill.cg-lb-chrome-hidden, #cg-fullscreen-media-lightbox.cg-lb-immersive .cg-lb-retry-pill, #cg-fullscreen-media-lightbox .cg-lb-retry-pill.cg-lb-chrome-hidden { opacity: 0 !important; transform: translate3d(-50%, 14px, 0) !important; pointer-events: none !important; }',
+          'div.fixed.inset-0.z-50 > div.absolute.top-3, div.fixed.inset-0.z-50 > div.absolute.bottom-3 { transition: opacity 180ms ease, transform 180ms cubic-bezier(0.2, 0, 0, 1) !important; will-change: opacity, transform; }',
+          '.cg-photos-immersive > div.absolute.top-3 { opacity: 0 !important; transform: translate3d(0, -14px, 0) !important; pointer-events: none !important; }',
+          '.cg-photos-immersive > div.absolute.bottom-3 { opacity: 0 !important; transform: translate3d(0, 14px, 0) !important; pointer-events: none !important; }',
+          '.cg-photos-immersive > button[aria-label="Previous item"], .cg-photos-immersive > button[aria-label="Next item"] { opacity: 0 !important; pointer-events: none !important; }',
+          'div.fixed.inset-0.z-50 button[aria-label="Previous item"], div.fixed.inset-0.z-50 button[aria-label="Next item"], div.fixed.inset-0.z-50 button[title*="Previous"], div.fixed.inset-0.z-50 button[title*="Next"], div.fixed.inset-0.z-50 button.top-1\\/2.-translate-y-1\\/2 { display: none !important; pointer-events: none !important; }',
+          '.cg-photos-peek-slide { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 15; padding: 8px; will-change: transform; visibility: hidden; }',
+          '.cg-photos-peek-slide img { max-width: 100%; max-height: 80vh; object-fit: contain; border-radius: 8px; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7); }',
+          '.cg-lb-btn { width: 38px; height: 38px; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.16); background: rgba(24,24,27,0.78); color: #f4f4f5; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; padding: 0; }',
+          '.cg-lb-btn-danger:active { background: rgba(220,38,38,0.85); }',
+          '.cg-lb-title-wrap { min-width: 0; flex: 1; display: flex; align-items: center; gap: 8px; overflow: hidden; }',
+          '.cg-lb-title { color: #f4f4f5; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+          '.cg-lb-counter { color: #a1a1aa; font-size: 12px; font-weight: 600; flex-shrink: 0; background: rgba(255,255,255,0.1); padding: 2px 8px; border-radius: 9999px; }',
+          '.cg-lb-meta-pill { color: #d4d4d8; font-size: 12px; font-weight: 500; background: rgba(24,24,27,0.72); border: 1px solid rgba(255,255,255,0.12); padding: 4px 12px; border-radius: 9999px; }',
+          '.cg-lb-stage { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; overflow: hidden !important; will-change: transform; }',
+          '.cg-lb-stage.cg-stage-rest { transform: translate3d(0px, 0px, 0px) !important; }',
+          '.cg-lb-slide { position: absolute !important; top: 0 !important; left: 0 !important; right: auto !important; bottom: auto !important; width: 100vw !important; height: 100vh !important; display: flex !important; align-items: center !important; justify-content: center !important; overflow: hidden !important; will-change: transform; }',
+          '#cg-fullscreen-media-lightbox .cg-lb-img:not([data-cg-lb-zoomed="1"]) { position: static !important; inset: auto !important; margin: 0 !important; padding: 0 !important; width: auto !important; height: auto !important; max-width: 100vw !important; max-height: 100vh !important; object-fit: contain !important; clip: auto !important; clip-path: none !important; transform: none !important; transform-origin: center center !important; flex-shrink: 0 !important; touch-action: none; display: block; content-visibility: visible !important; }',
+          '#cg-fullscreen-media-lightbox .cg-lb-img[data-cg-lb-zoomed="1"] { position: static !important; inset: auto !important; margin: 0 !important; padding: 0 !important; width: auto !important; height: auto !important; max-width: 100vw !important; max-height: 100vh !important; object-fit: contain !important; clip: auto !important; clip-path: none !important; transform-origin: center center !important; flex-shrink: 0 !important; will-change: transform; touch-action: none; display: block; content-visibility: visible !important; }',
+          '.cg-recovered-thumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; z-index: 5; pointer-events: none; content-visibility: visible !important; }',
+          '[data-cg-suppressed-modal="1"] { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }',
+          '.cg-lb-stage, .cg-lb-slide, .cg-photos-peek-slide img, div.fixed.inset-0 img { content-visibility: visible !important; clip: auto !important; clip-path: none !important; }',
+          '.cg-lb-loading-pill { position: absolute; bottom: 56px; left: 50%; transform: translate3d(-50%, 0, 0); z-index: 25; display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 9999px; background: rgba(24,24,27,0.86); border: 1px solid rgba(255,255,255,0.16); color: #e4e4e7; font-size: 12px; font-weight: 500; pointer-events: none; transition: opacity 180ms ease, transform 180ms cubic-bezier(0.2, 0, 0, 1); will-change: opacity, transform; }',
+          '.cg-lb-retry-pill { position: absolute; bottom: 56px; left: 50%; transform: translate3d(-50%, 0, 0); z-index: 26; display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 9999px; background: rgba(24,24,27,0.92); border: 1px solid rgba(239,68,68,0.45); color: #fecaca; font-size: 12px; font-weight: 600; cursor: pointer; pointer-events: auto; transition: opacity 180ms ease, transform 180ms cubic-bezier(0.2, 0, 0, 1); will-change: opacity, transform; }',
+          '.cg-lb-spin { width: 14px; height: 14px; border-radius: 9999px; border: 2px solid rgba(16,185,129,0.28); border-top-color: #10b981; animation: cgLbSpin 700ms linear infinite; }',
+          '@keyframes cgLbSpin { to { transform: rotate(360deg); } }',
+          '.cg-lb-video-play { position: absolute; z-index: 20; width: 68px; height: 68px; border-radius: 9999px; border: 2px solid rgba(255,255,255,0.28); background: rgba(16,185,129,0.92); color: #052e16; display: flex; align-items: center; justify-content: center; box-shadow: 0 12px 30px rgba(0,0,0,0.55); cursor: pointer; }',
+          '.cg-lb-placeholder-icon { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: #71717a; }',
+          '.cg-lb-confirm-backdrop { position: absolute; inset: 0; z-index: 50; background: rgba(0,0,0,0.72); display: flex; align-items: center; justify-content: center; padding: 20px; }',
+          '.cg-lb-confirm-card { width: 100%; max-width: 340px; background: #18181b; border: 1px solid #27272a; border-radius: 16px; padding: 20px; color: #f4f4f5; box-shadow: 0 24px 48px rgba(0,0,0,0.65); }'
+        ].join('\n');
+        targetHead.appendChild(lbStyle);
+      }
+      if (!document.getElementById('cg-suppress-web-video')) {
+        var vidSuppressStyle = document.createElement('style');
+        vidSuppressStyle.id = 'cg-suppress-web-video';
+        vidSuppressStyle.textContent = [
+          'div.fixed.inset-0.z-50 video, div.fixed.inset-0 video { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; width: 0 !important; height: 0 !important; }',
+          'div.fixed.inset-0.z-50:has(video) .animate-spin { opacity: 0 !important; visibility: hidden !important; }',
+          '#cg-video-launching-backdrop { position: fixed; inset: 0; z-index: 100000; background: #000000; display: flex; flex-direction: column; align-items: center; justify-content: center; opacity: 1; pointer-events: auto; }',
+          '#cg-video-launching-backdrop img { max-width: 100%; max-height: 100%; object-fit: contain; opacity: 0.72; content-visibility: visible !important; }',
+          '#cg-video-launching-backdrop .cg-vid-launch-spin { position: absolute; width: 34px; height: 34px; border-radius: 9999px; border: 3px solid rgba(16,185,129,0.25); border-top-color: #10b981; animation: cgLbSpin 700ms linear infinite; }'
+        ].join('\n');
+        targetHead.appendChild(vidSuppressStyle);
       }
     } catch (e) {}
   }
@@ -203,17 +345,64 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
               continue;
             }
             if (m.type === 'attributes' && m.target) {
-              if (m.target.tagName === 'VIDEO' || m.target.tagName === 'SOURCE') {
+              if (m.target.tagName === 'META' && m.target.getAttribute('name') === 'viewport') {
+                ensureViewportLock();
+              } else if (m.target.tagName === 'VIDEO' || m.target.tagName === 'SOURCE') {
                 inspectVideosInTree(m.target);
+              } else if (m.target.tagName === 'IMG') {
+                if (typeof window.__cgResetImgZoomOnSrc === 'function') {
+                  window.__cgResetImgZoomOnSrc(m.target);
+                }
+                if (typeof window.__cgScanLightboxZoom === 'function') {
+                  window.__cgScanLightboxZoom(m.target);
+                }
+                if (typeof window.__cgReconcileModalLoading === 'function') {
+                  var modalOv = m.target.closest && m.target.closest('.fixed.inset-0');
+                  if (modalOv) {
+                    window.__cgReconcileModalLoading(modalOv);
+                    setTimeout(function() {
+                      if (modalOv.isConnected) window.__cgReconcileModalLoading(modalOv);
+                    }, 150);
+                  }
+                }
               }
               continue;
             }
             var added = m.addedNodes;
             if (!added) continue;
             for (var j = 0; j < added.length; j++) {
+              if (added[j] && added[j].tagName === 'META') {
+                ensureViewportLock();
+              }
               applyAsyncDecoding(added[j]);
               inspectVideosInTree(added[j]);
               sanitizeToastTextNodes(added[j]);
+              if (typeof window.__cgScanLightboxZoom === 'function') {
+                window.__cgScanLightboxZoom(added[j]);
+              }
+              if (added[j] && added[j].nodeType === 1) {
+                var nearestModal = added[j].matches && added[j].matches('.fixed.inset-0')
+                  ? added[j]
+                  : (added[j].closest && added[j].closest('.fixed.inset-0'));
+                if (nearestModal && typeof window.__cgReconcileModalLoading === 'function') {
+                  window.__cgReconcileModalLoading(nearestModal);
+                  setTimeout(function() {
+                    if (nearestModal.isConnected) window.__cgReconcileModalLoading(nearestModal);
+                  }, 150);
+                }
+              }
+              if (typeof window.__cgAnimateAddedSubtree === 'function') {
+                window.__cgAnimateAddedSubtree(added[j]);
+              }
+              if (typeof window.__cgEnsureSidebarHook === 'function') {
+                window.__cgEnsureSidebarHook(added[j]);
+              }
+            }
+            if (typeof window.__cgRestoreOrphanLightboxChrome === 'function') {
+              window.__cgRestoreOrphanLightboxChrome();
+            }
+            if (typeof window.__cgScheduleThumbScan === 'function') {
+              window.__cgScheduleThumbScan();
             }
           }
         });
@@ -222,25 +411,1764 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           subtree: true,
           characterData: true,
           attributes: true,
-          attributeFilter: ['src']
+          attributeFilter: ['src', 'content']
         });
       }
     } catch (e) {}
   }
 
+  ensureViewportLock();
   ensurePerfStyle();
   ensureDomObservers();
   if (typeof document.addEventListener === 'function' && !window.__cgDomReadyHooked) {
     window.__cgDomReadyHooked = true;
     document.addEventListener('DOMContentLoaded', function() {
+      ensureViewportLock();
       ensurePerfStyle();
       ensureDomObservers();
       sanitizeToastTextNodes(document.body || document.documentElement);
+      if (typeof window.__cgScanLightboxZoom === 'function') {
+        window.__cgScanLightboxZoom(document.body || document.documentElement);
+      }
+      if (typeof window.__cgEnsureSidebarHook === 'function') {
+        window.__cgEnsureSidebarHook(document.body || document.documentElement);
+      }
     });
   }
 
   if (window.__cgNativeInstalled) return;
   window.__cgNativeInstalled = true;
+
+  // --- 0a. Native Photo Pinch/Double-Tap Zoom + UI Pinch Guard + Native Back ---
+  function isZoomableLightboxImage(el) {
+    try {
+      if (!el || el.tagName !== 'IMG') return false;
+      if (el.getAttribute('aria-hidden') === 'true') return false;
+      var cls = String(el.className || '');
+      if (cls.indexOf('cg-lb-img') !== -1) {
+        return true;
+      }
+      if (cls.indexOf('blur') !== -1 ||
+          cls.indexOf('pointer-events-none') !== -1 ||
+          cls.indexOf('opacity-0') !== -1) {
+        return false;
+      }
+      if (!el.closest || !el.closest('.fixed.inset-0')) return false;
+      if (el.closest('.border-b.shrink-0')) return false;
+      var rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.width <= 48 && rect.height <= 48) {
+        return false;
+      }
+      return cls.indexOf('object-contain') !== -1 ||
+        cls.indexOf('max-h-[80vh]') !== -1 ||
+        cls.indexOf('max-h-[75vh]') !== -1 ||
+        (rect.width > 48 && rect.height > 48);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  window.__cgRefreshVideoForRetry = function(reqId, fileId) {
+    try {
+      var k = String(fileId || '').trim();
+      if (!k) {
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: '',
+            url: ''
+          }));
+        }
+        return;
+      }
+      window.__cgResolvedMediaCache.delete(k);
+      signedUrlMemCache.delete(k);
+      inFlightMediaResolutions.delete(k);
+      var reg = window.__cgFileRegistry.byId.get(k);
+      var isSharedFlag = reg ? Boolean(reg.isShared) : isSharedRouteActive();
+      fetchSignedAccessForId(k, isSharedFlag, true).then(function(data) {
+        var freshUrl = (data && (data.accessUrl || data.url || (data.file && data.file.url))) || '';
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: k,
+            url: freshUrl,
+            userAgent: navigator.userAgent || ''
+          }));
+        }
+      }).catch(function() {
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: k,
+            url: ''
+          }));
+        }
+      });
+    } catch (e) {}
+  };
+
+  function setLightboxChromeHidden(modalRoot, hidden) {
+    try {
+      if (!modalRoot || typeof modalRoot.querySelectorAll !== 'function') return;
+      if (modalRoot.id === 'cg-fullscreen-media-lightbox') {
+        var bars = modalRoot.querySelectorAll('.cg-lb-top-bar, .cg-lb-bottom-bar, .cg-lb-loading-pill, .cg-lb-retry-pill');
+        for (var b = 0; b < bars.length; b++) {
+          if (hidden) bars[b].classList.add('cg-lb-chrome-hidden');
+          else bars[b].classList.remove('cg-lb-chrome-hidden');
+        }
+        return;
+      }
+      var targets = modalRoot.querySelectorAll(
+        '.absolute.top-3, .absolute.bottom-3, .border-b.shrink-0, button[aria-label*="Previous"], button[aria-label*="Next"]'
+      );
+      for (var i = 0; i < targets.length; i++) {
+        var el = targets[i];
+        if (!el || !el.style) continue;
+        el.style.transition = 'opacity 180ms ease';
+        if (hidden) {
+          el.setAttribute('data-cg-zoom-chrome', '1');
+          el.style.opacity = '0';
+          el.style.pointerEvents = 'none';
+        } else if (el.getAttribute('data-cg-zoom-chrome') === '1') {
+          el.removeAttribute('data-cg-zoom-chrome');
+          el.style.opacity = '';
+          el.style.pointerEvents = '';
+        }
+      }
+    } catch (e) {}
+  }
+
+  window.__cgRestoreOrphanLightboxChrome = function() {
+    try {
+      var hiddenEls = document.querySelectorAll('[data-cg-zoom-chrome="1"]');
+      if (!hiddenEls || hiddenEls.length === 0) return;
+      for (var i = 0; i < hiddenEls.length; i++) {
+        var chrome = hiddenEls[i];
+        var modal = chrome.closest && chrome.closest('.fixed.inset-0');
+        var hasZoomedImg = false;
+        if (modal) {
+          var imgs = modal.querySelectorAll('img');
+          for (var j = 0; j < imgs.length; j++) {
+            if (imgs[j].__cgZoom && imgs[j].__cgZoom.scale > 1.02) {
+              hasZoomedImg = true;
+              break;
+            }
+          }
+        }
+        if (!hasZoomedImg) {
+          chrome.removeAttribute('data-cg-zoom-chrome');
+          chrome.style.opacity = '';
+          chrome.style.pointerEvents = '';
+        }
+      }
+    } catch (e) {}
+  };
+
+  function getPanBounds(img, scale) {
+    if (!img || !img.complete || img.naturalWidth <= 0) {
+      return { maxTx: 0, maxTy: 0 };
+    }
+    var baseW = img.offsetWidth || (img.getBoundingClientRect().width / Math.max(1, scale));
+    var baseH = img.offsetHeight || (img.getBoundingClientRect().height / Math.max(1, scale));
+    var containerW = window.innerWidth;
+    var containerH = window.innerHeight;
+    try {
+      var p = img.parentElement;
+      while (p && p !== document.body) {
+        var cs = window.getComputedStyle(p);
+        if (cs.overflow === 'hidden' || cs.overflowX === 'hidden' || cs.overflowY === 'hidden') {
+          var pRect = p.getBoundingClientRect();
+          if (pRect.width > 0 && pRect.height > 0) {
+            containerW = Math.min(containerW, pRect.width);
+            containerH = Math.min(containerH, pRect.height);
+          }
+          break;
+        }
+        if (p.classList && p.classList.contains('fixed') && p.classList.contains('inset-0')) {
+          break;
+        }
+        p = p.parentElement;
+      }
+    } catch (e) {}
+    return {
+      maxTx: Math.max(0, (baseW * scale - containerW) / 2),
+      maxTy: Math.max(0, (baseH * scale - containerH) / 2)
+    };
+  }
+
+  function clampVal(v, minV, maxV) {
+    return Math.max(minV, Math.min(maxV, v));
+  }
+
+  function clearImgInlineGeometry(img) {
+    if (!img || !img.style) return;
+    img.removeAttribute('data-cg-lb-zoomed');
+    img.style.left = '';
+    img.style.right = '';
+    img.style.top = '';
+    img.style.bottom = '';
+    img.style.margin = '';
+    img.style.transform = 'none';
+  }
+
+  function applyZoomTransform(img, animate) {
+    var st = img.__cgZoom;
+    if (!st) return;
+    if (st.scale <= 1.01) {
+      st.scale = 1;
+      st.tx = 0;
+      st.ty = 0;
+      clearImgInlineGeometry(img);
+      img.style.transition = animate ? 'transform 200ms cubic-bezier(0.2, 0, 0, 1)' : 'none';
+      img.style.touchAction = 'none';
+      var modalRootZero = img.closest && (img.closest('#cg-fullscreen-media-lightbox') || img.closest('.fixed.inset-0'));
+      setLightboxChromeHidden(modalRootZero, false);
+      return;
+    }
+
+    var b = getPanBounds(img, st.scale);
+    st.tx = clampVal(st.tx, -b.maxTx, b.maxTx);
+    st.ty = clampVal(st.ty, -b.maxTy, b.maxTy);
+
+    img.setAttribute('data-cg-lb-zoomed', '1');
+    img.style.transformOrigin = 'center center';
+    img.style.willChange = 'transform';
+    img.style.transition = animate ? 'transform 200ms cubic-bezier(0.2, 0, 0, 1)' : 'none';
+    img.style.transform = 'translate3d(' + st.tx.toFixed(2) + 'px, ' + st.ty.toFixed(2) + 'px, 0) scale(' + st.scale.toFixed(4) + ')';
+    img.style.touchAction = 'none';
+
+    var modalRoot = img.closest && (img.closest('#cg-fullscreen-media-lightbox') || img.closest('.fixed.inset-0'));
+    setLightboxChromeHidden(modalRoot, st.scale > 1.02);
+  }
+
+  function resetImgZoom(img, animate) {
+    if (!img) return;
+    if (!img.__cgZoom) {
+      clearImgInlineGeometry(img);
+      return;
+    }
+    var st = img.__cgZoom;
+    st.scale = 1;
+    st.tx = 0;
+    st.ty = 0;
+    st.mode = 'idle';
+    st.wasMultiTouch = false;
+    applyZoomTransform(img, Boolean(animate));
+  }
+
+  window.__cgResetImgZoomOnSrc = function(img) {
+    if (img && img.__cgZoom) {
+      resetImgZoom(img, false);
+    }
+  };
+
+  function attachLightboxZoom(img) {
+    if (!isZoomableLightboxImage(img) || img.__cgZoomAttached) return;
+    img.__cgZoomAttached = true;
+    img.__cgZoom = {
+      scale: 1,
+      tx: 0,
+      ty: 0,
+      mode: 'idle',
+      startDist: 0,
+      startScale: 1,
+      startTx: 0,
+      startTy: 0,
+      startMidX: 0,
+      startMidY: 0,
+      cx0: 0,
+      cy0: 0,
+      panStartX: 0,
+      panStartY: 0,
+      lastTapAt: 0,
+      lastTapX: 0,
+      lastTapY: 0,
+      movedDuringTap: false,
+      wasMultiTouch: false
+    };
+    img.style.transformOrigin = 'center center';
+    clearImgInlineGeometry(img);
+    img.style.willChange = 'transform';
+    img.style.touchAction = 'none';
+    try {
+      var wrap = img.parentElement;
+      if (wrap && wrap.style &&
+          !wrap.classList.contains('inset-0') &&
+          !wrap.classList.contains('rounded-2xl') &&
+          !wrap.classList.contains('cg-lb-slide') &&
+          !(wrap.closest && wrap.closest('#cg-fullscreen-media-lightbox'))) {
+        wrap.style.overflow = 'visible';
+      }
+    } catch (e) {}
+
+    function measureBaseCenter() {
+      if (!img.complete || img.naturalWidth <= 0) return false;
+      var st = img.__cgZoom;
+      var rect = img.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+      st.cx0 = (rect.left + rect.width / 2) - st.tx;
+      st.cy0 = (rect.top + rect.height / 2) - st.ty;
+      return true;
+    }
+
+    function beginPinch(touches) {
+      if (!measureBaseCenter()) return;
+      var st = img.__cgZoom;
+      var t0 = touches[0];
+      var t1 = touches[1];
+      var dx = t1.clientX - t0.clientX;
+      var dy = t1.clientY - t0.clientY;
+      st.mode = 'pinch';
+      st.wasMultiTouch = true;
+      st.movedDuringTap = true;
+      st.startDist = Math.max(10, Math.hypot(dx, dy));
+      st.startScale = st.scale;
+      st.startTx = st.tx;
+      st.startTy = st.ty;
+      st.startMidX = (t0.clientX + t1.clientX) / 2;
+      st.startMidY = (t0.clientY + t1.clientY) / 2;
+    }
+
+    img.addEventListener('touchstart', function(e) {
+      if (!isZoomableLightboxImage(img)) return;
+      var st = img.__cgZoom;
+      var touches = e.touches;
+      if (!touches || touches.length === 0) return;
+
+      if (touches.length >= 2) {
+        e.preventDefault();
+        e.stopPropagation();
+        beginPinch(touches);
+        return;
+      }
+
+      st.movedDuringTap = false;
+      if (st.scale > 1.02) {
+        st.mode = 'pan';
+        st.startTx = st.tx;
+        st.startTy = st.ty;
+        st.panStartX = touches[0].clientX;
+        st.panStartY = touches[0].clientY;
+        e.stopPropagation();
+      } else {
+        st.mode = 'idle';
+        st.panStartX = touches[0].clientX;
+        st.panStartY = touches[0].clientY;
+      }
+    }, { passive: false });
+
+    img.addEventListener('touchmove', function(e) {
+      if (!isZoomableLightboxImage(img)) return;
+      var st = img.__cgZoom;
+      var touches = e.touches;
+      if (!touches || touches.length === 0) return;
+
+      if (touches.length >= 2) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (st.mode !== 'pinch') {
+          beginPinch(touches);
+        }
+        var t0 = touches[0];
+        var t1 = touches[1];
+        var dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        var curMidX = (t0.clientX + t1.clientX) / 2;
+        var curMidY = (t0.clientY + t1.clientY) / 2;
+        var nextScale = clampVal(st.startScale * (dist / st.startDist), 1.0, 5.0);
+        var relX = (st.startMidX - st.cx0 - st.startTx) / st.startScale;
+        var relY = (st.startMidY - st.cy0 - st.startTy) / st.startScale;
+        st.scale = nextScale;
+        st.tx = curMidX - st.cx0 - relX * nextScale;
+        st.ty = curMidY - st.cy0 - relY * nextScale;
+        applyZoomTransform(img, false);
+        return;
+      }
+
+      var dx1 = touches[0].clientX - st.panStartX;
+      var dy1 = touches[0].clientY - st.panStartY;
+      if (Math.hypot(dx1, dy1) > 8) {
+        st.movedDuringTap = true;
+      }
+
+      if (st.mode === 'pan' && st.scale > 1.02) {
+        e.preventDefault();
+        e.stopPropagation();
+        st.tx = st.startTx + dx1;
+        st.ty = st.startTy + dy1;
+        applyZoomTransform(img, false);
+      } else if (st.wasMultiTouch) {
+        e.stopPropagation();
+      }
+    }, { passive: false });
+
+    img.addEventListener('touchend', function(e) {
+      var st = img.__cgZoom;
+      var remaining = e.touches ? e.touches.length : 0;
+
+      if (remaining >= 2) {
+        e.stopPropagation();
+        return;
+      }
+
+      if (remaining === 1) {
+        if (st.scale > 1.02 || st.wasMultiTouch) {
+          e.stopPropagation();
+        }
+        if (st.scale > 1.02) {
+          st.mode = 'pan';
+          st.startTx = st.tx;
+          st.startTy = st.ty;
+          st.panStartX = e.touches[0].clientX;
+          st.panStartY = e.touches[0].clientY;
+        } else {
+          st.mode = 'idle';
+        }
+        return;
+      }
+
+      // All fingers lifted (remaining === 0)
+      var shouldStopSwipe = st.scale > 1.02 || st.wasMultiTouch || st.mode === 'pan';
+      st.mode = 'idle';
+
+      if (st.scale < 1.05 && st.scale !== 1) {
+        st.wasMultiTouch = false;
+        resetImgZoom(img, true);
+        if (shouldStopSwipe) e.stopPropagation();
+        return;
+      }
+
+      if (!st.movedDuringTap && !st.wasMultiTouch && e.changedTouches && e.changedTouches.length === 1) {
+        var now = Date.now();
+        var tap = e.changedTouches[0];
+        var tapDist = Math.hypot(tap.clientX - st.lastTapX, tap.clientY - st.lastTapY);
+        if (st.lastTapAt > 0 && (now - st.lastTapAt) < 280 && tapDist <= 24) {
+          e.preventDefault();
+          e.stopPropagation();
+          st.lastTapAt = 0;
+          if (st.scale > 1.02) {
+            resetImgZoom(img, true);
+          } else if (measureBaseCenter()) {
+            var targetScale = 2.75;
+            st.scale = targetScale;
+            st.tx = (st.cx0 - tap.clientX) * (targetScale - 1);
+            st.ty = (st.cy0 - tap.clientY) * (targetScale - 1);
+            applyZoomTransform(img, true);
+          }
+          st.wasMultiTouch = false;
+          return;
+        }
+        st.lastTapAt = now;
+        st.lastTapX = tap.clientX;
+        st.lastTapY = tap.clientY;
+      }
+
+      st.wasMultiTouch = false;
+      if (shouldStopSwipe) {
+        e.stopPropagation();
+      }
+    }, { passive: false });
+
+    img.addEventListener('touchcancel', function() {
+      var st = img.__cgZoom;
+      if (!st) return;
+      st.mode = 'idle';
+      st.wasMultiTouch = false;
+      if (st.scale < 1.05) {
+        resetImgZoom(img, true);
+      }
+    });
+  }
+
+  window.__cgScanLightboxZoom = function(root) {
+    try {
+      var target = root || document.body;
+      if (!target) return;
+      if (target.tagName === 'IMG') {
+        attachLightboxZoom(target);
+        return;
+      }
+      if (typeof target.querySelectorAll === 'function') {
+        var imgs = target.querySelectorAll('img');
+        for (var i = 0; i < imgs.length; i++) {
+          attachLightboxZoom(imgs[i]);
+        }
+        var modals = target.querySelectorAll('.fixed.inset-0');
+        for (var j = 0; j < modals.length; j++) {
+          if (typeof window.__cgAttachViewModalSwipe === 'function') {
+            window.__cgAttachViewModalSwipe(modals[j]);
+          }
+          if (typeof window.__cgAttachPhotosLightboxSwipe === 'function') {
+            window.__cgAttachPhotosLightboxSwipe(modals[j]);
+          }
+          if (typeof window.__cgReconcileModalLoading === 'function') {
+            window.__cgReconcileModalLoading(modals[j]);
+          }
+        }
+      }
+    } catch (e) {}
+  };
+  window.__cgScanLightboxZoom(document.body || document.documentElement);
+
+  // Block multi-finger pinch zoom everywhere outside an active zoomable lightbox photo
+  document.addEventListener('touchmove', function(e) {
+    try {
+      if (e.touches && e.touches.length > 1 && !isZoomableLightboxImage(e.target)) {
+        e.preventDefault();
+      }
+    } catch (err) {}
+  }, { capture: true, passive: false });
+
+  document.addEventListener('gesturestart', function(e) {
+    try {
+      if (!isZoomableLightboxImage(e.target)) {
+        e.preventDefault();
+      }
+    } catch (err) {}
+  }, { capture: true, passive: false });
+
+  // Native Android back handler for WebView modals and mobile sidebar drawer
+  window.__cgHandleBackPress = function() {
+    try {
+      var unifiedLb = document.getElementById('cg-fullscreen-media-lightbox');
+      if (unifiedLb) {
+        var confirmBox = unifiedLb.querySelector('.cg-lb-confirm-backdrop');
+        if (confirmBox && confirmBox.parentNode) {
+          confirmBox.parentNode.removeChild(confirmBox);
+          return true;
+        }
+        if (typeof window.__cgCloseUnifiedLightbox === 'function') {
+          window.__cgCloseUnifiedLightbox();
+          return true;
+        }
+      }
+
+      var overlays = document.querySelectorAll('.fixed.inset-0, [role="dialog"]');
+      for (var i = overlays.length - 1; i >= 0; i--) {
+        var ov = overlays[i];
+        if (!ov) continue;
+        var cs = window.getComputedStyle(ov);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') continue;
+        var rect = ov.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+
+        var closeBtn = ov.querySelector(
+          'button[aria-label="Close preview"], button[aria-label="Close"], button[title="Close preview"], button[title="Close"]'
+        );
+        if (closeBtn) {
+          closeBtn.click();
+          return true;
+        }
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+        return true;
+      }
+
+      if (window.innerWidth < 768) {
+        var aside = document.querySelector('aside');
+        if (aside && aside.classList && aside.classList.contains('translate-x-0') &&
+            !aside.classList.contains('-translate-x-full')) {
+          var menuBtn = document.querySelector('button[aria-label="Toggle navigation menu"]');
+          if (menuBtn) {
+            menuBtn.click();
+            return true;
+          }
+          var mainEl = document.querySelector('main');
+          if (mainEl) {
+            mainEl.click();
+            return true;
+          }
+        }
+      }
+    } catch (e) {}
+    return false;
+  };
+
+  // --- 0b. 120Hz Compositor Transitions & Mobile Sidebar Drag-to-Dismiss ---
+  function runCompositorEnter(el, initialTransform, initialOpacity, durationMs, easing) {
+    if (!el || !el.style || el.__cgEnterAnimated) return;
+    el.__cgEnterAnimated = true;
+    el.style.willChange = 'transform, opacity';
+    el.style.transition = 'none';
+    el.style.opacity = String(initialOpacity);
+    el.style.transform = initialTransform;
+    void el.offsetWidth;
+    requestAnimationFrame(function() {
+      if (!el.isConnected) return;
+      el.style.transition = 'transform ' + durationMs + 'ms ' + easing + ', opacity ' + durationMs + 'ms ease';
+      el.style.opacity = '1';
+      el.style.transform = 'translate3d(0, 0, 0) scale(1)';
+      setTimeout(function() {
+        if (!el.isConnected) return;
+        el.style.transition = '';
+        el.style.transform = '';
+        el.style.opacity = '';
+        el.style.willChange = '';
+      }, durationMs + 25);
+    });
+  }
+
+  function animateModalOverlayMount(ov) {
+    if (!ov || !ov.style || ov.__cgModalAnimated) return;
+    var cls = String(ov.className || '');
+    if (cls.indexOf('bottom-20') !== -1 || ov.id === 'cg-mobile-sidebar-backdrop' || ov.id === 'cg-fullscreen-media-lightbox') return;
+    ov.__cgModalAnimated = true;
+
+    if (typeof window.__cgTryReplaceReactMediaModal === 'function' && window.__cgTryReplaceReactMediaModal(ov)) {
+      return;
+    }
+
+    if (typeof window.__cgAttachViewModalSwipe === 'function') {
+      window.__cgAttachViewModalSwipe(ov);
+    }
+    if (typeof window.__cgAttachPhotosLightboxSwipe === 'function') {
+      window.__cgAttachPhotosLightboxSwipe(ov);
+    }
+    if (typeof window.__cgReconcileModalLoading === 'function') {
+      window.__cgReconcileModalLoading(ov);
+      setTimeout(function() {
+        if (ov.isConnected) window.__cgReconcileModalLoading(ov);
+      }, 150);
+    }
+
+    var pendingSwipe = window.__cgPendingSwipeTransition;
+    var isSwipeNav = Boolean(pendingSwipe && (Date.now() - pendingSwipe.at) < 1500 && ov.querySelector(':scope > div.w-full.max-w-4xl'));
+
+    if (!isSwipeNav) {
+      ov.style.transition = 'none';
+      ov.style.opacity = '0';
+      void ov.offsetWidth;
+      requestAnimationFrame(function() {
+        if (!ov.isConnected) return;
+        ov.style.transition = 'opacity 160ms cubic-bezier(0.05, 0.7, 0.1, 1.0)';
+        ov.style.opacity = '1';
+        setTimeout(function() {
+          if (!ov.isConnected) return;
+          ov.style.transition = '';
+          ov.style.opacity = '';
+        }, 185);
+      });
+    }
+
+    var card = ov.querySelector(':scope > div.rounded-2xl, :scope > div.max-w-4xl, :scope > div.max-w-5xl, :scope > div.max-w-2xl, :scope > div.max-w-xl, :scope > div.max-w-lg, :scope > div.max-w-md, :scope > div.max-w-sm');
+    if (isSwipeNav && card) {
+      window.__cgPendingSwipeTransition = null;
+      if (pendingSwipe.savedScrollY !== undefined) {
+        try { window.scrollTo(0, pendingSwipe.savedScrollY); } catch (e) {}
+      }
+      var mediaBody = card.querySelector(':scope > .flex-1') || card;
+      var enterOffset = pendingSwipe.dir === 'left' ? 'translate3d(28px, 0, 0)' : 'translate3d(-28px, 0, 0)';
+      mediaBody.__cgEnterAnimated = false;
+      runCompositorEnter(mediaBody, enterOffset, 0, 160, 'cubic-bezier(0.05, 0.7, 0.1, 1.0)');
+      if (pendingSwipe.badgeText && typeof window.__cgShowModalSwipeBadge === 'function') {
+        window.__cgShowModalSwipeBadge(card, pendingSwipe.badgeText);
+      }
+      return;
+    }
+
+    if (card && !card.querySelector('img[data-cg-zoomed]')) {
+      runCompositorEnter(card, 'translate3d(0, 10px, 0) scale(0.96)', 0, 180, 'cubic-bezier(0.05, 0.7, 0.1, 1.0)');
+    }
+  }
+
+  // --- 0c. Reconcile Stuck Cached Photo Loaders & My Files / Shared Neighboring Media Swipe ---
+  var VIEW_MEDIA_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|avif|tiff?|heic|heif|mp4|mov|webm|mkv|avi|m4v|3gp)$/i;
+
+  function isModalPreviewImageCandidate(el) {
+    if (!el || el.tagName !== 'IMG') return false;
+    if (el.getAttribute('aria-hidden') === 'true') return false;
+    var cls = String(el.className || '');
+    if (cls.indexOf('blur') !== -1 || cls.indexOf('pointer-events-none') !== -1) return false;
+    if (el.closest && el.closest('.border-b.shrink-0')) return false;
+    if (!el.closest || !el.closest('.fixed.inset-0')) return false;
+    var src = el.getAttribute('src') || el.src || '';
+    if (!src) return false;
+    var rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && rect.width <= 48 && rect.height <= 48) return false;
+    return cls.indexOf('object-contain') !== -1 ||
+      cls.indexOf('max-h-[75vh]') !== -1 ||
+      cls.indexOf('max-h-[80vh]') !== -1;
+  }
+
+  function hideStuckPhotoLoaderOverlays(scopeEl) {
+    try {
+      if (!scopeEl || typeof scopeEl.querySelectorAll !== 'function') return;
+      var overlays = scopeEl.querySelectorAll('div.absolute.inset-0');
+      for (var i = 0; i < overlays.length; i++) {
+        var ov = overlays[i];
+        var text = (ov.textContent || '').trim();
+        if (/loading high-resolution photo|loading image/i.test(text)) {
+          ov.style.display = 'none';
+        }
+      }
+    } catch (e) {}
+  }
+
+  function markPreviewImageReady(img) {
+    try {
+      if (!img || !img.isConnected) return;
+      if (!img.__cgSyntheticLoadSent) {
+        img.__cgSyntheticLoadSent = true;
+        try {
+          img.dispatchEvent(new Event('load', { bubbles: false }));
+        } catch (e) {}
+      }
+      var cls = String(img.className || '');
+      if (cls.indexOf('opacity-0') !== -1 && cls.indexOf('absolute') === -1) {
+        img.style.opacity = '1';
+      }
+      var scope = (img.closest && (img.closest('.max-h-\\[75vh\\]') || img.closest('.max-h-\\[80vh\\]') || img.closest('.fixed.inset-0'))) || img.parentElement;
+      if (scope) {
+        hideStuckPhotoLoaderOverlays(scope);
+      }
+      if (typeof window.__cgScanLightboxZoom === 'function') {
+        window.__cgScanLightboxZoom(img);
+      }
+    } catch (e) {}
+  }
+
+  window.__cgReconcileModalLoading = function(modalRoot) {
+    try {
+      var target = modalRoot || document;
+      if (!target || typeof target.querySelectorAll !== 'function') return;
+      var imgs = target.querySelectorAll('img');
+      for (var i = 0; i < imgs.length; i++) {
+        (function(img) {
+          if (!isModalPreviewImageCandidate(img)) return;
+          if (!img.__cgLoaderHooked) {
+            img.__cgLoaderHooked = true;
+            img.addEventListener('load', function() {
+              markPreviewImageReady(img);
+            });
+          }
+          if (img.complete && img.naturalWidth > 0) {
+            markPreviewImageReady(img);
+            return;
+          }
+          var src = img.getAttribute('src') || img.src || '';
+          if ((src.indexOf('blob:') === 0 || src.indexOf('data:') === 0) &&
+              typeof img.decode === 'function' &&
+              img.__cgDecodingSrc !== src) {
+            img.__cgDecodingSrc = src;
+            img.decode().then(function() {
+              if (img.isConnected && (img.getAttribute('src') === src || img.src === src)) {
+                markPreviewImageReady(img);
+              }
+            }).catch(function() {});
+          }
+        })(imgs[i]);
+      }
+    } catch (e) {}
+  };
+
+  function collectViewMediaItems() {
+    var result = [];
+    var seenEls = new Set();
+    try {
+      var mainEl = document.querySelector('main');
+      if (!mainEl) return result;
+
+      var items = mainEl.querySelectorAll(
+        'div.grid div.group.relative.rounded-xl, div.flex-col div.group.relative.rounded-xl, tbody tr'
+      );
+      for (var i = 0; i < items.length; i++) {
+        var el = items[i];
+        if (!el || seenEls.has(el) || el.closest('.fixed.inset-0')) continue;
+        var rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+
+        if (el.tagName === 'TR') {
+          if (!el.querySelector('td:first-child .rounded')) continue;
+        } else if (el.querySelector('svg.lucide-folder')) {
+          continue;
+        }
+
+        var titleNode =
+          el.querySelector('div.min-w-0 span[title]') ||
+          el.querySelector('div.min-w-0 p[title]') ||
+          el.querySelector('span.font-medium[title]') ||
+          el.querySelector('span[title], p[title]');
+        var fileName = titleNode ? (titleNode.getAttribute('title') || titleNode.textContent || '').trim() : '';
+        if (!fileName || !VIEW_MEDIA_EXT_RE.test(fileName)) continue;
+
+        var clickTarget = el;
+        if (el.tagName !== 'TR' && el.className && String(el.className).indexOf('flex-row') !== -1) {
+          clickTarget = el.querySelector('div.cursor-pointer') || el;
+        } else if (el.tagName !== 'TR' && !el.closest('div.grid')) {
+          clickTarget = el.querySelector('div.cursor-pointer') || el;
+        }
+
+        seenEls.add(el);
+        result.push({ name: fileName, el: clickTarget });
+      }
+    } catch (e) {}
+    return result;
+  }
+
+  function findMatchingMediaIndex(list, currentName) {
+    if (!currentName || !list || list.length === 0) return -1;
+    var exactTarget = currentName.trim();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].name === exactTarget) return i;
+    }
+    var lowerTarget = exactTarget.toLowerCase();
+    for (var j = 0; j < list.length; j++) {
+      if (list[j].name.toLowerCase() === lowerTarget) return j;
+    }
+    return -1;
+  }
+
+  window.__cgShowModalSwipeBadge = function(card, text) {
+    try {
+      if (!card || !text) return;
+      var mediaBody = card.querySelector(':scope > .flex-1') || card;
+      var oldBadge = mediaBody.querySelector('#cg-modal-swipe-badge');
+      if (oldBadge && oldBadge.parentNode) {
+        oldBadge.parentNode.removeChild(oldBadge);
+      }
+      var badge = document.createElement('div');
+      badge.id = 'cg-modal-swipe-badge';
+      badge.textContent = text;
+      badge.style.cssText = [
+        'position: absolute',
+        'bottom: 12px',
+        'left: 50%',
+        'transform: translate3d(-50%, 4px, 0)',
+        'z-index: 40',
+        'padding: 4px 10px',
+        'border-radius: 9999px',
+        'background: rgba(15, 23, 42, 0.78)',
+        'color: #f8fafc',
+        'font-size: 11px',
+        'font-weight: 600',
+        'letter-spacing: 0.02em',
+        'border: 1px solid rgba(255, 255, 255, 0.14)',
+        'pointer-events: none',
+        'opacity: 0',
+        'transition: opacity 150ms ease, transform 150ms ease'
+      ].join(';');
+      mediaBody.appendChild(badge);
+      requestAnimationFrame(function() {
+        badge.style.opacity = '1';
+        badge.style.transform = 'translate3d(-50%, 0, 0)';
+      });
+      setTimeout(function() {
+        if (!badge.isConnected) return;
+        badge.style.opacity = '0';
+        badge.style.transform = 'translate3d(-50%, 4px, 0)';
+        setTimeout(function() {
+          if (badge.parentNode) badge.parentNode.removeChild(badge);
+        }, 180);
+      }, 1200);
+    } catch (e) {}
+  };
+
+  window.__cgAttachViewModalSwipe = function(ov) {
+    try {
+      if (!ov || ov.__cgViewSwipeAttached) return;
+      var card = ov.querySelector(':scope > div.w-full.max-w-4xl');
+      if (!card) return;
+      var header = card.querySelector(':scope > .border-b.shrink-0');
+      var titleSpan = header && header.querySelector('span[title], span.truncate');
+      var mediaBody = card.querySelector(':scope > .flex-1') || card;
+      if (!header || !titleSpan || !mediaBody) return;
+
+      ov.__cgViewSwipeAttached = true;
+
+      function getCurrentHeaderName() {
+        return (titleSpan.getAttribute('title') || titleSpan.textContent || '').trim();
+      }
+
+      function hasZoomedModalImage() {
+        var imgs = card.querySelectorAll('img');
+        for (var i = 0; i < imgs.length; i++) {
+          var z = imgs[i].__cgZoom;
+          if (z && (z.scale > 1.02 || z.wasMultiTouch)) return true;
+        }
+        return false;
+      }
+
+      var swipe = {
+        active: false,
+        blocked: false,
+        moved: false,
+        startX: 0,
+        startY: 0,
+        lastX: 0,
+        lastY: 0
+      };
+
+      mediaBody.addEventListener('touchstart', function(e) {
+        if (!e.touches || e.touches.length !== 1 || hasZoomedModalImage()) {
+          swipe.active = false;
+          swipe.blocked = true;
+          return;
+        }
+        var tgt = e.target;
+        if (tgt && tgt.closest && tgt.closest('button, a, input, textarea, [role="button"], .overflow-y-auto')) {
+          swipe.active = false;
+          swipe.blocked = true;
+          return;
+        }
+        swipe.active = true;
+        swipe.blocked = false;
+        swipe.moved = false;
+        swipe.startX = e.touches[0].clientX;
+        swipe.startY = e.touches[0].clientY;
+        swipe.lastX = swipe.startX;
+        swipe.lastY = swipe.startY;
+      }, { passive: true });
+
+      mediaBody.addEventListener('touchmove', function(e) {
+        if (!swipe.active || swipe.blocked) return;
+        if (!e.touches || e.touches.length !== 1 || hasZoomedModalImage()) {
+          swipe.blocked = true;
+          return;
+        }
+        swipe.lastX = e.touches[0].clientX;
+        swipe.lastY = e.touches[0].clientY;
+        swipe.moved = true;
+      }, { passive: true });
+
+      mediaBody.addEventListener('touchend', function() {
+        if (!swipe.active || swipe.blocked || !swipe.moved) {
+          swipe.active = false;
+          return;
+        }
+        swipe.active = false;
+        if (hasZoomedModalImage()) return;
+
+        var dx = swipe.lastX - swipe.startX;
+        var dy = swipe.lastY - swipe.startY;
+        if (Math.abs(dx) <= 55 || Math.abs(dx) <= Math.abs(dy) * 1.3) return;
+
+        var currentName = getCurrentHeaderName();
+        if (!VIEW_MEDIA_EXT_RE.test(currentName)) return;
+
+        var mediaList = collectViewMediaItems();
+        var currentIndex = findMatchingMediaIndex(mediaList, currentName);
+        if (mediaList.length === 0 || currentIndex === -1) return;
+
+        var targetIndex = dx < 0 ? currentIndex + 1 : currentIndex - 1;
+        if (targetIndex < 0 || targetIndex >= mediaList.length) {
+          window.__cgShowModalSwipeBadge(card, (currentIndex + 1) + ' / ' + mediaList.length);
+          return;
+        }
+
+        var targetEntry = mediaList[targetIndex];
+        if (!targetEntry || !targetEntry.el || !targetEntry.el.isConnected) return;
+
+        var savedScrollY = window.scrollY;
+        window.__cgPendingSwipeTransition = {
+          dir: dx < 0 ? 'left' : 'right',
+          badgeText: (targetIndex + 1) + ' / ' + mediaList.length,
+          savedScrollY: savedScrollY,
+          at: Date.now()
+        };
+
+        mediaBody.style.transition = 'transform 140ms cubic-bezier(0.3, 0.0, 0.8, 0.15), opacity 140ms ease';
+        mediaBody.style.transform = 'translate3d(' + (dx < 0 ? '-28px' : '28px') + ', 0, 0)';
+        mediaBody.style.opacity = '0';
+
+        setTimeout(function() {
+          var closeBtn = header.querySelector('button[aria-label="Close"], button[title="Close"]');
+          if (closeBtn) {
+            closeBtn.click();
+          } else {
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+          }
+          requestAnimationFrame(function() {
+            setTimeout(function() {
+              try {
+                if (Math.abs(window.scrollY - savedScrollY) > 2) {
+                  window.scrollTo(0, savedScrollY);
+                }
+                if (targetEntry.el && targetEntry.el.isConnected) {
+                  targetEntry.el.click();
+                }
+              } catch (err) {}
+            }, 16);
+          });
+        }, 135);
+      }, { passive: true });
+    } catch (e) {}
+  };
+
+  window.__cgAttachGooglePhotosSwipe = function(cfg) {
+    try {
+      if (!cfg || !cfg.gestureRoot || cfg.gestureRoot.__cgGooglePhotosSwipeAttached) return;
+      cfg.gestureRoot.__cgGooglePhotosSwipeAttached = true;
+
+      var isPinching = false;
+      var isCarouselAnimating = false;
+      var dragActive = false;
+      var dragDecided = false;
+      var startX = 0;
+      var startY = 0;
+      var startAt = 0;
+      var lastDx = 0;
+      var lastVw = 360;
+
+      cfg.gestureRoot.addEventListener('touchstart', function(e) {
+        if (cfg.onTouchStartRaw) cfg.onTouchStartRaw(e);
+        if (e.touches && e.touches.length > 1) {
+          isPinching = true;
+          dragActive = false;
+          dragDecided = false;
+          return;
+        }
+        if (isPinching || cfg.isZoomed() || isCarouselAnimating || (cfg.isBusy && cfg.isBusy()) || !e.touches || e.touches.length !== 1) {
+          dragActive = false;
+          dragDecided = false;
+          return;
+        }
+        if (cfg.canStart && !cfg.canStart(e)) {
+          dragActive = false;
+          dragDecided = false;
+          return;
+        }
+        dragActive = true;
+        dragDecided = false;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        startAt = Date.now();
+        lastDx = 0;
+        lastVw = window.innerWidth || 360;
+        if (cfg.onDragPrepare) cfg.onDragPrepare();
+      }, { passive: false });
+
+      cfg.gestureRoot.addEventListener('touchmove', function(e) {
+        if (cfg.onTouchMoveRaw) {
+          if (cfg.onTouchMoveRaw(e) === false) return;
+        }
+        if (e.touches && e.touches.length > 1) {
+          isPinching = true;
+        }
+        if (isPinching || cfg.isZoomed() || isCarouselAnimating || (cfg.isBusy && cfg.isBusy()) || !dragActive || !e.touches || e.touches.length !== 1) {
+          if (dragActive && dragDecided && cfg.onCancelDrag) {
+            cfg.onCancelDrag();
+          }
+          dragActive = false;
+          dragDecided = false;
+          return;
+        }
+
+        var rawDx = e.touches[0].clientX - startX;
+        var rawDy = e.touches[0].clientY - startY;
+        if (!dragDecided) {
+          if (Math.abs(rawDx) > 10 && Math.abs(rawDx) > Math.abs(rawDy) * 1.35) {
+            dragDecided = true;
+          } else if (Math.abs(rawDy) > 10 && Math.abs(rawDy) >= Math.abs(rawDx)) {
+            dragActive = false;
+            return;
+          } else {
+            return;
+          }
+        }
+
+        var effDx = rawDx;
+        if ((rawDx > 0 && !cfg.hasPrev()) || (rawDx < 0 && !cfg.hasNext())) {
+          effDx = rawDx * 0.25;
+        }
+        lastDx = effDx;
+        e.preventDefault();
+        cfg.onDragMove(effDx, lastVw);
+      }, { passive: false });
+
+      function finishSharedSwipe(e, cancelled) {
+        var rem = (e && e.touches) ? e.touches.length : 0;
+        if (rem > 0) {
+          dragActive = false;
+          dragDecided = false;
+          return;
+        }
+        var hadPinch = isPinching;
+        isPinching = false;
+
+        if (cfg.onTouchEndRaw) {
+          if (cfg.onTouchEndRaw(e, dragDecided) === false) {
+            dragActive = false;
+            dragDecided = false;
+            lastDx = 0;
+            return;
+          }
+        }
+
+        var wasActive = dragActive;
+        var wasDecided = dragDecided;
+        var dx = lastDx;
+        var dt = Math.max(1, Date.now() - startAt);
+        var vx = dx / dt;
+        var vw = lastVw || window.innerWidth || 360;
+        dragActive = false;
+        dragDecided = false;
+        lastDx = 0;
+
+        if (!wasActive || !wasDecided) return;
+
+        var meetsThreshold = Math.abs(dx) > vw * 0.22 || (Math.abs(vx) > 0.32 && Math.abs(dx) > 28);
+        var canCommit = !cancelled && !hadPinch && !cfg.isZoomed() && !isCarouselAnimating &&
+          !(cfg.isBusy && cfg.isBusy()) && meetsThreshold;
+        var goNext = canCommit && dx < 0 && cfg.hasNext();
+        var goPrev = canCommit && dx > 0 && cfg.hasPrev();
+
+        if (goNext || goPrev) {
+          isCarouselAnimating = true;
+          if (cfg.setAnimating) cfg.setAnimating(true);
+          var dir = goNext ? 1 : -1;
+          var gapPx = cfg.slideGapPx !== undefined ? cfg.slideGapPx : 16;
+          var targetX = goNext ? -(vw + gapPx) : (vw + gapPx);
+          var committed = false;
+          var commitTimer;
+          var watchEl = cfg.transitionTargetEl;
+
+          function onCommitEnd(ev) {
+            if (ev && ev.target !== watchEl) return;
+            if (ev && ev.propertyName && ev.propertyName !== 'transform') return;
+            if (committed) return;
+            committed = true;
+            watchEl.removeEventListener('transitionend', onCommitEnd);
+            clearTimeout(commitTimer);
+            cfg.onCommitSlide(dir, vw, function() {
+              isCarouselAnimating = false;
+              if (cfg.setAnimating) cfg.setAnimating(false);
+            });
+          }
+
+          watchEl.addEventListener('transitionend', onCommitEnd);
+          commitTimer = setTimeout(onCommitEnd, 225);
+          cfg.onAnimateTo(targetX, 210, 'cubic-bezier(0.22, 1, 0.36, 1)', dir, vw);
+          return;
+        }
+
+        if (Math.abs(dx) > 0.5) {
+          isCarouselAnimating = true;
+          if (cfg.setAnimating) cfg.setAnimating(true);
+          var snapped = false;
+          var snapTimer;
+          var snapEl = cfg.transitionTargetEl;
+
+          function onSnapEnd(ev) {
+            if (ev && ev.target !== snapEl) return;
+            if (ev && ev.propertyName && ev.propertyName !== 'transform') return;
+            if (snapped) return;
+            snapped = true;
+            snapEl.removeEventListener('transitionend', onSnapEnd);
+            clearTimeout(snapTimer);
+            cfg.onSnapBackEnd();
+            isCarouselAnimating = false;
+            if (cfg.setAnimating) cfg.setAnimating(false);
+          }
+
+          snapEl.addEventListener('transitionend', onSnapEnd);
+          snapTimer = setTimeout(onSnapEnd, 195);
+          cfg.onAnimateTo(0, 180, 'cubic-bezier(0.2, 0, 0, 1)', 0, vw);
+        } else {
+          cfg.onSnapBackEnd();
+        }
+      }
+
+      cfg.gestureRoot.addEventListener('touchend', function(e) { finishSharedSwipe(e, false); }, { passive: true });
+      cfg.gestureRoot.addEventListener('touchcancel', function(e) { finishSharedSwipe(e, true); }, { passive: true });
+    } catch (e) {}
+  };
+
+  window.__cgAttachPhotosLightboxSwipe = function(ov) {
+    try {
+      if (!ov || ov.__cgPhotosSwipeAttached) return;
+      var mediaWrap = ov.querySelector(':scope > div.max-w-5xl');
+      if (!mediaWrap) return;
+      ov.__cgPhotosSwipeAttached = true;
+
+      var isPhotosCarouselAnimating = false;
+      var isPhotosChromeHidden = false;
+      var photosSingleTapTimer = null;
+      var tapStartX = 0;
+      var tapStartY = 0;
+      var tapStartAt = 0;
+      var tapMaxMove = 0;
+      var tapEligible = false;
+      var suppressSingleTap = false;
+      var lastTapUpAt = 0;
+      var lastTapUpX = 0;
+      var lastTapUpY = 0;
+      var suppressBackdropCloseUntil = 0;
+
+      var peekPrev = document.createElement('div');
+      peekPrev.className = 'cg-photos-peek-slide';
+      var peekNext = document.createElement('div');
+      peekNext.className = 'cg-photos-peek-slide';
+      ov.appendChild(peekPrev);
+      ov.appendChild(peekNext);
+
+      function resetPeekSlides(vw) {
+        var offset = (vw || window.innerWidth || 360) + 16;
+        peekPrev.style.transition = 'none';
+        peekPrev.style.visibility = 'hidden';
+        peekPrev.style.transform = 'translate3d(' + (-offset) + 'px, 0, 0)';
+        peekNext.style.transition = 'none';
+        peekNext.style.visibility = 'hidden';
+        peekNext.style.transform = 'translate3d(' + offset + 'px, 0, 0)';
+      }
+      resetPeekSlides();
+
+      function populatePeekPanel(panelEl, listItem) {
+        panelEl.innerHTML = '';
+        if (!listItem || !listItem.id) return;
+        var fId = String(listItem.id);
+        var resolved = window.__cgResolvedMediaCache.get(fId);
+        var reg = window.__cgFileRegistry.byId.get(fId);
+        var src = (resolved && !resolved.isVideo && resolved.fullUrl)
+          ? resolved.fullUrl
+          : ((reg && reg.thumbnailUrl) || '');
+        if (!src) return;
+        var pImg = document.createElement('img');
+        pImg.alt = listItem.name || '';
+        if (src.indexOf('blob:') !== 0 && src.indexOf('data:') !== 0 && src.indexOf('files.cloudguard.site') !== -1) {
+          pImg.crossOrigin = 'use-credentials';
+        }
+        pImg.src = src;
+        panelEl.appendChild(pImg);
+      }
+
+      function preparePhotosPeekNeighbors() {
+        try {
+          var titleNode = ov.querySelector('.absolute.top-3 span[title], .absolute.top-3 span.truncate');
+          var curName = titleNode ? (titleNode.getAttribute('title') || titleNode.textContent || '').trim() : '';
+          var idx = (curName && trackedMediaItems.length) ? findMatchingMediaIndex(trackedMediaItems, curName) : -1;
+          populatePeekPanel(peekPrev, idx > 0 ? trackedMediaItems[idx - 1] : null);
+          populatePeekPanel(peekNext, (idx !== -1 && idx + 1 < trackedMediaItems.length) ? trackedMediaItems[idx + 1] : null);
+        } catch (e) {}
+      }
+
+      function setPhotosChromeHidden(hidden) {
+        isPhotosChromeHidden = Boolean(hidden);
+        if (photosSingleTapTimer) {
+          clearTimeout(photosSingleTapTimer);
+          photosSingleTapTimer = null;
+        }
+        if (!ov || !ov.isConnected) return;
+        if (isPhotosChromeHidden) ov.classList.add('cg-photos-immersive');
+        else ov.classList.remove('cg-photos-immersive');
+      }
+
+      function isZoomed() {
+        var imgs = ov.querySelectorAll('img');
+        for (var i = 0; i < imgs.length; i++) {
+          var z = imgs[i].__cgZoom;
+          if (z && (z.scale > 1.02 || z.mode === 'pinch' || z.wasMultiTouch)) return true;
+        }
+        return false;
+      }
+
+      function resetAllZoomInOverlay() {
+        var imgs = ov.querySelectorAll('img');
+        for (var i = 0; i < imgs.length; i++) {
+          if (imgs[i].__cgZoom) resetImgZoom(imgs[i], false);
+        }
+      }
+
+      function swapCachedPhotosImgIfAvailable() {
+        try {
+          var imgs = mediaWrap.querySelectorAll('img');
+          for (var i = 0; i < imgs.length; i++) {
+            (function(curImg) {
+              curImg.style.opacity = '1';
+              curImg.style.visibility = 'visible';
+              curImg.style.clip = 'auto';
+              curImg.style.clipPath = 'none';
+              curImg.style.contentVisibility = 'visible';
+              var s = curImg.getAttribute('src') || curImg.src || '';
+              if (!s || s.indexOf('blob:') === 0 || s.indexOf('data:') === 0) return;
+              var fId = signedUrlToFileIdMap.get(s);
+              if (!fId) return;
+              var keyId = String(fId);
+              var entry = window.__cgResolvedMediaCache.get(keyId);
+              if (entry && !entry.isVideo && entry.fullUrl && entry.fullUrl.indexOf('blob:') === 0) {
+                if (curImg.getAttribute('src') !== entry.fullUrl) {
+                  curImg.removeAttribute('crossorigin');
+                  curImg.src = entry.fullUrl;
+                }
+                return;
+              }
+              if (typeof window.__cgGetDiskCachedImageBlobUrl === 'function') {
+                window.__cgGetDiskCachedImageBlobUrl(keyId).then(function(diskUrl) {
+                  if (!diskUrl || !curImg.isConnected) return;
+                  var nowSrc = curImg.getAttribute('src') || curImg.src || '';
+                  if (nowSrc === s) {
+                    curImg.removeAttribute('crossorigin');
+                    curImg.src = diskUrl;
+                  }
+                }).catch(function() {});
+              }
+            })(imgs[i]);
+          }
+        } catch (e) {}
+      }
+      swapCachedPhotosImgIfAvailable();
+
+      // Single-tap immersive chrome toggle (yields cleanly after 230ms to double-tap zoom)
+      ov.addEventListener('touchstart', function(e) {
+        if (photosSingleTapTimer) {
+          clearTimeout(photosSingleTapTimer);
+          photosSingleTapTimer = null;
+          suppressSingleTap = true;
+        } else {
+          suppressSingleTap = false;
+        }
+        if (!e.touches || e.touches.length !== 1) {
+          tapEligible = false;
+          return;
+        }
+        if (e.target && e.target.closest && e.target.closest('button, a, input, textarea, .absolute.top-3, .absolute.bottom-3, [role="dialog"] .cg-lb-confirm-card')) {
+          tapEligible = false;
+          return;
+        }
+        var t0 = e.touches[0];
+        var now = Date.now();
+        if (lastTapUpAt > 0 && (now - lastTapUpAt) < 280 &&
+            Math.hypot(t0.clientX - lastTapUpX, t0.clientY - lastTapUpY) <= 32) {
+          suppressSingleTap = true;
+        }
+        tapStartX = t0.clientX;
+        tapStartY = t0.clientY;
+        tapStartAt = now;
+        tapMaxMove = 0;
+        tapEligible = !isZoomed() && !isPhotosCarouselAnimating;
+      }, { capture: true, passive: true });
+
+      ov.addEventListener('touchmove', function(e) {
+        if (!tapEligible || !e.touches || e.touches.length !== 1) {
+          tapEligible = false;
+          return;
+        }
+        var d = Math.hypot(e.touches[0].clientX - tapStartX, e.touches[0].clientY - tapStartY);
+        if (d > tapMaxMove) tapMaxMove = d;
+        if (d >= 10) tapEligible = false;
+      }, { capture: true, passive: true });
+
+      ov.addEventListener('touchend', function(e) {
+        if (!tapEligible) return;
+        if (e.touches && e.touches.length > 0) {
+          tapEligible = false;
+          return;
+        }
+        var dtTap = Date.now() - tapStartAt;
+        var tapPoint = (e.changedTouches && e.changedTouches[0]) ? e.changedTouches[0] : null;
+        var moveEnd = tapPoint ? Math.hypot(tapPoint.clientX - tapStartX, tapPoint.clientY - tapStartY) : tapMaxMove;
+        tapEligible = false;
+
+        if (suppressSingleTap || isZoomed() || isPhotosCarouselAnimating) {
+          suppressSingleTap = false;
+          return;
+        }
+        if (dtTap < 240 && Math.max(tapMaxMove, moveEnd) < 10) {
+          suppressBackdropCloseUntil = Date.now() + 450;
+          var endNow = Date.now();
+          lastTapUpAt = endNow;
+          if (tapPoint) {
+            lastTapUpX = tapPoint.clientX;
+            lastTapUpY = tapPoint.clientY;
+          }
+          if (photosSingleTapTimer) clearTimeout(photosSingleTapTimer);
+          photosSingleTapTimer = setTimeout(function() {
+            photosSingleTapTimer = null;
+            if (!ov || !ov.isConnected || isZoomed() || isPhotosCarouselAnimating) return;
+            setPhotosChromeHidden(!isPhotosChromeHidden);
+          }, 230);
+        }
+      }, { capture: true, passive: true });
+
+      ov.addEventListener('touchcancel', function() {
+        tapEligible = false;
+      }, { capture: true, passive: true });
+
+      // Keep single-tap chrome toggle on empty canvas from closing Photos lightbox
+      ov.addEventListener('click', function(e) {
+        if (e.target === ov && (Date.now() < suppressBackdropCloseUntil || isPhotosChromeHidden)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        var navBtn = e.target && e.target.closest && e.target.closest('button[aria-label="Previous item"], button[aria-label="Next item"], button[aria-label="Close preview"]');
+        if (navBtn) {
+          setPhotosChromeHidden(false);
+        }
+      }, true);
+
+      window.__cgAttachGooglePhotosSwipe({
+        gestureRoot: ov,
+        transitionTargetEl: mediaWrap,
+        isZoomed: isZoomed,
+        isBusy: function() { return !ov.isConnected; },
+        setAnimating: function(v) { isPhotosCarouselAnimating = v; },
+        canStart: function(e) {
+          return !(e.target && e.target.closest && e.target.closest('button, a, input, textarea, [role="dialog"] .cg-lb-confirm-card'));
+        },
+        onTouchStartRaw: function(e) {
+          if (e.target && e.target.closest && e.target.closest('button, a, input, textarea, [role="dialog"] .cg-lb-confirm-card')) return;
+          e.stopPropagation();
+        },
+        onTouchMoveRaw: function(e) {
+          if (e.target && e.target.closest && e.target.closest('button')) return false;
+          e.stopPropagation();
+          return true;
+        },
+        onTouchEndRaw: function(e, wasDecided) {
+          if (e && e.target && e.target.closest && e.target.closest('button') && !wasDecided) return false;
+          if (e) e.stopPropagation();
+          return true;
+        },
+        hasPrev: function() { return Boolean(ov.querySelector('button[aria-label="Previous item"]')); },
+        hasNext: function() { return Boolean(ov.querySelector('button[aria-label="Next item"]')); },
+        onDragPrepare: preparePhotosPeekNeighbors,
+        onDragMove: function(dx, vw) {
+          var stepPx = (vw || window.innerWidth || 360) + 16;
+          mediaWrap.style.transition = 'none';
+          mediaWrap.style.transform = 'translate3d(' + dx.toFixed(1) + 'px, 0, 0)';
+          if (peekPrev.firstChild) {
+            peekPrev.style.transition = 'none';
+            peekPrev.style.visibility = 'visible';
+            peekPrev.style.transform = 'translate3d(' + (-stepPx + dx).toFixed(1) + 'px, 0, 0)';
+          }
+          if (peekNext.firstChild) {
+            peekNext.style.transition = 'none';
+            peekNext.style.visibility = 'visible';
+            peekNext.style.transform = 'translate3d(' + (stepPx + dx).toFixed(1) + 'px, 0, 0)';
+          }
+        },
+        onCancelDrag: function() {
+          mediaWrap.style.transition = 'none';
+          mediaWrap.style.transform = 'translate3d(0px, 0px, 0px)';
+          void mediaWrap.offsetWidth;
+          resetPeekSlides();
+        },
+        onAnimateTo: function(targetX, durationMs, easing, dir, vw) {
+          var stepPx = (vw || window.innerWidth || 360) + 16;
+          var transCss = 'transform ' + durationMs + 'ms ' + easing;
+          mediaWrap.style.transition = transCss;
+          mediaWrap.style.transform = 'translate3d(' + targetX + 'px, 0, 0)';
+          if (peekPrev.firstChild && peekPrev.style.visibility === 'visible') {
+            peekPrev.style.transition = transCss;
+            peekPrev.style.transform = 'translate3d(' + (targetX - stepPx) + 'px, 0, 0)';
+          }
+          if (peekNext.firstChild && peekNext.style.visibility === 'visible') {
+            peekNext.style.transition = transCss;
+            peekNext.style.transform = 'translate3d(' + (targetX + stepPx) + 'px, 0, 0)';
+          }
+        },
+        onCommitSlide: function(dir, vw, unlock) {
+          if (!ov.isConnected) {
+            unlock();
+            return;
+          }
+          var prevBtn = ov.querySelector('button[aria-label="Previous item"]');
+          var nextBtn = ov.querySelector('button[aria-label="Next item"]');
+          var btn = dir === 1 ? nextBtn : prevBtn;
+          var landedPeek = dir === 1 ? peekNext : peekPrev;
+          var hasLandedVisual = Boolean(landedPeek.firstChild);
+
+          mediaWrap.style.transition = 'none';
+          resetAllZoomInOverlay();
+          setPhotosChromeHidden(false);
+          if (hasLandedVisual) {
+            landedPeek.style.transition = 'none';
+            landedPeek.style.transform = 'translate3d(0px, 0px, 0px)';
+          }
+          mediaWrap.style.opacity = '1';
+          mediaWrap.style.visibility = 'visible';
+          mediaWrap.style.clip = 'auto';
+          mediaWrap.style.clipPath = 'none';
+          mediaWrap.style.transform = 'translate3d(0px, 0px, 0px)';
+          void mediaWrap.offsetWidth;
+
+          if (btn && btn.isConnected) btn.click();
+          requestAnimationFrame(function() {
+            if (ov.isConnected) swapCachedPhotosImgIfAvailable();
+            resetPeekSlides(vw);
+            unlock();
+            requestAnimationFrame(function() {
+              if (ov.isConnected) swapCachedPhotosImgIfAvailable();
+            });
+          });
+        },
+        onSnapBackEnd: function() {
+          mediaWrap.style.transition = 'none';
+          mediaWrap.style.transform = 'translate3d(0px, 0px, 0px)';
+          void mediaWrap.offsetWidth;
+          resetPeekSlides();
+        }
+      });
+    } catch (e) {}
+  };
+
+  function isDropdownOrTrayElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var cls = String(el.className || '');
+    if (!cls) return false;
+    // Header Upload/Download trays
+    if (cls.indexOf('top-16') !== -1 && cls.indexOf('rounded-2xl') !== -1 &&
+        (cls.indexOf('shadow-2xl') !== -1 || cls.indexOf('shadow-xl') !== -1)) {
+      return true;
+    }
+    // Floating 3-dot / action dropdown menus inside cards/rows/headers (skip grid cards themselves)
+    if (cls.indexOf('absolute') !== -1 &&
+        cls.indexOf('rounded-xl') !== -1 &&
+        (cls.indexOf('shadow-xl') !== -1 || cls.indexOf('shadow-2xl') !== -1) &&
+        cls.indexOf('group') === -1) {
+      return true;
+    }
+    return false;
+  }
+
+  window.__cgAnimateAddedSubtree = function(node) {
+    try {
+      if (!node || node.nodeType !== 1) return;
+      if (node.id === 'cg-mobile-sidebar-backdrop' || node.getAttribute('data-cg-clone') === '1') return;
+
+      if ((node.matches && (node.matches('.fixed.inset-0') || node.matches('[role="dialog"]')))) {
+        animateModalOverlayMount(node);
+      } else if (isDropdownOrTrayElement(node)) {
+        runCompositorEnter(node, 'translate3d(0, -6px, 0) scale(0.98)', 0, 160, 'cubic-bezier(0.05, 0.7, 0.1, 1.0)');
+      }
+
+      if (typeof node.querySelectorAll === 'function') {
+        var modals = node.querySelectorAll('.fixed.inset-0, [role="dialog"]');
+        for (var i = 0; i < modals.length; i++) {
+          animateModalOverlayMount(modals[i]);
+        }
+        var trays = node.querySelectorAll('.top-16.rounded-2xl, .absolute.rounded-xl.shadow-xl, .absolute.rounded-xl.shadow-2xl');
+        for (var j = 0; j < trays.length; j++) {
+          if (isDropdownOrTrayElement(trays[j])) {
+            runCompositorEnter(trays[j], 'translate3d(0, -6px, 0) scale(0.98)', 0, 160, 'cubic-bezier(0.05, 0.7, 0.1, 1.0)');
+          }
+        }
+      }
+    } catch (e) {}
+  };
+
+  function getOrCreateSidebarBackdrop(aside) {
+    var bd = document.getElementById('cg-mobile-sidebar-backdrop');
+    if (!bd && document.body) {
+      bd = document.createElement('div');
+      bd.id = 'cg-mobile-sidebar-backdrop';
+      bd.addEventListener('click', function(e) {
+        e.stopPropagation();
+        closeMobileSidebarGracefully();
+      });
+      if (aside && aside.parentNode) {
+        aside.parentNode.insertBefore(bd, aside);
+      } else {
+        document.body.appendChild(bd);
+      }
+    }
+    return bd;
+  }
+
+  function closeMobileSidebarGracefully() {
+    if (window.innerWidth >= 768) return false;
+    var aside = document.querySelector('aside.fixed.left-0.top-0');
+    if (!aside || !aside.classList.contains('translate-x-0')) return false;
+    var menuBtn = document.querySelector('button[aria-label="Toggle navigation menu"]');
+    if (menuBtn) {
+      menuBtn.click();
+      return true;
+    }
+    var mainEl = document.querySelector('main');
+    if (mainEl) {
+      mainEl.click();
+      return true;
+    }
+    return false;
+  }
+
+  function syncSidebarBackdropState(aside) {
+    try {
+      if (!aside) return;
+      var bd = getOrCreateSidebarBackdrop(aside);
+      if (!bd) return;
+      var isOpenMobile =
+        window.innerWidth < 768 &&
+        aside.classList.contains('translate-x-0') &&
+        !aside.classList.contains('-translate-x-full');
+      if (isOpenMobile) {
+        bd.classList.add('cg-open');
+      } else {
+        bd.classList.remove('cg-open');
+      }
+    } catch (e) {}
+  }
+
+  function attachMobileSidebarHandlers(aside) {
+    if (!aside || aside.__cgSidebarHooked) return;
+    aside.__cgSidebarHooked = true;
+
+    syncSidebarBackdropState(aside);
+
+    if (window.MutationObserver) {
+      var asideObs = new MutationObserver(function() {
+        syncSidebarBackdropState(aside);
+      });
+      asideObs.observe(aside, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    var drag = {
+      active: false,
+      decided: false,
+      startX: 0,
+      startY: 0,
+      startAt: 0,
+      lastDx: 0
+    };
+
+    aside.addEventListener('touchstart', function(e) {
+      if (window.innerWidth >= 768 || !aside.classList.contains('translate-x-0')) return;
+      if (!e.touches || e.touches.length !== 1) return;
+      drag.active = true;
+      drag.decided = false;
+      drag.startX = e.touches[0].clientX;
+      drag.startY = e.touches[0].clientY;
+      drag.startAt = Date.now();
+      drag.lastDx = 0;
+    }, { passive: true });
+
+    aside.addEventListener('touchmove', function(e) {
+      if (!drag.active || !e.touches || e.touches.length !== 1) return;
+      var dx = e.touches[0].clientX - drag.startX;
+      var dy = e.touches[0].clientY - drag.startY;
+      if (!drag.decided) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (Math.abs(dy) > Math.abs(dx) || dx >= 0) {
+          drag.active = false;
+          return;
+        }
+        drag.decided = true;
+        aside.classList.add('cg-dragging');
+      }
+      if (dx > 0) dx = 0;
+      drag.lastDx = dx;
+      e.preventDefault();
+      aside.style.transition = 'none';
+      aside.style.transform = 'translate3d(' + dx + 'px, 0, 0)';
+      var bd = document.getElementById('cg-mobile-sidebar-backdrop');
+      if (bd) {
+        var w = Math.max(200, aside.offsetWidth || 256);
+        bd.style.transition = 'none';
+        bd.style.opacity = String(Math.max(0, 1 + dx / w));
+      }
+    }, { passive: false });
+
+    function finishSidebarDrag() {
+      if (!drag.active) return;
+      var wasDecided = drag.decided;
+      var dx = drag.lastDx;
+      var dt = Math.max(1, Date.now() - drag.startAt);
+      var velocity = dx / dt;
+      drag.active = false;
+      drag.decided = false;
+      if (!wasDecided) return;
+
+      aside.classList.remove('cg-dragging');
+      var bd = document.getElementById('cg-mobile-sidebar-backdrop');
+
+      if (dx < -65 || velocity < -0.45) {
+        aside.style.transition = 'transform 180ms cubic-bezier(0.3, 0.0, 0.8, 0.15)';
+        aside.style.transform = 'translate3d(-100%, 0, 0)';
+        if (bd) {
+          bd.style.transition = 'opacity 180ms cubic-bezier(0.3, 0.0, 0.8, 0.15)';
+          bd.style.opacity = '0';
+        }
+        closeMobileSidebarGracefully();
+        setTimeout(function() {
+          aside.style.transition = '';
+          aside.style.transform = '';
+          if (bd) {
+            bd.style.transition = '';
+            bd.style.opacity = '';
+          }
+        }, 195);
+        return;
+      }
+
+      aside.style.transition = 'transform 180ms cubic-bezier(0.05, 0.7, 0.1, 1.0)';
+      aside.style.transform = 'translate3d(0, 0, 0)';
+      if (bd) {
+        bd.style.transition = 'opacity 180ms cubic-bezier(0.05, 0.7, 0.1, 1.0)';
+        bd.style.opacity = '1';
+      }
+      setTimeout(function() {
+        aside.style.transition = '';
+        aside.style.transform = '';
+        if (bd) {
+          bd.style.transition = '';
+          bd.style.opacity = '';
+        }
+      }, 195);
+    }
+
+    aside.addEventListener('touchend', finishSidebarDrag, { passive: true });
+    aside.addEventListener('touchcancel', finishSidebarDrag, { passive: true });
+  }
+
+  window.__cgEnsureSidebarHook = function(root) {
+    try {
+      var target = root || document.body;
+      if (!target) return;
+      if (target.tagName === 'ASIDE' && target.classList && target.classList.contains('fixed')) {
+        attachMobileSidebarHandlers(target);
+        return;
+      }
+      if (typeof target.querySelector === 'function') {
+        var aside = target.querySelector('aside.fixed.left-0.top-0');
+        if (aside) attachMobileSidebarHandlers(aside);
+      }
+    } catch (e) {}
+  };
+  window.__cgEnsureSidebarHook(document.body || document.documentElement);
+
+  // Route / Tab Content Settle (160ms on primary view change only, zero per-card lag)
+  var lastTabRouteKey = '';
+  function getActiveRouteTabKey() {
+    try {
+      var p = new URLSearchParams(window.location.search || '');
+      return window.location.pathname + '|v=' + (p.get('view') || '') + '|t=' + (p.get('tab') || '');
+    } catch (e) {
+      return window.location.pathname + window.location.search;
+    }
+  }
+  lastTabRouteKey = getActiveRouteTabKey();
+
+  function triggerTabContentSettle() {
+    var nextKey = getActiveRouteTabKey();
+    if (nextKey === lastTabRouteKey) return;
+    lastTabRouteKey = nextKey;
+    requestAnimationFrame(function() {
+      var mainEl = document.querySelector('main');
+      if (!mainEl) return;
+      var viewContainer = mainEl.lastElementChild || mainEl;
+      if (!viewContainer || viewContainer === mainEl) {
+        viewContainer = mainEl;
+      }
+      viewContainer.__cgEnterAnimated = false;
+      runCompositorEnter(viewContainer, 'translate3d(0, 6px, 0)', 0.4, 160, 'cubic-bezier(0.05, 0.7, 0.1, 1.0)');
+    });
+  }
+
+  if (window.history) {
+    ['pushState', 'replaceState'].forEach(function(methodName) {
+      var origMethod = window.history[methodName];
+      if (typeof origMethod === 'function') {
+        window.history[methodName] = function() {
+          var ret = origMethod.apply(this, arguments);
+          triggerTabContentSettle();
+          return ret;
+        };
+      }
+    });
+  }
+  window.addEventListener('popstate', triggerTabContentSettle);
 
   // --- 0b. Native Print Bridge ---
   try {
@@ -251,13 +2179,47 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     };
   } catch (e) {}
 
-  // --- 1. Native Chunked HEIC Decoder Bridge via Worker.prototype.postMessage ---
+  // --- 1. Native Chunked HEIC Decoder Bridge (Shared by Worker & Unified Lightbox) ---
   var blobStore = new Map();
+  var persistentBlobUrls = new Set();
   var heicWorkerBlobCache = new Map();
+  var heicBlobUrlCache = new Map();
+  var heicBlobUrlInFlight = new Map();
   var heicBufferInFlight = new Map();
   var pendingHeicWorkerRequests = new Map();
   var heicTransferSeq = 0;
   var prefetchedHeicIds = new Set();
+
+  function isHeicBuffer(rawBuffer) {
+    try {
+      var u8;
+      if (rawBuffer instanceof Uint8Array) {
+        u8 = rawBuffer;
+      } else if (rawBuffer instanceof ArrayBuffer) {
+        u8 = new Uint8Array(rawBuffer);
+      } else if (ArrayBuffer.isView(rawBuffer)) {
+        u8 = new Uint8Array(rawBuffer.buffer, rawBuffer.byteOffset, rawBuffer.byteLength);
+      } else {
+        return false;
+      }
+      if (!u8 || u8.byteLength < 12) return false;
+      // ISO-BMFF 'ftyp' box signature at bytes 4..7
+      if (u8[4] !== 0x66 || u8[5] !== 0x74 || u8[6] !== 0x79 || u8[7] !== 0x70) {
+        return false;
+      }
+      var heicBrands = {
+        heic: true, heix: true, hevc: true, hevx: true,
+        heim: true, heis: true, mif1: true, msf1: true
+      };
+      var scanLimit = Math.min(u8.byteLength, 32);
+      for (var off = 8; off + 4 <= scanLimit; off += 4) {
+        if (off === 12) continue; // skip 4-byte minor_version
+        var brand = String.fromCharCode(u8[off], u8[off + 1], u8[off + 2], u8[off + 3]).toLowerCase();
+        if (heicBrands[brand]) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
 
   function computeHeicBufferSignature(uint8) {
     var len = uint8.length;
@@ -333,6 +2295,11 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       var jpegBlob = new Blob(entry.chunks, { type: 'image/jpeg' });
       if (entry.cacheKey) {
         heicWorkerBlobCache.set(entry.cacheKey, jpegBlob);
+        while (heicWorkerBlobCache.size > 60) {
+          var oldestWbKey = heicWorkerBlobCache.keys().next().value;
+          if (oldestWbKey === undefined) break;
+          heicWorkerBlobCache.delete(oldestWbKey);
+        }
       }
       entry.resolve(jpegBlob);
     } catch (e) {
@@ -347,7 +2314,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     }
   };
 
-  function decodeHeicBufferWithNative(rawBuffer) {
+  function decodeHeicBufferWithNative(rawBuffer, explicitCacheKey, bypassPassthrough) {
     var uint8;
     if (rawBuffer instanceof Uint8Array) {
       uint8 = rawBuffer;
@@ -356,10 +2323,10 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     } else if (ArrayBuffer.isView(rawBuffer)) {
       uint8 = new Uint8Array(rawBuffer.buffer, rawBuffer.byteOffset, rawBuffer.byteLength);
     } else {
-      return Promise.reject(new Error('Unsupported HEIC buffer type'));
+      return Promise.reject(new Error('Unsupported image buffer type'));
     }
 
-    if (uint8.byteLength >= 4) {
+    if (!bypassPassthrough && uint8.byteLength >= 4) {
       var isJpeg = uint8[0] === 0xFF && uint8[1] === 0xD8 && uint8[2] === 0xFF;
       var isPng = uint8[0] === 0x89 && uint8[1] === 0x50 && uint8[2] === 0x4E && uint8[3] === 0x47;
       if (isJpeg || isPng) {
@@ -368,7 +2335,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       }
     }
 
-    var cacheKey = computeHeicBufferSignature(uint8);
+    var cacheKey = explicitCacheKey ? String(explicitCacheKey) : computeHeicBufferSignature(uint8);
     if (heicWorkerBlobCache.has(cacheKey)) {
       return Promise.resolve(heicWorkerBlobCache.get(cacheKey));
     }
@@ -386,7 +2353,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       var timer = setTimeout(function() {
         if (pendingHeicWorkerRequests.has(reqId)) {
           pendingHeicWorkerRequests.delete(reqId);
-          reject(new Error('Native HEIC chunk decode timed out'));
+          reject(new Error('Native image chunk decode timed out'));
         }
       }, 30000);
 
@@ -431,6 +2398,56 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     heicBufferInFlight.set(cacheKey, jobPromise);
     return jobPromise;
   }
+
+  window.__cgDecodeImageBufferToJpegBlobUrl = function(arrayBuffer, cacheKey, bypassPassthrough) {
+    var uint8;
+    if (arrayBuffer instanceof Uint8Array) {
+      uint8 = arrayBuffer;
+    } else if (arrayBuffer instanceof ArrayBuffer) {
+      uint8 = new Uint8Array(arrayBuffer);
+    } else if (ArrayBuffer.isView(arrayBuffer)) {
+      uint8 = new Uint8Array(arrayBuffer.buffer, arrayBuffer.byteOffset, arrayBuffer.byteLength);
+    } else {
+      return Promise.reject(new Error('Invalid image buffer'));
+    }
+
+    var resolvedKey = cacheKey ? String(cacheKey) : computeHeicBufferSignature(uint8);
+    if (heicBlobUrlCache.has(resolvedKey)) {
+      return Promise.resolve(heicBlobUrlCache.get(resolvedKey));
+    }
+    if (heicBlobUrlInFlight.has(resolvedKey)) {
+      return heicBlobUrlInFlight.get(resolvedKey);
+    }
+
+    var p = decodeHeicBufferWithNative(uint8, resolvedKey, Boolean(bypassPassthrough)).then(function(jpegBlob) {
+      var createObjUrl = typeof origCreateObjectURL === 'function'
+        ? origCreateObjectURL
+        : window.URL.createObjectURL;
+      var blobUrl = createObjUrl(jpegBlob);
+      blobStore.set(blobUrl, jpegBlob);
+      persistentBlobUrls.add(blobUrl);
+      heicBlobUrlCache.set(resolvedKey, blobUrl);
+      while (heicBlobUrlCache.size > 60) {
+        var oldestHbKey = heicBlobUrlCache.keys().next().value;
+        if (oldestHbKey === undefined) break;
+        heicBlobUrlCache.delete(oldestHbKey);
+      }
+      return blobUrl;
+    }).then(function(url) {
+      heicBlobUrlInFlight.delete(resolvedKey);
+      return url;
+    }, function(err) {
+      heicBlobUrlInFlight.delete(resolvedKey);
+      throw err;
+    });
+
+    heicBlobUrlInFlight.set(resolvedKey, p);
+    return p;
+  };
+
+  window.__cgDecodeHeicBufferToJpegBlobUrl = function(arrayBuffer, cacheKey) {
+    return window.__cgDecodeImageBufferToJpegBlobUrl(arrayBuffer, cacheKey, true);
+  };
 
   function deliverWorkerResult(workerInstance, payload) {
     var evt = { data: payload };
@@ -545,13 +2562,21 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     try {
       if (!root) return;
       if (root.tagName === 'IMG') {
+        if (root.classList && root.classList.contains('cg-lb-img')) {
+          root.decoding = 'sync';
+          return;
+        }
         root.decoding = 'async';
         return;
       }
       if (typeof root.querySelectorAll === 'function') {
         var imgs = root.querySelectorAll('img');
         for (var i = 0; i < imgs.length; i++) {
-          imgs[i].decoding = 'async';
+          if (imgs[i].classList && imgs[i].classList.contains('cg-lb-img')) {
+            imgs[i].decoding = 'sync';
+          } else {
+            imgs[i].decoding = 'async';
+          }
         }
       }
     } catch (e) {}
@@ -559,6 +2584,220 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
 
   var lastForwardedVideoUrl = '';
   var lastForwardedVideoAt = 0;
+  window.__cgVideoContext = null;
+  window.__cgSwappingVideoUntil = 0;
+
+  function showVideoLaunchBackdrop(posterUrl) {
+    try {
+      if (!document.body) return;
+      var bd = document.getElementById('cg-video-launching-backdrop');
+      if (!bd) {
+        bd = document.createElement('div');
+        bd.id = 'cg-video-launching-backdrop';
+        document.body.appendChild(bd);
+      }
+      bd.innerHTML = '';
+      if (posterUrl) {
+        var img = document.createElement('img');
+        img.alt = '';
+        if (posterUrl.indexOf('files.cloudguard.site') !== -1) {
+          img.crossOrigin = 'use-credentials';
+        }
+        img.src = posterUrl;
+        bd.appendChild(img);
+      }
+      var spin = document.createElement('div');
+      spin.className = 'cg-vid-launch-spin';
+      bd.appendChild(spin);
+    } catch (e) {}
+  }
+
+  window.__cgHideVideoLaunchBackdrop = function() {
+    try {
+      var bd = document.getElementById('cg-video-launching-backdrop');
+      if (bd && bd.parentNode) {
+        bd.parentNode.removeChild(bd);
+      }
+    } catch (e) {}
+  };
+
+  function getActiveVideoMediaList() {
+    try {
+      if (unifiedLightboxState && unifiedLightboxState.rootEl &&
+          unifiedLightboxState.mediaItems && unifiedLightboxState.mediaItems.length) {
+        return { mode: 'unified', items: unifiedLightboxState.mediaItems };
+      }
+      if (window.location.pathname === '/dashboard/photos' && trackedMediaItems && trackedMediaItems.length) {
+        var photosList = [];
+        for (var i = 0; i < trackedMediaItems.length; i++) {
+          var tm = trackedMediaItems[i];
+          if (!tm || !tm.id) continue;
+          var reg = window.__cgFileRegistry.byId.get(String(tm.id)) || null;
+          var name = (reg && reg.name) || tm.name || '';
+          var mime = (reg && reg.mimeType) || tm.mimeType || '';
+          photosList.push({
+            _id: String(tm.id),
+            name: name,
+            mimeType: mime,
+            size: reg ? reg.size : 0,
+            thumbnailUrl: (reg && reg.thumbnailUrl) || '',
+            isShared: false,
+            isVideo: isVideoMediaInfo(name, mime)
+          });
+        }
+        if (photosList.length > 0) {
+          return { mode: 'photos', items: photosList };
+        }
+      }
+      var domItems = buildRichMediaItemsFromView();
+      return {
+        mode: window.location.pathname === '/dashboard/photos' ? 'photos' : 'unified',
+        items: domItems
+      };
+    } catch (e) {
+      return { mode: 'photos', items: [] };
+    }
+  }
+
+  function syncVideoContextForMedia(fileId, fileName, preferredMode) {
+    try {
+      var listObj = getActiveVideoMediaList();
+      var items = listObj.items || [];
+      var idx = -1;
+      if (fileId) {
+        for (var i = 0; i < items.length; i++) {
+          if (String(items[i]._id || '') === String(fileId)) {
+            idx = i;
+            break;
+          }
+        }
+      }
+      if (idx === -1 && fileName) {
+        idx = findMatchingMediaIndex(items, fileName);
+      }
+      if (items.length > 0 && idx !== -1) {
+        window.__cgVideoContext = {
+          mode: preferredMode || listObj.mode,
+          items: items,
+          index: idx
+        };
+      }
+    } catch (e) {}
+  }
+
+  function launchNativeVideoForItem(item, list, idx, mode) {
+    try {
+      if (!item || !window.CloudGuardVideo) return false;
+      window.__cgVideoContext = {
+        mode: mode || (window.location.pathname === '/dashboard/photos' ? 'photos' : 'unified'),
+        items: list || [item],
+        index: idx >= 0 ? idx : 0
+      };
+      var poster = item.thumbnailUrl || '';
+      if (!poster && item._id && window.__cgRecoveredThumbCache) {
+        poster = window.__cgRecoveredThumbCache.get(String(item._id)) || '';
+      }
+      showVideoLaunchBackdrop(poster);
+      runSlidingWindowPrefetch(window.__cgVideoContext.items, window.__cgVideoContext.index);
+
+      var fId = String(item._id || '');
+      if (typeof window.__cgPauseIdlePrewarm === 'function') {
+        window.__cgPauseIdlePrewarm(1200);
+      }
+      var cached = fId ? window.__cgResolvedMediaCache.get(fId) : null;
+      if (cached && cached.fullUrl) {
+        lastForwardedVideoUrl = cached.fullUrl;
+        lastForwardedVideoAt = Date.now();
+        window.CloudGuardVideo.postMessage(JSON.stringify({
+          url: cached.fullUrl,
+          title: item.name || 'CloudGuard Video',
+          fileId: fId,
+          userAgent: navigator.userAgent || ''
+        }));
+        return true;
+      }
+
+      if (typeof resolveMediaSlideUrl === 'function' && fId) {
+        resolveMediaSlideUrl(item).then(function(res) {
+          if (res && res.fullUrl) {
+            lastForwardedVideoUrl = res.fullUrl;
+            lastForwardedVideoAt = Date.now();
+            window.CloudGuardVideo.postMessage(JSON.stringify({
+              url: res.fullUrl,
+              title: item.name || 'CloudGuard Video',
+              fileId: fId,
+              userAgent: navigator.userAgent || ''
+            }));
+          } else {
+            window.__cgHideVideoLaunchBackdrop();
+          }
+        }).catch(function() {
+          window.__cgHideVideoLaunchBackdrop();
+        });
+        return true;
+      }
+      return false;
+    } catch (e) {
+      window.__cgHideVideoLaunchBackdrop();
+      return false;
+    }
+  }
+
+  window.__cgHandleVideoSwipe = function(dir) {
+    try {
+      var ctx = window.__cgVideoContext;
+      if (!ctx || !ctx.items || !ctx.items.length) return;
+      var step = dir === 'next' ? 1 : -1;
+      var nextIdx = ctx.index + step;
+      if (nextIdx < 0 || nextIdx >= ctx.items.length) return;
+
+      var targetItem = ctx.items[nextIdx];
+      ctx.index = nextIdx;
+      runSlidingWindowPrefetch(ctx.items, nextIdx);
+
+      if (targetItem.isVideo) {
+        window.__cgSwappingVideoUntil = Date.now() + 1800;
+        if (ctx.mode === 'photos') {
+          var ov = document.querySelector('div.fixed.inset-0.z-50');
+          if (ov) {
+            var pBtn = ov.querySelector(step === 1 ? 'button[aria-label="Next item"]' : 'button[aria-label="Previous item"]');
+            if (pBtn) pBtn.click();
+          }
+        } else if (unifiedLightboxState && unifiedLightboxState.rootEl) {
+          unifiedLightboxState.currentIndex = nextIdx;
+          syncUnifiedSlidesStage();
+        }
+        resolveMediaSlideUrl(targetItem).then(function(res) {
+          if (!res || !res.fullUrl || !window.CloudGuardVideoNav) return;
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'swapVideo',
+            url: res.fullUrl,
+            title: targetItem.name || 'CloudGuard Video',
+            fileId: String(targetItem._id || ''),
+            userAgent: navigator.userAgent || ''
+          }));
+        }).catch(function() {});
+        return;
+      }
+
+      // Transition Video -> Neighboring Photo: always land cleanly in unified lightbox
+      window.__cgSwappingVideoUntil = Date.now() + 1800;
+      if (unifiedLightboxState && unifiedLightboxState.rootEl) {
+        unifiedLightboxState.currentIndex = nextIdx;
+        syncUnifiedSlidesStage();
+      } else {
+        var photosOv = ctx.mode === 'photos' ? document.querySelector('div.fixed.inset-0.z-50') : null;
+        if (photosOv) {
+          photosOv.setAttribute('data-cg-suppressed-modal', '1');
+        }
+        openUnifiedFullscreenLightbox(ctx.items, nextIdx, photosOv);
+      }
+      window.__cgHideVideoLaunchBackdrop();
+      if (window.CloudGuardVideoNav) {
+        window.CloudGuardVideoNav.postMessage(JSON.stringify({ op: 'closeForPhoto' }));
+      }
+    } catch (e) {}
+  };
 
   function resolveVideoTitle(video, src) {
     try {
@@ -599,6 +2838,12 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
   function forwardVideoUrlToNative(videoEl, rawSrc) {
     try {
       if (!window.CloudGuardVideo) return false;
+      if (videoEl && videoEl.closest && videoEl.closest('[data-cg-suppressed-modal="1"]')) {
+        return true;
+      }
+      if (window.__cgSwappingVideoUntil && Date.now() < window.__cgSwappingVideoUntil) {
+        return true;
+      }
       if (typeof rawSrc !== 'string') return false;
       var trimmed = rawSrc.trim();
       if (trimmed.indexOf('http://') !== 0 && trimmed.indexOf('https://') !== 0) {
@@ -613,15 +2858,69 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       lastForwardedVideoAt = now;
 
       var title = resolveVideoTitle(videoEl, trimmed);
+      var fId = signedUrlToFileIdMap.get(trimmed) || '';
+      syncVideoContextForMedia(fId, title);
+      var reg = fId ? window.__cgFileRegistry.byId.get(String(fId)) : null;
+      var posterUrl = (reg && reg.thumbnailUrl) ||
+        (videoEl && videoEl.getAttribute && videoEl.getAttribute('poster')) || '';
+      showVideoLaunchBackdrop(posterUrl);
+      if (typeof window.__cgPauseIdlePrewarm === 'function') {
+        window.__cgPauseIdlePrewarm(1200);
+      }
       window.CloudGuardVideo.postMessage(JSON.stringify({
         url: trimmed,
-        title: title
+        title: title,
+        fileId: fId,
+        userAgent: navigator.userAgent || ''
       }));
       return true;
     } catch (e) {
       return false;
     }
   }
+
+  window.__cgRefreshVideoForRetry = function(reqId, fileId) {
+    try {
+      var k = String(fileId || '').trim();
+      if (!k) {
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: '',
+            url: ''
+          }));
+        }
+        return;
+      }
+      window.__cgResolvedMediaCache.delete(k);
+      signedUrlMemCache.delete(k);
+      inFlightMediaResolutions.delete(k);
+      var reg = window.__cgFileRegistry.byId.get(k);
+      var isSharedFlag = reg ? Boolean(reg.isShared) : isSharedRouteActive();
+      fetchSignedAccessForId(k, isSharedFlag, true).then(function(data) {
+        var freshUrl = (data && (data.accessUrl || data.url || (data.file && data.file.url))) || '';
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: k,
+            url: freshUrl,
+            userAgent: navigator.userAgent || ''
+          }));
+        }
+      }).catch(function() {
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: k,
+            url: ''
+          }));
+        }
+      });
+    } catch (e) {}
+  };
 
   function routeVideoToNative(video) {
     try {
@@ -730,10 +3029,378 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     }
   }, true);
 
-  // --- 3. Media List Capture & WebView Background HEIC Prefetch ---
+  // --- 3. Media List Capture, Rich File Registry & Unified Full-Screen Lightbox ---
+  window.__cgFileRegistry = window.__cgFileRegistry || {
+    byId: new Map(),
+    byName: new Map(),
+    lists: { files: [], shared: [], recent: [] }
+  };
+  window.__cgResolvedMediaCache = window.__cgResolvedMediaCache || new Map();
+
+  var MAX_RESOLVED_MEMORY_CACHE = 60;
+
+  function revokeEvictedMediaBlobUrl(blobUrl) {
+    try {
+      if (!blobUrl || blobUrl.indexOf('blob:') !== 0) return;
+      persistentBlobUrls.delete(blobUrl);
+      blobStore.delete(blobUrl);
+      heicBlobUrlCache.forEach(function(v, k) {
+        if (v === blobUrl) heicBlobUrlCache.delete(k);
+      });
+      var revokeFn = typeof origRevokeObjectURL === 'function'
+        ? origRevokeObjectURL
+        : (window.URL && window.URL.revokeObjectURL);
+      if (typeof revokeFn === 'function') {
+        revokeFn.call(window.URL, blobUrl);
+      }
+    } catch (e) {}
+  }
+
+  function setResolvedMediaCacheEntry(fileId, entry) {
+    if (!fileId || !entry) return;
+    var k = String(fileId);
+    if (window.__cgResolvedMediaCache.has(k)) {
+      var prev = window.__cgResolvedMediaCache.get(k);
+      if (prev && prev.fullUrl && prev.fullUrl !== entry.fullUrl && prev.fullUrl.indexOf('blob:') === 0) {
+        revokeEvictedMediaBlobUrl(prev.fullUrl);
+      }
+      window.__cgResolvedMediaCache.delete(k);
+    }
+    window.__cgResolvedMediaCache.set(k, entry);
+    while (window.__cgResolvedMediaCache.size > MAX_RESOLVED_MEMORY_CACHE) {
+      var oldestKey = window.__cgResolvedMediaCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      var oldestVal = window.__cgResolvedMediaCache.get(oldestKey);
+      window.__cgResolvedMediaCache.delete(oldestKey);
+      if (oldestVal && oldestVal.fullUrl && oldestVal.fullUrl.indexOf('blob:') === 0) {
+        revokeEvictedMediaBlobUrl(oldestVal.fullUrl);
+      }
+    }
+  }
+
   var trackedMediaItems = [];
   var lastAuthHeader = '';
   var lastApiOrigin = 'https://api.cloudguard.site';
+  var inFlightMediaResolutions = new Map();
+  var signedUrlToFileIdMap = new Map();
+
+  // --- 3a. Persistent 25-Min Signed-URL Cache + Native Disk Cache Bridge + Sliding-Window Prefetch ---
+  var SIGNED_URL_STORAGE_KEY = 'cg_signed_url_cache_v1';
+  var SIGNED_URL_TTL_MS = 25 * 60 * 1000;
+  var signedUrlMemCache = new Map();
+  var signedUrlPersistTimer = null;
+  var diskCachePending = new Map();
+  var diskCacheBlobInFlight = new Map();
+  var diskCacheReqSeq = 0;
+
+  function hydrateSignedUrlCache() {
+    try {
+      var raw = window.localStorage.getItem(SIGNED_URL_STORAGE_KEY);
+      if (!raw) return;
+      var obj = JSON.parse(raw);
+      if (!obj || typeof obj !== 'object') return;
+      var now = Date.now();
+      var keys = Object.keys(obj);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        var v = obj[k];
+        if (v && v.expiresAt > now && (v.accessUrl || v.url)) {
+          signedUrlMemCache.set(k, v);
+          if (v.accessUrl) signedUrlToFileIdMap.set(v.accessUrl, k);
+          if (v.url) signedUrlToFileIdMap.set(v.url, k);
+        }
+      }
+    } catch (e) {}
+  }
+  hydrateSignedUrlCache();
+
+  function schedulePersistSignedUrlCache() {
+    if (signedUrlPersistTimer) return;
+    signedUrlPersistTimer = setTimeout(function() {
+      signedUrlPersistTimer = null;
+      try {
+        var now = Date.now();
+        var entries = [];
+        signedUrlMemCache.forEach(function(val, key) {
+          if (val && val.expiresAt > now) {
+            entries.push([key, val]);
+          }
+        });
+        if (entries.length > 250) {
+          entries = entries.slice(entries.length - 250);
+        }
+        var out = {};
+        for (var i = 0; i < entries.length; i++) {
+          out[entries[i][0]] = entries[i][1];
+        }
+        window.localStorage.setItem(SIGNED_URL_STORAGE_KEY, JSON.stringify(out));
+      } catch (e) {}
+    }, 250);
+  }
+
+  function getCachedSignedAccess(fileId) {
+    if (!fileId) return null;
+    var k = String(fileId);
+    var entry = signedUrlMemCache.get(k);
+    if (entry && entry.expiresAt > Date.now() && (entry.accessUrl || entry.url)) {
+      return entry;
+    }
+    if (entry) signedUrlMemCache.delete(k);
+    return null;
+  }
+
+  function saveSignedAccessCache(fileId, payloadObj, isSharedReq) {
+    if (!fileId || !payloadObj || typeof payloadObj !== 'object') return;
+    var accessUrl = payloadObj.accessUrl || payloadObj.url || (payloadObj.file && payloadObj.file.url) || '';
+    var downloadUrl = payloadObj.downloadUrl || '';
+    if (!accessUrl && !downloadUrl) return;
+    var key = String(fileId);
+    var fileObj = payloadObj.file && typeof payloadObj.file === 'object' ? payloadObj.file : null;
+    var fName = (fileObj && (fileObj.originalName || fileObj.name)) || payloadObj.originalName || payloadObj.name || '';
+    var fMime = (fileObj && (fileObj.mimeType || fileObj.mimetype)) || payloadObj.mimeType || payloadObj.mimetype || '';
+    var record = {
+      accessUrl: accessUrl,
+      url: payloadObj.url || accessUrl,
+      downloadUrl: downloadUrl,
+      fileName: fName,
+      mimeType: fMime,
+      isVideo: isVideoMediaInfo(fName, fMime),
+      isShared: Boolean(isSharedReq),
+      rawPayload: payloadObj,
+      expiresAt: Date.now() + SIGNED_URL_TTL_MS
+    };
+    signedUrlMemCache.set(key, record);
+    if (accessUrl) signedUrlToFileIdMap.set(accessUrl, key);
+    if (record.url) signedUrlToFileIdMap.set(record.url, key);
+    schedulePersistSignedUrlCache();
+  }
+
+  function base64ToUint8Array(b64) {
+    var bin = window.atob(b64);
+    var len = bin.length;
+    var bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  window.__cgMediaCacheReceiveInline = function(requestId, b64Data) {
+    try {
+      var entry = diskCachePending.get(requestId);
+      if (!entry) return;
+      diskCachePending.delete(requestId);
+      if (entry.timer) clearTimeout(entry.timer);
+      if (!b64Data) {
+        entry.resolve(null);
+        return;
+      }
+      var bytes = base64ToUint8Array(b64Data);
+      entry.resolve(new Blob([bytes], { type: 'image/jpeg' }));
+    } catch (e) {
+      var fb = diskCachePending.get(requestId);
+      if (fb) {
+        diskCachePending.delete(requestId);
+        if (fb.timer) clearTimeout(fb.timer);
+        fb.resolve(null);
+      }
+    }
+  };
+
+  window.__cgMediaCacheReceiveChunk = function(requestId, offset, totalBytes, b64Chunk) {
+    try {
+      var entry = diskCachePending.get(requestId);
+      if (!entry || !b64Chunk) return;
+      entry.chunks.push(base64ToUint8Array(b64Chunk));
+    } catch (e) {}
+  };
+
+  window.__cgMediaCacheFinish = function(requestId, success) {
+    try {
+      var entry = diskCachePending.get(requestId);
+      if (!entry) return;
+      diskCachePending.delete(requestId);
+      if (entry.timer) clearTimeout(entry.timer);
+      if (!success || !entry.chunks.length) {
+        entry.resolve(null);
+        return;
+      }
+      entry.resolve(new Blob(entry.chunks, { type: 'image/jpeg' }));
+    } catch (e) {
+      var fb = diskCachePending.get(requestId);
+      if (fb) {
+        diskCachePending.delete(requestId);
+        if (fb.timer) clearTimeout(fb.timer);
+        fb.resolve(null);
+      }
+    }
+  };
+
+  function requestDiskCachedJpegBlob(rawCacheKey) {
+    if (!rawCacheKey || !window.CloudGuardMediaCache) return Promise.resolve(null);
+    return new Promise(function(resolve) {
+      var reqId = 'mc_' + (++diskCacheReqSeq) + '_' + Date.now();
+      var timer = setTimeout(function() {
+        if (diskCachePending.has(reqId)) {
+          diskCachePending.delete(reqId);
+          resolve(null);
+        }
+      }, 6000);
+      diskCachePending.set(reqId, { resolve: resolve, timer: timer, chunks: [] });
+      try {
+        window.CloudGuardMediaCache.postMessage(JSON.stringify({
+          op: 'getCachedJpeg',
+          requestId: reqId,
+          fileId: String(rawCacheKey)
+        }));
+      } catch (e) {
+        clearTimeout(timer);
+        diskCachePending.delete(reqId);
+        resolve(null);
+      }
+    });
+  }
+
+  window.__cgGetDiskCachedImageBlobUrl = function(fileId) {
+    if (!fileId || !window.CloudGuardMediaCache) return Promise.resolve(null);
+    var k = String(fileId);
+    if (window.__cgResolvedMediaCache.has(k)) {
+      var mem = window.__cgResolvedMediaCache.get(k);
+      if (mem && !mem.isVideo && mem.fullUrl) return Promise.resolve(mem.fullUrl);
+    }
+    if (diskCacheBlobInFlight.has(k)) {
+      return diskCacheBlobInFlight.get(k);
+    }
+
+    var p = requestDiskCachedJpegBlob(k).then(function(blob) {
+      diskCacheBlobInFlight.delete(k);
+      if (!blob) return null;
+      var createObjUrl = typeof origCreateObjectURL === 'function'
+        ? origCreateObjectURL
+        : window.URL.createObjectURL;
+      var url = createObjUrl(blob);
+      blobStore.set(url, blob);
+      persistentBlobUrls.add(url);
+      setResolvedMediaCacheEntry(k, {
+        fullUrl: url,
+        isVideo: false,
+        timestamp: Date.now()
+      });
+      return url;
+    }, function() {
+      diskCacheBlobInFlight.delete(k);
+      return null;
+    });
+
+    diskCacheBlobInFlight.set(k, p);
+    return p;
+  };
+
+  function getDiskCachedThumbBlobUrl(fileId) {
+    if (!fileId || !window.CloudGuardMediaCache) return Promise.resolve(null);
+    var k = String(fileId);
+    if (window.__cgRecoveredThumbCache && window.__cgRecoveredThumbCache.has(k)) {
+      return Promise.resolve(window.__cgRecoveredThumbCache.get(k));
+    }
+    var thumbKey = 'thumb_' + k;
+    return requestDiskCachedJpegBlob(thumbKey).then(function(blob) {
+      if (!blob) return null;
+      var createObjUrl = typeof origCreateObjectURL === 'function'
+        ? origCreateObjectURL
+        : window.URL.createObjectURL;
+      var url = createObjUrl(blob);
+      blobStore.set(url, blob);
+      persistentBlobUrls.add(url);
+      return url;
+    }).catch(function() {
+      return null;
+    });
+  }
+
+  function saveDiskCachedJpegBuffer(fileId, rawBuffer) {
+    try {
+      if (!fileId || !rawBuffer || !window.CloudGuardMediaCache) return;
+      var uint8 = rawBuffer instanceof Uint8Array ? rawBuffer : new Uint8Array(rawBuffer);
+      if (uint8.byteLength < 64 || uint8.byteLength > 24 * 1024 * 1024) return;
+      var b64Chunks = uint8ToBase64Chunks(uint8);
+      if (b64Chunks.length === 1) {
+        window.CloudGuardMediaCache.postMessage(JSON.stringify({
+          op: 'saveCachedJpeg',
+          fileId: String(fileId),
+          base64Data: b64Chunks[0]
+        }));
+      } else if (b64Chunks.length > 1 && window.CloudGuardHeic) {
+        var transferId = 'save_' + String(fileId) + '_' + Date.now();
+        for (var c = 0; c < b64Chunks.length; c++) {
+          window.CloudGuardHeic.postMessage(JSON.stringify({
+            op: 'appendChunk',
+            transferId: transferId,
+            base64Chunk: b64Chunks[c],
+            reset: c === 0
+          }));
+        }
+        window.CloudGuardMediaCache.postMessage(JSON.stringify({
+          op: 'saveCachedJpeg',
+          fileId: String(fileId),
+          transferId: transferId
+        }));
+      }
+    } catch (e) {}
+  }
+
+  function requestVideoHeadPrefetch(signedUrl, fileId) {
+    try {
+      if (!signedUrl || !fileId || !window.CloudGuardMediaCache) return;
+      if (signedUrl.indexOf('http://') !== 0 && signedUrl.indexOf('https://') !== 0) return;
+      window.CloudGuardMediaCache.postMessage(JSON.stringify({
+        op: 'prefetchVideoHead',
+        url: signedUrl,
+        cacheKey: String(fileId),
+        maxBytes: 1048576
+      }));
+    } catch (e) {}
+  }
+
+  function normalizeFileKey(name) {
+    return String(name || '').trim().toLowerCase();
+  }
+
+  function isVideoMediaInfo(name, mimeType) {
+    var mime = String(mimeType || '').toLowerCase();
+    if (mime.indexOf('video/') === 0) return true;
+    return /\.(mp4|mov|webm|mkv|avi|m4v|3gp)$/i.test(String(name || '').trim());
+  }
+
+  function registerFileEntry(rawItem, isSharedFlag) {
+    try {
+      if (!rawItem || typeof rawItem !== 'object') return null;
+      var id = rawItem._id || rawItem.id;
+      if (!id) return null;
+      var name = String(rawItem.originalName || rawItem.name || '');
+      var prev = window.__cgFileRegistry.byId.get(String(id)) || {};
+      var entry = {
+        _id: String(id),
+        name: name || prev.name || '',
+        originalName: String(rawItem.originalName || prev.originalName || name || ''),
+        mimeType: String(rawItem.mimeType || rawItem.mimetype || prev.mimeType || ''),
+        size: Number(rawItem.size !== undefined ? rawItem.size : (prev.size || 0)),
+        thumbnailUrl: rawItem.thumbnailUrl || rawItem.thumbnail || prev.thumbnailUrl || '',
+        accessUrl: rawItem.accessUrl || rawItem.url || prev.accessUrl || '',
+        isShared: isSharedFlag !== undefined ? Boolean(isSharedFlag) : Boolean(rawItem.isShared || prev.isShared),
+        isMalicious: Boolean(rawItem.isMalicious || rawItem.status === 'Malicious' || rawItem.status === 'malware' || rawItem.securityStatus === 'threat_purged')
+      };
+      window.__cgFileRegistry.byId.set(entry._id, entry);
+      if (entry.name) {
+        window.__cgFileRegistry.byName.set(normalizeFileKey(entry.name), entry);
+      }
+      if (entry.originalName && entry.originalName !== entry.name) {
+        window.__cgFileRegistry.byName.set(normalizeFileKey(entry.originalName), entry);
+      }
+      return entry;
+    } catch (e) {
+      return null;
+    }
+  }
 
   function recordApiOriginFromUrl(rawUrl) {
     try {
@@ -748,9 +3415,12 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
   function getActiveAuthHeader() {
     if (lastAuthHeader) return lastAuthHeader;
     try {
-      var t = window.localStorage.getItem('token');
-      if (t && t !== 'null' && t !== 'undefined' && t !== 'cookie-session') {
-        return 'Bearer ' + t;
+      var keys = ['token', 'accessToken', 'authToken'];
+      for (var i = 0; i < keys.length; i++) {
+        var t = window.localStorage.getItem(keys[i]);
+        if (t && t !== 'null' && t !== 'undefined' && t !== 'cookie-session') {
+          return t.indexOf('Bearer ') === 0 ? t : ('Bearer ' + t);
+        }
       }
     } catch (e) {}
     return '';
@@ -762,17 +3432,17 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       return true;
     }
     var cleanName = String(fileName || '').toLowerCase().trim();
-    if (/\.(heic|heif)(\?|#|$)/i.test(cleanName)) {
+    if (/\.(heic|heif)(\.(heic|heif))*(\?|#|$)/i.test(cleanName)) {
       return true;
     }
     if (rawUrl) {
       try {
         var parsedUrl = new URL(String(rawUrl), window.location.href);
-        if (/\.(heic|heif)$/i.test(parsedUrl.pathname.toLowerCase())) {
+        if (/\.(heic|heif)(\.(heic|heif))*$/i.test(parsedUrl.pathname.toLowerCase())) {
           return true;
         }
         var disp = parsedUrl.searchParams.get('response-content-disposition') || '';
-        if (/\.(heic|heif)(["';\s]|$)/i.test(disp)) {
+        if (/\.(heic|heif)(\.(heic|heif))*(["';\s]|$)/i.test(disp)) {
           return true;
         }
       } catch (e) {}
@@ -784,30 +3454,81 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     try {
       if (!url || !rawText) return;
       var u = String(url);
-      if (u.indexOf('/api/photos') === -1 &&
-          (u.indexOf('/api/files') === -1 || u.indexOf('/access') !== -1 || u.indexOf('/download') !== -1)) {
+      var isPhotosEndpoint = u.indexOf('/api/photos') !== -1;
+      var isFilesEndpoint = u.indexOf('/api/files') !== -1 &&
+        u.indexOf('/access') === -1 &&
+        u.indexOf('/download') === -1 &&
+        u.indexOf('/storage-stats') === -1;
+      var isSharedEndpoint = u.indexOf('/api/shares/') !== -1 &&
+        u.indexOf('/access') === -1 &&
+        u.indexOf('/download-manifest') === -1;
+      if (!isPhotosEndpoint && !isFilesEndpoint && !isSharedEndpoint) {
         return;
       }
+
       var parsed = typeof rawText === 'string' ? JSON.parse(rawText) : rawText;
-      var arr = Array.isArray(parsed)
-        ? parsed
-        : (parsed && Array.isArray(parsed.photos) ? parsed.photos : (parsed && Array.isArray(parsed.files) ? parsed.files : null));
-      if (!arr || arr.length === 0) return;
+      var rawFiles = [];
+      if (Array.isArray(parsed)) {
+        rawFiles = parsed;
+      } else if (parsed && typeof parsed === 'object') {
+        if (Array.isArray(parsed.photos)) rawFiles = parsed.photos;
+        else if (Array.isArray(parsed.files)) rawFiles = parsed.files;
+        else if (Array.isArray(parsed.items)) {
+          for (var x = 0; x < parsed.items.length; x++) {
+            var it = parsed.items[x];
+            if (it && it.item && it.itemType !== 'folder') {
+              rawFiles.push(it.item);
+            }
+          }
+        }
+      }
+
+      if (!rawFiles || rawFiles.length === 0) return;
 
       var normalized = [];
-      for (var i = 0; i < arr.length; i++) {
-        var item = arr[i];
-        if (!item || typeof item !== 'object') continue;
-        var id = item._id || item.id;
-        if (!id) continue;
+      for (var i = 0; i < rawFiles.length; i++) {
+        var item = rawFiles[i];
+        var registered = registerFileEntry(item, isSharedEndpoint && u.indexOf('/by-me') === -1);
+        if (!registered) continue;
         normalized.push({
-          id: String(id),
-          name: String(item.originalName || item.name || ''),
-          mimeType: String(item.mimeType || item.mimetype || '')
+          id: registered._id,
+          name: registered.name,
+          mimeType: registered.mimeType
         });
       }
-      if (normalized.length > 0) {
+
+      if (normalized.length > 0 && isPhotosEndpoint) {
+        window.__cgPhotosList = [];
+        for (var pIdx = 0; pIdx < rawFiles.length; pIdx++) {
+          var rf = rawFiles[pIdx];
+          if (!rf || !(rf._id || rf.id)) continue;
+          window.__cgPhotosList.push({
+            _id: String(rf._id || rf.id),
+            id: String(rf._id || rf.id),
+            name: String(rf.originalName || rf.name || ''),
+            originalName: String(rf.originalName || rf.name || ''),
+            mimeType: String(rf.mimeType || rf.mimetype || ''),
+            size: Number(rf.size || 0),
+            thumbnailUrl: rf.thumbnailUrl || rf.thumbnail || '',
+            createdAt: rf.createdAt || rf.uploadedAt || ''
+          });
+        }
         trackedMediaItems = normalized;
+      } else if (normalized.length > 0 && isFilesEndpoint) {
+        if (u.indexOf('recent=true') !== -1) {
+          window.__cgFileRegistry.lists.recent = normalized;
+        } else {
+          window.__cgFileRegistry.lists.files = normalized;
+        }
+        if (!trackedMediaItems.length) trackedMediaItems = normalized;
+      } else if (normalized.length > 0 && isSharedEndpoint) {
+        window.__cgFileRegistry.lists.shared = normalized;
+      }
+      if (typeof window.__cgScheduleThumbScan === 'function') {
+        window.__cgScheduleThumbScan();
+      }
+      if (typeof window.__cgScheduleIdlePrewarm === 'function') {
+        window.__cgScheduleIdlePrewarm(250);
       }
     } catch (e) {}
   }
@@ -816,24 +3537,32 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     try {
       if (!url || !rawText) return null;
       var u = String(url);
-      var match = u.match(/\/api\/files\/([^/?]+)\/access/i);
+      var match = u.match(/\/api\/(?:files|shares\/file)\/([^/?]+)\/access/i);
       if (!match || u.indexOf('download=true') !== -1) {
         return null;
       }
+      var isSharedReq = u.indexOf('/api/shares/file/') !== -1;
       var fileId = match[1];
       var parsed = typeof rawText === 'string' ? JSON.parse(rawText) : null;
       if (!parsed || typeof parsed !== 'object') return null;
 
       var fileObj = parsed.file && typeof parsed.file === 'object' ? parsed.file : null;
+      if (fileObj) {
+        registerFileEntry(fileObj, isSharedReq);
+      }
+
+      var reg = window.__cgFileRegistry.byId.get(String(fileId));
       var fileName =
         (fileObj && (fileObj.originalName || fileObj.name)) ||
         parsed.originalName ||
         parsed.name ||
+        (reg && reg.name) ||
         '';
       var mimeType =
         (fileObj && (fileObj.mimeType || fileObj.mimetype)) ||
         parsed.mimeType ||
         parsed.mimetype ||
+        (reg && reg.mimeType) ||
         '';
 
       if (!fileName || !mimeType) {
@@ -847,7 +3576,16 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       }
 
       var candidateUrl = parsed.accessUrl || parsed.url || (fileObj && fileObj.url) || '';
+      saveSignedAccessCache(fileId, parsed, isSharedReq);
       var isHeic = isHeicAssetInfo(fileName, mimeType, candidateUrl);
+      var isVideo = isVideoMediaInfo(fileName, mimeType);
+      if (candidateUrl && isVideo) {
+        setResolvedMediaCacheEntry(String(fileId), {
+          fullUrl: candidateUrl,
+          isVideo: true,
+          timestamp: Date.now()
+        });
+      }
 
       return {
         fileId: String(fileId),
@@ -856,69 +3594,3189 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         fileName: fileName,
         mimeType: mimeType,
         candidateUrl: candidateUrl,
-        isHeic: isHeic
+        isHeic: isHeic,
+        isVideo: isVideo,
+        isShared: isSharedReq
       };
     } catch (e) {
       return null;
     }
   }
 
+  var prefetchQueue = [];
+  var prefetchActiveCount = 0;
+  var prefetchQueuedIds = new Set();
+  var MAX_PREFETCH_CONCURRENCY = 2;
+
+  function drainPredictivePrefetchQueue() {
+    while (prefetchActiveCount < MAX_PREFETCH_CONCURRENCY && prefetchQueue.length > 0) {
+      var taskItem = prefetchQueue.shift();
+      if (!taskItem || !taskItem._id) continue;
+      var tId = String(taskItem._id);
+      if (window.__cgResolvedMediaCache.has(tId) && !taskItem.isVideo) {
+        prefetchQueuedIds.delete(tId);
+        continue;
+      }
+      prefetchActiveCount++;
+      (function(targetItem, idKey) {
+        var runPromise = resolveMediaSlideUrl(targetItem).then(function(res) {
+          if (targetItem.isVideo && res && res.fullUrl) {
+            requestVideoHeadPrefetch(res.fullUrl, idKey);
+          }
+        }).catch(function() {});
+
+        Promise.resolve(runPromise).then(function() {
+          prefetchActiveCount = Math.max(0, prefetchActiveCount - 1);
+          prefetchQueuedIds.delete(idKey);
+          drainPredictivePrefetchQueue();
+        });
+      })(taskItem, tId);
+    }
+  }
+
+  function enqueuePredictivePrefetch(item) {
+    if (!item || !item._id) return;
+    var fId = String(item._id);
+    if (prefetchQueuedIds.has(fId)) return;
+    if (window.__cgResolvedMediaCache.has(fId) && !item.isVideo) return;
+    if (prefetchedHeicIds.has(fId) && !item.isVideo) return;
+    prefetchQueuedIds.add(fId);
+    prefetchQueue.push(item);
+    drainPredictivePrefetchQueue();
+  }
+
+  function runSlidingWindowPrefetch(list, centerIndex) {
+    try {
+      if (!list || !list.length || centerIndex < 0 || centerIndex >= list.length) return;
+      var offsets = [1, 2, 3, 4, -1, -2];
+      for (var k = 0; k < offsets.length; k++) {
+        var idx = centerIndex + offsets[k];
+        if (idx < 0 || idx >= list.length) continue;
+        var raw = list[idx];
+        if (!raw) continue;
+        var id = raw._id || raw.id;
+        if (!id) continue;
+        var name = raw.originalName || raw.name || '';
+        var mime = raw.mimeType || '';
+        var isVid = Boolean(raw.isVideo || isVideoMediaInfo(name, mime));
+        // Video head prefetch focuses strictly on current/upcoming (+1, +2) slots
+        if (isVid && offsets[k] !== 1 && offsets[k] !== 2) continue;
+        enqueuePredictivePrefetch({
+          _id: String(id),
+          name: name,
+          mimeType: mime,
+          isShared: Boolean(raw.isShared),
+          isVideo: isVid
+        });
+      }
+    } catch (e) {}
+  }
+
   function triggerAdjacentHeicPrefetch(fileId, accessReqUrl) {
     try {
       recordApiOriginFromUrl(accessReqUrl);
-      if (!fileId || !trackedMediaItems.length || !window.CloudGuardHeic || typeof window.fetch !== 'function') {
-        return;
-      }
+      if (!fileId) return;
+      var list = trackedMediaItems.length
+        ? trackedMediaItems
+        : (isSharedRouteActive() ? window.__cgFileRegistry.lists.shared : window.__cgFileRegistry.lists.files);
+      if (!list || !list.length) return;
       var idx = -1;
-      for (var i = 0; i < trackedMediaItems.length; i++) {
-        if (trackedMediaItems[i].id === String(fileId)) {
+      for (var i = 0; i < list.length; i++) {
+        if (String(list[i].id || list[i]._id) === String(fileId)) {
           idx = i;
           break;
         }
       }
-      if (idx === -1) return;
-
-      var adjIndices = [];
-      if (idx + 1 < trackedMediaItems.length) adjIndices.push(idx + 1);
-      if (idx - 1 >= 0) adjIndices.push(idx - 1);
-
-      var authHeader = getActiveAuthHeader();
-      adjIndices.forEach(function(adjIdx) {
-        var adjItem = trackedMediaItems[adjIdx];
-        if (!adjItem || !adjItem.id) return;
-        if (!isHeicAssetInfo(adjItem.name, adjItem.mimeType, '')) return;
-        if (prefetchedHeicIds.has(adjItem.id)) return;
-        prefetchedHeicIds.add(adjItem.id);
-
-        var fetchOpts = { credentials: 'include' };
-        if (authHeader) {
-          fetchOpts.headers = { Authorization: authHeader };
-        }
-        var accessEndpoint = lastApiOrigin + '/api/files/' + encodeURIComponent(adjItem.id) + '/access';
-        window.fetch(accessEndpoint, fetchOpts).then(function(resp) {
-          if (!resp || !resp.ok) return null;
-          return resp.json();
-        }).then(function(payload) {
-          if (!payload || typeof payload !== 'object') return null;
-          var signedUrl = payload.accessUrl || payload.url || (payload.file && payload.file.url);
-          if (!signedUrl) return null;
-          return window.fetch(signedUrl);
-        }).then(function(mediaResp) {
-          if (!mediaResp || !mediaResp.ok) return null;
-          return mediaResp.arrayBuffer();
-        }).then(function(buf) {
-          if (!buf || buf.byteLength < 4) return;
-          return decodeHeicBufferWithNative(buf);
-        }).catch(function() {});
-      });
+      if (idx !== -1) {
+        runSlidingWindowPrefetch(list, idx);
+      }
     } catch (e) {}
   }
 
   function handleAccessPayloadObserved(url, rawText) {
     var info = parseAccessPayloadInfo(url, rawText);
     if (info && info.fileId) {
+      if (info.isVideo && info.candidateUrl) {
+        requestVideoHeadPrefetch(info.candidateUrl, info.fileId);
+      }
       triggerAdjacentHeicPrefetch(info.fileId, url);
     }
+  }
+
+  // --- Instagram-Style Idle Feed Pre-Warming (Visible + Next 12 Upcoming Photos, Max 2 Workers) ---
+  window.__cgIdlePrewarmQueue = [];
+  var idlePrewarmQueuedIds = new Set();
+  var idlePrewarmCompletedIds = new Set();
+  var idlePrewarmActiveCount = 0;
+  var MAX_IDLE_PREWARM_CONCURRENCY = 2;
+  var idlePrewarmPausedUntil = 0;
+  var isUserInteracting = false;
+  var idlePrewarmResumeTimer = null;
+  var idlePrewarmScheduleTimer = null;
+
+  function isIdlePrewarmAllowed() {
+    if (isUserInteracting) return false;
+    if (Date.now() < idlePrewarmPausedUntil) return false;
+    if (document.getElementById('cg-fullscreen-media-lightbox')) return false;
+    if (document.getElementById('cg-video-launching-backdrop')) return false;
+    var p = window.location.pathname;
+    return p === '/dashboard' || p === '/dashboard/photos';
+  }
+
+  function drainIdlePrewarmQueue() {
+    if (!isIdlePrewarmAllowed()) return;
+    while (idlePrewarmActiveCount < MAX_IDLE_PREWARM_CONCURRENCY && window.__cgIdlePrewarmQueue.length > 0) {
+      var taskItem = window.__cgIdlePrewarmQueue.shift();
+      if (!taskItem || !taskItem._id || taskItem.isVideo) continue;
+      var fId = String(taskItem._id);
+      if (idlePrewarmCompletedIds.has(fId) || window.__cgResolvedMediaCache.has(fId)) {
+        idlePrewarmCompletedIds.add(fId);
+        idlePrewarmQueuedIds.delete(fId);
+        continue;
+      }
+      idlePrewarmActiveCount++;
+      (function(targetItem, idKey) {
+        var workPromise = (typeof window.__cgLoadAndCacheFullImage === 'function'
+          ? window.__cgLoadAndCacheFullImage(targetItem, false)
+          : resolveMediaSlideUrl(targetItem)
+        ).then(function() {
+          idlePrewarmCompletedIds.add(idKey);
+        }).catch(function() {});
+
+        Promise.resolve(workPromise).then(function() {
+          setTimeout(function() {
+            idlePrewarmActiveCount = Math.max(0, idlePrewarmActiveCount - 1);
+            idlePrewarmQueuedIds.delete(idKey);
+            drainIdlePrewarmQueue();
+          }, 120);
+        });
+      })(taskItem, fId);
+    }
+  }
+
+  window.__cgPauseIdlePrewarm = function(cooldownMs) {
+    var waitMs = cooldownMs || 600;
+    isUserInteracting = true;
+    idlePrewarmPausedUntil = Math.max(idlePrewarmPausedUntil, Date.now() + waitMs);
+    if (idlePrewarmResumeTimer) clearTimeout(idlePrewarmResumeTimer);
+    idlePrewarmResumeTimer = setTimeout(function() {
+      idlePrewarmResumeTimer = null;
+      isUserInteracting = false;
+      drainIdlePrewarmQueue();
+    }, waitMs);
+  };
+
+  function enqueueVisibleAndUpcomingPrewarm() {
+    try {
+      if (!isIdlePrewarmAllowed()) return;
+      var items = buildRichMediaItemsFromView();
+      if (!items || !items.length) return;
+      var vh = window.innerHeight || 700;
+      var firstVisibleIdx = -1;
+      var lastVisibleIdx = -1;
+      for (var i = 0; i < items.length; i++) {
+        var el = items[i].domEl;
+        if (!el || typeof el.getBoundingClientRect !== 'function') continue;
+        var r = el.getBoundingClientRect();
+        if (r.bottom > 40 && r.top < vh) {
+          if (firstVisibleIdx === -1) firstVisibleIdx = i;
+          lastVisibleIdx = i;
+        }
+      }
+      if (firstVisibleIdx === -1) {
+        firstVisibleIdx = 0;
+        lastVisibleIdx = Math.min(items.length - 1, 5);
+      }
+      var endIdx = Math.min(items.length - 1, lastVisibleIdx + 12);
+      for (var k = firstVisibleIdx; k <= endIdx; k++) {
+        var it = items[k];
+        if (!it || !it._id || it.isVideo || it.isMalicious) continue;
+        var idKey = String(it._id);
+        if (idlePrewarmCompletedIds.has(idKey) ||
+            idlePrewarmQueuedIds.has(idKey) ||
+            window.__cgResolvedMediaCache.has(idKey)) {
+          continue;
+        }
+        idlePrewarmQueuedIds.add(idKey);
+        window.__cgIdlePrewarmQueue.push(it);
+      }
+      drainIdlePrewarmQueue();
+    } catch (e) {}
+  }
+
+  window.__cgScheduleIdlePrewarm = function(delayMs) {
+    if (idlePrewarmScheduleTimer) clearTimeout(idlePrewarmScheduleTimer);
+    idlePrewarmScheduleTimer = setTimeout(function() {
+      idlePrewarmScheduleTimer = null;
+      enqueueVisibleAndUpcomingPrewarm();
+    }, delayMs || 220);
+  };
+
+  if (!window.__cgIdleInteractionListenersAttached) {
+    window.__cgIdleInteractionListenersAttached = true;
+    document.addEventListener('touchstart', function() {
+      window.__cgPauseIdlePrewarm(600);
+    }, { capture: true, passive: true });
+    document.addEventListener('touchmove', function() {
+      window.__cgPauseIdlePrewarm(600);
+    }, { capture: true, passive: true });
+    document.addEventListener('pointerdown', function() {
+      window.__cgPauseIdlePrewarm(600);
+    }, { capture: true, passive: true });
+  }
+
+  // Gallery scroll predictive prefetch (+1, +2, +3 ahead) + Instagram idle feed pre-warming
+  var galleryScrollPrefetchTimer = null;
+  window.addEventListener('scroll', function() {
+    window.__cgPauseIdlePrewarm(600);
+    if (galleryScrollPrefetchTimer) clearTimeout(galleryScrollPrefetchTimer);
+    galleryScrollPrefetchTimer = setTimeout(function() {
+      galleryScrollPrefetchTimer = null;
+      enqueueVisibleAndUpcomingPrewarm();
+    }, 180);
+  }, { passive: true });
+
+  // --- 3b. Unified Full-Screen Lightbox (My Files + Shared with me) ---
+  var unifiedLightboxState = {
+    rootEl: null,
+    stageEl: null,
+    topBarEl: null,
+    bottomBarEl: null,
+    titleEl: null,
+    counterEl: null,
+    metaEl: null,
+    downloadBtnEl: null,
+    deleteBtnEl: null,
+    slides: [],
+    mediaItems: [],
+    currentIndex: 0,
+    isAnimating: false,
+    isChromeHidden: false,
+    singleTapTimer: null,
+    suppressedModalEl: null
+  };
+
+  function setUnifiedChromeHidden(hidden) {
+    var st = unifiedLightboxState;
+    st.isChromeHidden = Boolean(hidden);
+    if (st.singleTapTimer) {
+      clearTimeout(st.singleTapTimer);
+      st.singleTapTimer = null;
+    }
+    if (st.rootEl) {
+      if (st.isChromeHidden) st.rootEl.classList.add('cg-lb-immersive');
+      else st.rootEl.classList.remove('cg-lb-immersive');
+    }
+  }
+
+  function isTargetDashboardMediaView() {
+    try {
+      if (window.location.pathname !== '/dashboard') return false;
+      var sp = new URLSearchParams(window.location.search || '');
+      var view = sp.get('view');
+      if (view === 'settings' || view === 'bin') return false;
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  window.__cgRefreshVideoForRetry = function(reqId, fileId) {
+    try {
+      var k = String(fileId || '').trim();
+      if (!k) {
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: '',
+            url: ''
+          }));
+        }
+        return;
+      }
+      window.__cgResolvedMediaCache.delete(k);
+      signedUrlMemCache.delete(k);
+      inFlightMediaResolutions.delete(k);
+      var reg = window.__cgFileRegistry.byId.get(k);
+      var isSharedFlag = reg ? Boolean(reg.isShared) : isSharedRouteActive();
+      fetchSignedAccessForId(k, isSharedFlag, true).then(function(data) {
+        var freshUrl = (data && (data.accessUrl || data.url || (data.file && data.file.url))) || '';
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: k,
+            url: freshUrl,
+            userAgent: navigator.userAgent || ''
+          }));
+        }
+      }).catch(function() {
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: k,
+            url: ''
+          }));
+        }
+      });
+    } catch (e) {}
+  };
+
+  function isSharedRouteActive() {
+    try {
+      var sp = new URLSearchParams(window.location.search || '');
+      if (sp.get('tab') === 'shared' || sp.get('view') === 'shared') return true;
+      var mainEl = document.querySelector('main');
+      var h2 = mainEl && mainEl.querySelector('h2');
+      if (h2 && /shared with me|shared by me/i.test(h2.textContent || '')) return true;
+    } catch (e) {}
+    return false;
+  }
+
+  function formatLightboxBytes(bytes) {
+    var b = Number(bytes || 0);
+    if (!b || b <= 0) return '';
+    if (b < 1024) return b + ' B';
+    if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+    if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + ' MB';
+    return (b / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
+  function buildRichMediaItemsFromView() {
+    if (window.location.pathname === '/dashboard/photos' &&
+        Array.isArray(window.__cgPhotosList) && window.__cgPhotosList.length > 0) {
+      var photosOut = [];
+      var domCards = null;
+      try {
+        var mainEl = document.querySelector('main');
+        if (mainEl) {
+          domCards = mainEl.querySelectorAll('div.group.relative.aspect-square');
+        }
+      } catch (e) {}
+      for (var p = 0; p < window.__cgPhotosList.length; p++) {
+        var pi = window.__cgPhotosList[p];
+        var regP = window.__cgFileRegistry.byId.get(String(pi._id)) || null;
+        var cardEl = (domCards && domCards.length === window.__cgPhotosList.length) ? domCards[p] : null;
+        var cardImg = cardEl && cardEl.querySelector ? cardEl.querySelector('img') : null;
+        var cardThumb = (cardImg && cardImg.naturalWidth > 0) ? (cardImg.currentSrc || cardImg.src || '') : '';
+        var pName = (regP && regP.name) || pi.originalName || pi.name || '';
+        var pMime = (regP && regP.mimeType) || pi.mimeType || '';
+        photosOut.push({
+          _id: String(pi._id),
+          name: pName,
+          mimeType: pMime,
+          size: Number((regP && regP.size) || pi.size || 0),
+          thumbnailUrl: (regP && regP.thumbnailUrl) || pi.thumbnailUrl || cardThumb || '',
+          isShared: false,
+          isVideo: isVideoMediaInfo(pName, pMime),
+          isMalicious: regP ? Boolean(regP.isMalicious) : false,
+          domEl: cardEl
+        });
+      }
+      return photosOut;
+    }
+
+    var domItems = collectViewMediaItems();
+    var sharedRoute = isSharedRouteActive();
+    var out = [];
+    for (var i = 0; i < domItems.length; i++) {
+      var d = domItems[i];
+      var reg = window.__cgFileRegistry.byName.get(normalizeFileKey(d.name)) || null;
+      var thumbImg = d.el && d.el.querySelector ? d.el.querySelector('img') : null;
+      var domThumb = thumbImg ? (thumbImg.getAttribute('src') || '') : '';
+      var itemId = reg ? reg._id : '';
+      var mime = reg ? reg.mimeType : '';
+      var isSharedItem = reg ? Boolean(reg.isShared) : sharedRoute;
+      if (sharedRoute && d.el && d.el.querySelector && d.el.querySelector('[data-shared-menu-trigger="true"]')) {
+        // Items in Shared with me (or Shared by me) have shared menu triggers
+        isSharedItem = sharedRoute && !/shared with /i.test(d.el.textContent || '');
+      }
+      out.push({
+        _id: itemId,
+        name: d.name,
+        mimeType: mime,
+        size: reg ? reg.size : 0,
+        thumbnailUrl: (reg && reg.thumbnailUrl) || domThumb || '',
+        isShared: isSharedItem,
+        isVideo: isVideoMediaInfo(d.name, mime),
+        isMalicious: reg ? Boolean(reg.isMalicious) : false,
+        domEl: d.el
+      });
+    }
+    return out;
+  }
+
+  function fetchSignedMediaResponse(signedUrl, fetchFn, timeoutMs) {
+    var needsCreds = signedUrl.indexOf('cloudguard.site') !== -1;
+    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = null;
+    if (ctrl && timeoutMs > 0) {
+      timer = setTimeout(function() {
+        try { ctrl.abort(); } catch (e) {}
+      }, timeoutMs);
+    }
+    var opts = {
+      credentials: needsCreds ? 'include' : 'omit',
+      cache: 'no-store'
+    };
+    if (ctrl) opts.signal = ctrl.signal;
+    return fetchFn.call(window, signedUrl, opts).then(function(resp) {
+      if (timer) clearTimeout(timer);
+      if (!resp || !resp.ok) {
+        throw new Error('HTTP ' + (resp ? resp.status : 'ERR') + ' fetching media');
+      }
+      return resp;
+    }, function(err) {
+      if (timer) clearTimeout(timer);
+      throw err;
+    });
+  }
+
+  function verifyDecodedImageUrl(targetUrl, timeoutMs) {
+    return new Promise(function(resolve, reject) {
+      var img = new Image();
+      if (targetUrl.indexOf('blob:') !== 0 && targetUrl.indexOf('data:') !== 0 &&
+          targetUrl.indexOf('files.cloudguard.site') !== -1) {
+        img.crossOrigin = 'use-credentials';
+      }
+      var settled = false;
+      var waitMs = timeoutMs || 8000;
+      var timer = setTimeout(function() {
+        if (settled) return;
+        settled = true;
+        reject(new Error('Image load timeout'));
+      }, waitMs);
+
+      function finishOk() {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(targetUrl);
+      }
+
+      function finishErr() {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error('Image decode failed'));
+      }
+
+      img.onload = function() {
+        if (!img.naturalWidth || img.naturalWidth <= 0) {
+          finishErr();
+          return;
+        }
+        if (typeof img.decode === 'function') {
+          img.decode().then(finishOk, function() {
+            if (img.naturalWidth > 0) finishOk();
+            else finishErr();
+          });
+        } else {
+          finishOk();
+        }
+      };
+      img.onerror = finishErr;
+      img.src = targetUrl;
+      if (img.complete && img.naturalWidth > 0) {
+        img.onload();
+      }
+    });
+  }
+
+  function fetchSignedAccessForId(fileId, isShared, forceRefresh) {
+    var k = String(fileId || '');
+    if (!forceRefresh) {
+      var cachedSigned = getCachedSignedAccess(k);
+      if (cachedSigned && cachedSigned.rawPayload) {
+        return Promise.resolve(cachedSigned.rawPayload);
+      }
+    } else {
+      signedUrlMemCache.delete(k);
+    }
+    var fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
+    var authHeader = getActiveAuthHeader();
+    var accessEndpoint = isShared
+      ? (lastApiOrigin + '/api/shares/file/' + encodeURIComponent(k) + '/access')
+      : (lastApiOrigin + '/api/files/' + encodeURIComponent(k) + '/access');
+    return fetchFn.call(window, accessEndpoint, {
+      credentials: 'include',
+      headers: authHeader ? { Authorization: authHeader } : {}
+    }).then(function(resp) {
+      if (!resp || !resp.ok) throw new Error('HTTP ' + (resp ? resp.status : 'ERR'));
+      return resp.json();
+    }).then(function(data) {
+      saveSignedAccessCache(k, data, isShared);
+      return data;
+    });
+  }
+
+  window.__cgLoadAndCacheFullImage = function(item, forceRefresh) {
+    if (!item || !item._id) {
+      return Promise.reject(new Error('Missing file ID'));
+    }
+    var fileId = String(item._id);
+    if (!forceRefresh && window.__cgResolvedMediaCache.has(fileId)) {
+      return Promise.resolve(window.__cgResolvedMediaCache.get(fileId));
+    }
+    if (!forceRefresh && inFlightMediaResolutions.has(fileId)) {
+      return inFlightMediaResolutions.get(fileId);
+    }
+
+    var fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
+
+    function attemptImageResolve(attemptNum) {
+      return fetchSignedAccessForId(fileId, item.isShared, Boolean(forceRefresh) || attemptNum > 1).then(function(data) {
+        var signedUrl = (data && (data.accessUrl || data.url || (data.file && data.file.url))) || '';
+        if (!signedUrl) throw new Error('Empty access URL');
+        var fileObj = data && data.file;
+        var fName = (fileObj && (fileObj.originalName || fileObj.name)) || item.name || '';
+        var fMime = (fileObj && (fileObj.mimeType || fileObj.mimetype)) || item.mimeType || '';
+        var isVid = item.isVideo || isVideoMediaInfo(fName, fMime);
+        if (isVid) {
+          var vidEntry = { fullUrl: signedUrl, isVideo: true, timestamp: Date.now() };
+          setResolvedMediaCacheEntry(fileId, vidEntry);
+          return vidEntry;
+        }
+
+        var nativeImgKey = 'img_' + fileId;
+
+        return fetchSignedMediaResponse(signedUrl, fetchFn, 15000).then(function(mediaResp) {
+          var contentType = (mediaResp.headers && mediaResp.headers.get && mediaResp.headers.get('content-type')) || '';
+          var isGifOrSvg = /image\/(?:gif|svg)/i.test(contentType) || /\.(gif|svg)(\?|#|$)/i.test(fName);
+          return mediaResp.arrayBuffer().then(function(buf) {
+            if (!buf || buf.byteLength === 0) {
+              throw new Error('Empty image buffer');
+            }
+            if (isGifOrSvg) {
+              var directMime = (contentType && contentType.indexOf('image/') === 0)
+                ? contentType.split(';')[0]
+                : (fMime && fMime.indexOf('image/') === 0 ? fMime : 'image/gif');
+              var directBlob = new Blob([buf], { type: directMime });
+              var createDirectUrl = typeof origCreateObjectURL === 'function'
+                ? origCreateObjectURL
+                : window.URL.createObjectURL;
+              var directBlobUrl = createDirectUrl(directBlob);
+              blobStore.set(directBlobUrl, directBlob);
+              persistentBlobUrls.add(directBlobUrl);
+              return verifyDecodedImageUrl(directBlobUrl, 12000).then(function() {
+                var gifEntry = { fullUrl: directBlobUrl, isVideo: false, timestamp: Date.now() };
+                setResolvedMediaCacheEntry(fileId, gifEntry);
+                return gifEntry;
+              });
+            }
+
+            // Unified native Kotlin ImageDecoder pipeline for ALL raster images (.JPG, .JPEG, .PNG, .WEBP, .BMP, .HEIC, .HEIF)
+            return window.__cgDecodeImageBufferToJpegBlobUrl(buf, nativeImgKey, true).then(function(jpegBlobUrl) {
+              var cachedEntry = { fullUrl: jpegBlobUrl, isVideo: false, timestamp: Date.now() };
+              setResolvedMediaCacheEntry(fileId, cachedEntry);
+              return cachedEntry;
+            });
+          });
+        });
+      }).catch(function(err) {
+        if (attemptNum < 2) {
+          return attemptImageResolve(attemptNum + 1);
+        }
+        throw err;
+      });
+    }
+
+    var diskFirstPromise = (!forceRefresh && !item.isVideo)
+      ? window.__cgGetDiskCachedImageBlobUrl(fileId)
+      : Promise.resolve(null);
+
+    var p = diskFirstPromise.then(function(diskBlobUrl) {
+      if (diskBlobUrl) {
+        var hitEntry = { fullUrl: diskBlobUrl, isVideo: false, timestamp: Date.now() };
+        setResolvedMediaCacheEntry(fileId, hitEntry);
+        return hitEntry;
+      }
+      return attemptImageResolve(1);
+    }).then(function(res) {
+      inFlightMediaResolutions.delete(fileId);
+      return res;
+    }, function(err) {
+      inFlightMediaResolutions.delete(fileId);
+      throw err;
+    });
+
+    inFlightMediaResolutions.set(fileId, p);
+    return p;
+  };
+
+  window.__cgResolvePhotoBlobUrl = window.__cgLoadAndCacheFullImage;
+
+  function resolveMediaSlideUrl(item) {
+    return window.__cgResolvePhotoBlobUrl(item, false);
+  }
+
+  function prefetchUnifiedNeighbors(idx) {
+    var items = unifiedLightboxState.mediaItems;
+    if (!items || !items.length) return;
+    runSlidingWindowPrefetch(items, idx);
+  }
+
+  function createIconSvg(pathsD) {
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '20');
+    svg.setAttribute('height', '20');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    for (var i = 0; i < pathsD.length; i++) {
+      var p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p.setAttribute('d', pathsD[i]);
+      svg.appendChild(p);
+    }
+    return svg;
+  }
+
+  function appendLoadingPillToPanel(panelEl) {
+    if (!panelEl || panelEl.querySelector('.cg-lb-loading-pill')) return null;
+    var pill = document.createElement('div');
+    pill.className = 'cg-lb-loading-pill';
+    var spin = document.createElement('span');
+    spin.className = 'cg-lb-spin';
+    var txt = document.createElement('span');
+    txt.textContent = 'Loading high resolution...';
+    pill.appendChild(spin);
+    pill.appendChild(txt);
+    panelEl.appendChild(pill);
+    return pill;
+  }
+
+  function appendRetryPillToPanel(panelEl, item, labelText) {
+    if (!panelEl || panelEl.querySelector('.cg-lb-retry-pill')) return;
+    var retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'cg-lb-retry-pill';
+    retryBtn.textContent = labelText || 'Preview failed • Tap to retry';
+    retryBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      if (retryBtn.parentNode) retryBtn.parentNode.removeChild(retryBtn);
+      if (item && item._id) {
+        renderUnifiedSlidePanel(panelEl, item, true);
+      } else {
+        var refreshedItems = buildRichMediaItemsFromView();
+        var matchIdx = item ? findMatchingMediaIndex(refreshedItems, item.name) : -1;
+        if (matchIdx !== -1 && refreshedItems[matchIdx]._id) {
+          unifiedLightboxState.mediaItems = refreshedItems;
+          syncUnifiedSlidesStage();
+        }
+      }
+    });
+    panelEl.appendChild(retryBtn);
+  }
+
+  function renderUnifiedSlidePanel(panelEl, item, isActiveSlide) {
+    if (!panelEl) return;
+    panelEl.innerHTML = '';
+    panelEl.removeAttribute('data-item-id');
+    panelEl.__cgSlideItem = item || null;
+    panelEl.__cgIsActive = Boolean(isActiveSlide);
+    panelEl.__cgLoadState = 'idle';
+    if (!item) return;
+
+    var renderToken = String(Date.now()) + '_' + Math.random();
+    panelEl.__cgRenderToken = renderToken;
+    panelEl.setAttribute('data-item-id', item._id || item.name);
+
+    if (item.isVideo) {
+      panelEl.__cgLoadState = 'video';
+      if (item.thumbnailUrl) {
+        var poster = document.createElement('img');
+        poster.className = 'cg-lb-img';
+        if (item.thumbnailUrl.indexOf('files.cloudguard.site') !== -1) {
+          poster.crossOrigin = 'use-credentials';
+        }
+        poster.alt = item.name;
+        poster.src = item.thumbnailUrl;
+        panelEl.appendChild(poster);
+      } else {
+        var vPh = document.createElement('div');
+        vPh.className = 'cg-lb-placeholder-icon';
+        vPh.textContent = item.name;
+        panelEl.appendChild(vPh);
+      }
+
+      var playBtn = document.createElement('button');
+      playBtn.type = 'button';
+      playBtn.className = 'cg-lb-video-play';
+      playBtn.setAttribute('aria-label', 'Play video');
+      var playSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      playSvg.setAttribute('width', '30');
+      playSvg.setAttribute('height', '30');
+      playSvg.setAttribute('viewBox', '0 0 24 24');
+      playSvg.setAttribute('fill', 'currentColor');
+      var poly = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      poly.setAttribute('points', '6 3 20 12 6 21 6 3');
+      playSvg.appendChild(poly);
+      playBtn.appendChild(playSvg);
+      playBtn.addEventListener('click', function(e) {
+        e.stopPropagation();
+        var st = unifiedLightboxState;
+        var itemsList = (st && st.mediaItems && st.mediaItems.length) ? st.mediaItems : [item];
+        var itemIdx = st ? st.currentIndex : 0;
+        launchNativeVideoForItem(item, itemsList, itemIdx, 'unified');
+      });
+      panelEl.appendChild(playBtn);
+      return;
+    }
+
+    var imgEl = document.createElement('img');
+    imgEl.className = 'cg-lb-img';
+    imgEl.decoding = 'sync';
+    imgEl.alt = item.name || '';
+    imgEl.style.opacity = '1';
+    clearImgInlineGeometry(imgEl);
+
+    var cachedEntry = item._id ? window.__cgResolvedMediaCache.get(String(item._id)) : null;
+    if (cachedEntry && cachedEntry.fullUrl && !cachedEntry.isVideo) {
+      imgEl.style.visibility = 'visible';
+      if (cachedEntry.fullUrl.indexOf('files.cloudguard.site') !== -1) {
+        imgEl.crossOrigin = 'use-credentials';
+      }
+      imgEl.src = cachedEntry.fullUrl;
+      panelEl.appendChild(imgEl);
+      panelEl.__cgLoadState = 'loaded';
+      if (isActiveSlide) attachLightboxZoom(imgEl);
+      return;
+    }
+
+    // Strictly ONE <img> per slide: initialize with grid thumbnail (never black), swap only after offscreen decode()
+    var baseThumbSrc = item.thumbnailUrl || '';
+    if (!baseThumbSrc && item._id && window.__cgRecoveredThumbCache) {
+      baseThumbSrc = window.__cgRecoveredThumbCache.get(String(item._id)) || '';
+    }
+    if (!baseThumbSrc && item.domEl && item.domEl.querySelector) {
+      var domThumbEl = item.domEl.querySelector('img');
+      if (domThumbEl && domThumbEl.naturalWidth > 0) {
+        baseThumbSrc = domThumbEl.currentSrc || domThumbEl.src || '';
+      }
+    }
+
+    if (baseThumbSrc) {
+      if (baseThumbSrc.indexOf('blob:') !== 0 && baseThumbSrc.indexOf('data:') !== 0 &&
+          baseThumbSrc.indexOf('files.cloudguard.site') !== -1) {
+        imgEl.crossOrigin = 'use-credentials';
+      }
+      imgEl.style.visibility = 'visible';
+      imgEl.src = baseThumbSrc;
+    } else {
+      imgEl.style.visibility = 'hidden';
+      if (item._id) {
+        getDiskCachedThumbBlobUrl(item._id).then(function(thumbBlobUrl) {
+          if (!thumbBlobUrl || panelEl.__cgRenderToken !== renderToken || !panelEl.isConnected) return;
+          if (!imgEl.getAttribute('src')) {
+            imgEl.removeAttribute('crossorigin');
+            imgEl.src = thumbBlobUrl;
+            imgEl.style.visibility = 'visible';
+          }
+        }).catch(function() {});
+      }
+    }
+    panelEl.appendChild(imgEl);
+    if (isActiveSlide) appendLoadingPillToPanel(panelEl);
+
+    if (item._id) {
+      panelEl.__cgLoadState = 'loading';
+      resolveMediaSlideUrl(item).then(function(res) {
+        if (panelEl.__cgRenderToken !== renderToken || !panelEl.isConnected) return;
+        if (!res || !res.fullUrl) {
+          var missPill = panelEl.querySelector('.cg-lb-loading-pill');
+          if (missPill && missPill.parentNode) missPill.parentNode.removeChild(missPill);
+          panelEl.__cgLoadState = 'error';
+          if (panelEl.__cgIsActive) {
+            appendRetryPillToPanel(panelEl, item, 'Preview failed • Tap to retry');
+          }
+          return;
+        }
+        return verifyDecodedImageUrl(res.fullUrl, 12000).then(function(readyUrl) {
+          if (panelEl.__cgRenderToken !== renderToken || !panelEl.isConnected) return;
+          if (imgEl.getAttribute('src') !== readyUrl) {
+            if (readyUrl.indexOf('blob:') === 0 || readyUrl.indexOf('data:') === 0 ||
+                readyUrl.indexOf('files.cloudguard.site') === -1) {
+              imgEl.removeAttribute('crossorigin');
+            } else {
+              imgEl.crossOrigin = 'use-credentials';
+            }
+            imgEl.src = readyUrl;
+          }
+          clearImgInlineGeometry(imgEl);
+          imgEl.style.visibility = 'visible';
+          imgEl.style.opacity = '1';
+          if (imgEl.complete && imgEl.naturalWidth > 0) {
+            resetImgZoom(imgEl, false);
+          } else {
+            imgEl.addEventListener('load', function() {
+              if (imgEl.naturalWidth > 0) resetImgZoom(imgEl, false);
+            }, { once: true });
+          }
+          var pNow = panelEl.querySelector('.cg-lb-loading-pill');
+          if (pNow && pNow.parentNode) pNow.parentNode.removeChild(pNow);
+          panelEl.__cgLoadState = 'loaded';
+          if (panelEl.__cgIsActive) attachLightboxZoom(imgEl);
+        });
+      }).catch(function() {
+        if (panelEl.__cgRenderToken !== renderToken || !panelEl.isConnected) return;
+        panelEl.__cgLoadState = 'error';
+        var curPill = panelEl.querySelector('.cg-lb-loading-pill');
+        if (curPill && curPill.parentNode) curPill.parentNode.removeChild(curPill);
+        if (imgEl.getAttribute('src')) {
+          imgEl.style.visibility = 'visible';
+          if (panelEl.__cgIsActive) attachLightboxZoom(imgEl);
+        }
+        if (panelEl.__cgIsActive && panelEl.__cgRenderToken === renderToken && panelEl.isConnected) {
+          appendRetryPillToPanel(panelEl, item, 'Preview failed • Tap to retry');
+        }
+      });
+    } else {
+      panelEl.__cgLoadState = 'missing-id';
+      var curPill = panelEl.querySelector('.cg-lb-loading-pill');
+      if (curPill && curPill.parentNode) curPill.parentNode.removeChild(curPill);
+      if (isActiveSlide) {
+        if (baseThumbSrc) attachLightboxZoom(imgEl);
+        appendRetryPillToPanel(panelEl, item, 'Preview unavailable • Tap to retry');
+      }
+    }
+  }
+
+  function promoteUnifiedSlideToActive(panelEl, item) {
+    if (!panelEl) return;
+    panelEl.__cgIsActive = true;
+    if (item && !item.isVideo && panelEl.__cgLoadState === 'error' && !panelEl.__cgPromotedRetried) {
+      panelEl.__cgPromotedRetried = true;
+      renderUnifiedSlidePanel(panelEl, item, true);
+      return;
+    }
+    var imgs = panelEl.querySelectorAll('img');
+    for (var i = 0; i < imgs.length; i++) {
+      imgs[i].style.opacity = '1';
+      imgs[i].style.visibility = 'visible';
+      imgs[i].style.clip = 'auto';
+      imgs[i].style.clipPath = 'none';
+      if (imgs[i].complete && imgs[i].naturalWidth > 0) {
+        resetImgZoom(imgs[i], false);
+      } else {
+        (function(im) {
+          im.addEventListener('load', function() {
+            if (im.naturalWidth > 0) resetImgZoom(im, false);
+          }, { once: true });
+        })(imgs[i]);
+      }
+      attachLightboxZoom(imgs[i]);
+    }
+    if (!item || item.isVideo) return;
+    if (panelEl.__cgLoadState === 'loading') {
+      appendLoadingPillToPanel(panelEl);
+    } else if (panelEl.__cgLoadState === 'error') {
+      appendRetryPillToPanel(panelEl, item, 'Preview failed • Tap to retry');
+    } else if (panelEl.__cgLoadState === 'missing-id') {
+      appendRetryPillToPanel(panelEl, item, 'Preview unavailable • Tap to retry');
+    }
+  }
+
+  function updateUnifiedLightboxChrome() {
+    var st = unifiedLightboxState;
+    var item = st.mediaItems[st.currentIndex];
+    if (!item || !st.rootEl) return;
+
+    st.titleEl.textContent = item.name || 'Media';
+    st.counterEl.textContent = (st.currentIndex + 1) + ' / ' + st.mediaItems.length;
+
+    var sizeText = formatLightboxBytes(item.size);
+    var typeLabel = item.isVideo ? 'Video' : (isHeicAssetInfo(item.name, item.mimeType, '') ? 'HEIC' : 'Photo');
+    var shareLabel = item.isShared ? 'Shared (View only)' : 'Vault Media';
+    st.metaEl.textContent = [typeLabel, sizeText, shareLabel].filter(Boolean).join(' • ');
+
+    if (st.deleteBtnEl) {
+      st.deleteBtnEl.style.display = (!item.isShared && item._id) ? 'inline-flex' : 'none';
+    }
+  }
+
+  function syncUnifiedSlidesStage() {
+    var st = unifiedLightboxState;
+    if (!st.stageEl || st.slides.length !== 3) return;
+    setUnifiedChromeHidden(false);
+    st.stageEl.classList.add('cg-stage-rest');
+    st.stageEl.style.transition = 'none';
+    st.stageEl.style.transform = 'translate3d(0px, 0px, 0px)';
+    var slideTranslates = [
+      'translate3d(-100vw, 0, 0)',
+      'translate3d(0px, 0, 0)',
+      'translate3d(100vw, 0, 0)'
+    ];
+    for (var s = 0; s < 3; s++) {
+      var slideEl = st.slides[s];
+      slideEl.style.left = '';
+      slideEl.style.top = '';
+      slideEl.style.transform = slideTranslates[s];
+      var targetIdx = st.currentIndex + (s - 1);
+      var item = (targetIdx >= 0 && targetIdx < st.mediaItems.length) ? st.mediaItems[targetIdx] : null;
+      renderUnifiedSlidePanel(slideEl, item, s === 1);
+    }
+    updateUnifiedLightboxChrome();
+    prefetchUnifiedNeighbors(st.currentIndex);
+  }
+
+  window.__cgCloseUnifiedLightbox = function(immediate) {
+    var st = unifiedLightboxState;
+    setUnifiedChromeHidden(false);
+    var root = st.rootEl || document.getElementById('cg-fullscreen-media-lightbox');
+    if (root) {
+      root.classList.remove('cg-lb-visible');
+      if (immediate) {
+        if (root.parentNode) root.parentNode.removeChild(root);
+      } else {
+        setTimeout(function() {
+          if (root.parentNode) root.parentNode.removeChild(root);
+        }, 170);
+      }
+    }
+    st.rootEl = null;
+    st.stageEl = null;
+    st.slides = [];
+    st.mediaItems = [];
+    st.isAnimating = false;
+    st.isChromeHidden = false;
+
+    var suppressed = st.suppressedModalEl;
+    st.suppressedModalEl = null;
+    if (typeof window.__cgPauseIdlePrewarm === 'function') {
+      window.__cgPauseIdlePrewarm(600);
+    }
+    if (suppressed && suppressed.isConnected) {
+      var closeBtn = suppressed.querySelector('button[aria-label="Close"], button[title="Close"]');
+      if (closeBtn) {
+        closeBtn.click();
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+      }
+    }
+  };
+
+  function triggerDownloadForUnifiedItem(item) {
+    if (!item || !item._id) return;
+    var authHeader = getActiveAuthHeader();
+    var fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
+    var opts = { credentials: 'include', headers: authHeader ? { Authorization: authHeader } : {} };
+
+    var urlPromise;
+    if (item.isShared) {
+      urlPromise = fetchFn.call(window, lastApiOrigin + '/api/shares/file/' + encodeURIComponent(item._id) + '/access?download=true', opts)
+        .then(function(r) { return r.json(); })
+        .then(function(d) { return d && d.url; });
+    } else {
+      urlPromise = fetchFn.call(window, lastApiOrigin + '/api/files/' + encodeURIComponent(item._id) + '/download-url', opts)
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(d) {
+          if (d && (d.downloadUrl || d.url)) return d.downloadUrl || d.url;
+          return fetchFn.call(window, lastApiOrigin + '/api/files/' + encodeURIComponent(item._id) + '/access?download=true', opts)
+            .then(function(r2) { return r2.json(); })
+            .then(function(d2) { return d2 && (d2.downloadUrl || d2.url); });
+        });
+    }
+
+    urlPromise.then(function(dlUrl) {
+      if (!dlUrl) return;
+      if (window.CloudGuardDownload) {
+        window.CloudGuardDownload.postMessage(JSON.stringify({
+          fileName: sanitizeFileName(item.name),
+          url: dlUrl,
+          authHeader: authHeader,
+          mimeType: item.mimeType || ''
+        }));
+      }
+    }).catch(function() {});
+  }
+
+  function showUnifiedDeleteConfirm(item) {
+    var st = unifiedLightboxState;
+    if (!st.rootEl || !item || !item._id || item.isShared) return;
+    if (st.rootEl.querySelector('.cg-lb-confirm-backdrop')) return;
+
+    var bd = document.createElement('div');
+    bd.className = 'cg-lb-confirm-backdrop';
+    var card = document.createElement('div');
+    card.className = 'cg-lb-confirm-card';
+
+    var h = document.createElement('div');
+    h.style.cssText = 'font-size: 16px; font-weight: 700; margin-bottom: 8px;';
+    h.textContent = 'Move to Bin?';
+
+    var p = document.createElement('div');
+    p.style.cssText = 'font-size: 13px; color: #a1a1aa; margin-bottom: 18px; word-break: break-word;';
+    p.textContent = 'Move "' + item.name + '" to the Bin? Items in the Bin are kept for 30 days.';
+
+    var row = document.createElement('div');
+    row.style.cssText = 'display: flex; justify-content: flex-end; gap: 10px;';
+
+    var cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.style.cssText = 'padding: 8px 14px; border-radius: 10px; border: 1px solid #3f3f46; background: transparent; color: #e4e4e7; font-size: 13px; font-weight: 600;';
+    cancelBtn.onclick = function() {
+      if (bd.parentNode) bd.parentNode.removeChild(bd);
+    };
+
+    var delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Move to Bin';
+    delBtn.style.cssText = 'padding: 8px 14px; border-radius: 10px; border: none; background: #dc2626; color: #ffffff; font-size: 13px; font-weight: 600;';
+    delBtn.onclick = function() {
+      delBtn.disabled = true;
+      delBtn.textContent = 'Moving...';
+      var authHeader = getActiveAuthHeader();
+      var fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
+      fetchFn.call(window, lastApiOrigin + '/api/files/' + encodeURIComponent(item._id), {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: authHeader ? { Authorization: authHeader } : {}
+      }).then(function(resp) {
+        if (!resp || !resp.ok) throw new Error('Delete failed');
+        if (bd.parentNode) bd.parentNode.removeChild(bd);
+        var delId = String(item._id);
+        window.__cgResolvedMediaCache.delete(delId);
+        window.__cgFileRegistry.byId.delete(delId);
+        if (window.__cgRecoveredThumbCache) window.__cgRecoveredThumbCache.delete(delId);
+        if (Array.isArray(window.__cgPhotosList)) {
+          window.__cgPhotosList = window.__cgPhotosList.filter(function(p) { return String(p._id) !== delId; });
+        }
+        if (Array.isArray(trackedMediaItems)) {
+          trackedMediaItems = trackedMediaItems.filter(function(p) { return String(p.id) !== delId; });
+        }
+        if (item.domEl && item.domEl.isConnected) {
+          item.domEl.style.display = 'none';
+        }
+        st.mediaItems.splice(st.currentIndex, 1);
+        window.dispatchEvent(new CustomEvent('cloudguard:files-updated'));
+        window.dispatchEvent(new CustomEvent('cloudguard:storage-updated'));
+        if (st.mediaItems.length === 0) {
+          window.__cgCloseUnifiedLightbox();
+        } else {
+          if (st.currentIndex >= st.mediaItems.length) {
+            st.currentIndex = st.mediaItems.length - 1;
+          }
+          syncUnifiedSlidesStage();
+        }
+      }).catch(function() {
+        delBtn.disabled = false;
+        delBtn.textContent = 'Move to Bin';
+      });
+    };
+
+    row.appendChild(cancelBtn);
+    row.appendChild(delBtn);
+    card.appendChild(h);
+    card.appendChild(p);
+    card.appendChild(row);
+    bd.appendChild(card);
+    st.rootEl.appendChild(bd);
+  }
+
+  function openUnifiedFullscreenLightbox(mediaItems, startIndex, suppressedModal) {
+    if (!mediaItems || mediaItems.length === 0 || !document.body) return false;
+    if (window.CloudGuardGallery) {
+      var serializedItems = [];
+      for (var i = 0; i < mediaItems.length; i++) {
+        var it = mediaItems[i] || {};
+        serializedItems.push({
+          id: String(it._id || it.id || ''),
+          name: String(it.name || it.originalName || 'Media'),
+          isVideo: Boolean(it.isVideo),
+          mimeType: String(it.mimeType || ''),
+          size: Number(it.size || 0) || 0,
+          thumbnailUrl: String(it.thumbnailUrl || ''),
+          accessUrl: String(it.accessUrl || ''),
+          isShared: Boolean(it.isShared)
+        });
+      }
+      if (typeof window.__cgPauseIdlePrewarm === 'function') {
+        window.__cgPauseIdlePrewarm(800);
+      }
+      if (suppressedModal && suppressedModal.isConnected) {
+        requestAnimationFrame(function() {
+          try {
+            var closeBtn = suppressedModal.querySelector('button[aria-label="Close preview"], button[aria-label="Close"], button[title="Close"]');
+            if (closeBtn) closeBtn.click();
+          } catch (err) {}
+        });
+      }
+      window.__cgNativeGalleryOpen = true;
+      window.CloudGuardGallery.postMessage(JSON.stringify({
+        op: 'openGallery',
+        items: serializedItems,
+        startIndex: Math.max(0, Math.min(startIndex || 0, serializedItems.length - 1)),
+        userAgent: navigator.userAgent || ''
+      }));
+      return true;
+    }
+    if (document.getElementById('cg-fullscreen-media-lightbox')) {
+      window.__cgCloseUnifiedLightbox(true);
+    }
+
+    var st = unifiedLightboxState;
+    st.mediaItems = mediaItems;
+    st.currentIndex = Math.max(0, Math.min(startIndex, mediaItems.length - 1));
+    st.isAnimating = false;
+    st.isChromeHidden = false;
+    if (st.singleTapTimer) {
+      clearTimeout(st.singleTapTimer);
+      st.singleTapTimer = null;
+    }
+    st.suppressedModalEl = suppressedModal || null;
+
+    var root = document.createElement('div');
+    root.id = 'cg-fullscreen-media-lightbox';
+    root.addEventListener('click', function(e) { e.stopPropagation(); });
+
+    // Top bar
+    var topBar = document.createElement('div');
+    topBar.className = 'cg-lb-top-bar';
+
+    var leftCluster = document.createElement('div');
+    leftCluster.className = 'cg-lb-title-wrap';
+
+    var backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'cg-lb-btn';
+    backBtn.setAttribute('aria-label', 'Close preview');
+    backBtn.appendChild(createIconSvg(['M19 12H5', 'M12 19l-7-7 7-7']));
+    backBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      window.__cgCloseUnifiedLightbox();
+    });
+
+    var titleEl = document.createElement('span');
+    titleEl.className = 'cg-lb-title';
+
+    var counterEl = document.createElement('span');
+    counterEl.className = 'cg-lb-counter';
+
+    leftCluster.appendChild(backBtn);
+    leftCluster.appendChild(titleEl);
+    leftCluster.appendChild(counterEl);
+
+    var rightCluster = document.createElement('div');
+    rightCluster.style.cssText = 'display: flex; align-items: center; gap: 8px; flex-shrink: 0;';
+
+    var deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'cg-lb-btn cg-lb-btn-danger';
+    deleteBtn.setAttribute('aria-label', 'Delete media');
+    deleteBtn.appendChild(createIconSvg(['M3 6h18', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2']));
+    deleteBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      showUnifiedDeleteConfirm(st.mediaItems[st.currentIndex]);
+    });
+
+    var downloadBtn = document.createElement('button');
+    downloadBtn.type = 'button';
+    downloadBtn.className = 'cg-lb-btn';
+    downloadBtn.setAttribute('aria-label', 'Download media');
+    downloadBtn.appendChild(createIconSvg(['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M7 10l5 5 5-5', 'M12 15V3']));
+    downloadBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      triggerDownloadForUnifiedItem(st.mediaItems[st.currentIndex]);
+    });
+
+    rightCluster.appendChild(deleteBtn);
+    rightCluster.appendChild(downloadBtn);
+    topBar.appendChild(leftCluster);
+    topBar.appendChild(rightCluster);
+
+    // 3-panel stage
+    var stage = document.createElement('div');
+    stage.className = 'cg-lb-stage';
+    var slidePrev = document.createElement('div');
+    slidePrev.className = 'cg-lb-slide';
+    var slideCurr = document.createElement('div');
+    slideCurr.className = 'cg-lb-slide';
+    var slideNext = document.createElement('div');
+    slideNext.className = 'cg-lb-slide';
+    stage.appendChild(slidePrev);
+    stage.appendChild(slideCurr);
+    stage.appendChild(slideNext);
+
+    // Bottom bar
+    var bottomBar = document.createElement('div');
+    bottomBar.className = 'cg-lb-bottom-bar';
+    var metaEl = document.createElement('span');
+    metaEl.className = 'cg-lb-meta-pill';
+    bottomBar.appendChild(metaEl);
+
+    root.appendChild(topBar);
+    root.appendChild(stage);
+    root.appendChild(bottomBar);
+
+    st.rootEl = root;
+    st.stageEl = stage;
+    st.topBarEl = topBar;
+    st.bottomBarEl = bottomBar;
+    st.titleEl = titleEl;
+    st.counterEl = counterEl;
+    st.metaEl = metaEl;
+    st.downloadBtnEl = downloadBtn;
+    st.deleteBtnEl = deleteBtn;
+    st.slides = [slidePrev, slideCurr, slideNext];
+
+    // 1:1 Finger-tracking Google Photos swipe controller with 16px gutter & zoom mutual exclusion
+    function isZoomed() {
+      var currSlide = st.slides[1];
+      if (!currSlide) return false;
+      var img = currSlide.querySelector('img');
+      return Boolean(img && img.__cgZoom && (img.__cgZoom.scale > 1.02 || img.__cgZoom.mode === 'pinch' || img.__cgZoom.wasMultiTouch));
+    }
+
+    function resetSlideImgsZoom(panel) {
+      if (!panel) return;
+      var imgs = panel.querySelectorAll('img');
+      for (var i = 0; i < imgs.length; i++) {
+        if (imgs[i].__cgZoom) resetImgZoom(imgs[i], false);
+      }
+    }
+
+    if (!stage.__cgCarouselListenersAttached) {
+      stage.__cgCarouselListenersAttached = true;
+
+      // Clean single-tap immersive chrome toggle (230ms delay yields cleanly to double-tap zoom)
+      var tapStartX = 0;
+      var tapStartY = 0;
+      var tapStartAt = 0;
+      var tapMaxMove = 0;
+      var tapEligible = false;
+      var suppressSingleTap = false;
+      var lastTapUpAt = 0;
+      var lastTapUpX = 0;
+      var lastTapUpY = 0;
+
+      stage.addEventListener('touchstart', function(e) {
+        if (st.singleTapTimer) {
+          clearTimeout(st.singleTapTimer);
+          st.singleTapTimer = null;
+          suppressSingleTap = true;
+        } else {
+          suppressSingleTap = false;
+        }
+        if (!e.touches || e.touches.length !== 1) {
+          tapEligible = false;
+          return;
+        }
+        if (e.target && e.target.closest && e.target.closest('button, .cg-lb-top-bar, .cg-lb-bottom-bar, .cg-lb-confirm-backdrop, .cg-lb-retry-pill')) {
+          tapEligible = false;
+          return;
+        }
+        var t0 = e.touches[0];
+        var now = Date.now();
+        if (lastTapUpAt > 0 && (now - lastTapUpAt) < 280 &&
+            Math.hypot(t0.clientX - lastTapUpX, t0.clientY - lastTapUpY) <= 32) {
+          suppressSingleTap = true;
+        }
+        tapStartX = t0.clientX;
+        tapStartY = t0.clientY;
+        tapStartAt = now;
+        tapMaxMove = 0;
+        tapEligible = !isZoomed() && !st.isAnimating;
+      }, { capture: true, passive: true });
+
+      stage.addEventListener('touchmove', function(e) {
+        if (!tapEligible || !e.touches || e.touches.length !== 1) {
+          tapEligible = false;
+          return;
+        }
+        var d = Math.hypot(e.touches[0].clientX - tapStartX, e.touches[0].clientY - tapStartY);
+        if (d > tapMaxMove) tapMaxMove = d;
+        if (d >= 10) tapEligible = false;
+      }, { capture: true, passive: true });
+
+      stage.addEventListener('touchend', function(e) {
+        if (!tapEligible) return;
+        if (e.touches && e.touches.length > 0) {
+          tapEligible = false;
+          return;
+        }
+        var dtTap = Date.now() - tapStartAt;
+        var tapPoint = (e.changedTouches && e.changedTouches[0]) ? e.changedTouches[0] : null;
+        var moveEnd = tapPoint ? Math.hypot(tapPoint.clientX - tapStartX, tapPoint.clientY - tapStartY) : tapMaxMove;
+        tapEligible = false;
+
+        if (suppressSingleTap || isZoomed() || st.isAnimating) {
+          suppressSingleTap = false;
+          return;
+        }
+        if (dtTap < 240 && Math.max(tapMaxMove, moveEnd) < 10) {
+          var endNow = Date.now();
+          lastTapUpAt = endNow;
+          if (tapPoint) {
+            lastTapUpX = tapPoint.clientX;
+            lastTapUpY = tapPoint.clientY;
+          }
+          if (st.singleTapTimer) clearTimeout(st.singleTapTimer);
+          st.singleTapTimer = setTimeout(function() {
+            st.singleTapTimer = null;
+            if (!st.rootEl || isZoomed() || st.isAnimating) return;
+            setUnifiedChromeHidden(!st.isChromeHidden);
+          }, 230);
+        }
+      }, { capture: true, passive: true });
+
+      stage.addEventListener('touchcancel', function() {
+        tapEligible = false;
+      }, { capture: true, passive: true });
+
+      window.__cgAttachGooglePhotosSwipe({
+        gestureRoot: stage,
+        transitionTargetEl: stage,
+        slideGapPx: 0,
+        isZoomed: isZoomed,
+        isBusy: function() { return !st.rootEl; },
+        setAnimating: function(v) { st.isAnimating = v; },
+        canStart: function(e) {
+          return !(e.target && e.target.closest && e.target.closest('button'));
+        },
+        hasPrev: function() { return st.currentIndex > 0; },
+        hasNext: function() { return st.currentIndex < st.mediaItems.length - 1; },
+        onDragMove: function(dx) {
+          stage.classList.remove('cg-stage-rest');
+          stage.style.transition = 'none';
+          stage.style.transform = 'translate3d(' + dx.toFixed(1) + 'px, 0, 0)';
+        },
+        onCancelDrag: function() {
+          stage.style.transition = 'none';
+          stage.classList.add('cg-stage-rest');
+          stage.style.transform = 'translate3d(0px, 0px, 0px)';
+          void stage.offsetWidth;
+        },
+        onAnimateTo: function(targetX, durationMs, easing) {
+          stage.classList.remove('cg-stage-rest');
+          stage.style.transition = 'transform ' + durationMs + 'ms ' + easing;
+          stage.style.transform = 'translate3d(' + targetX + 'px, 0, 0)';
+        },
+        onCommitSlide: function(step, vw, unlock) {
+          if (!st.rootEl) {
+            unlock();
+            return;
+          }
+          stage.style.transition = 'none';
+          st.currentIndex += step;
+
+          var p0 = st.slides[0];
+          var p1 = st.slides[1];
+          var p2 = st.slides[2];
+          resetSlideImgsZoom(p0);
+          resetSlideImgsZoom(p1);
+          resetSlideImgsZoom(p2);
+
+          function resetPanelGeom(panel) {
+            if (!panel) return;
+            panel.style.transition = 'none';
+            panel.style.left = '';
+            panel.style.top = '';
+            panel.style.bottom = '';
+            panel.style.width = '';
+            panel.style.height = '';
+            panel.style.opacity = '1';
+            panel.style.visibility = 'visible';
+            panel.style.clip = 'auto';
+            panel.style.clipPath = 'none';
+            var pImgs = panel.querySelectorAll('img');
+            for (var x = 0; x < pImgs.length; x++) {
+              clearImgInlineGeometry(pImgs[x]);
+              pImgs[x].style.opacity = '1';
+              pImgs[x].style.clip = 'auto';
+              pImgs[x].style.clipPath = 'none';
+              pImgs[x].style.contentVisibility = 'visible';
+            }
+          }
+          resetPanelGeom(p0);
+          resetPanelGeom(p1);
+          resetPanelGeom(p2);
+
+          if (step === 1) {
+            st.slides = [p1, p2, p0];
+            p1.style.transform = 'translate3d(-100vw, 0, 0)';
+            p1.__cgIsActive = false;
+            p2.style.transform = 'translate3d(0px, 0, 0)';
+            promoteUnifiedSlideToActive(p2, st.mediaItems[st.currentIndex] || null);
+            p0.style.transform = 'translate3d(100vw, 0, 0)';
+            renderUnifiedSlidePanel(p0, st.mediaItems[st.currentIndex + 1] || null, false);
+          } else {
+            st.slides = [p2, p0, p1];
+            p2.style.transform = 'translate3d(-100vw, 0, 0)';
+            renderUnifiedSlidePanel(p2, st.mediaItems[st.currentIndex - 1] || null, false);
+            p0.style.transform = 'translate3d(0px, 0, 0)';
+            promoteUnifiedSlideToActive(p0, st.mediaItems[st.currentIndex] || null);
+            p1.style.transform = 'translate3d(100vw, 0, 0)';
+            p1.__cgIsActive = false;
+          }
+
+          stage.style.opacity = '1';
+          stage.classList.add('cg-stage-rest');
+          stage.style.transform = 'translate3d(0px, 0px, 0px)';
+          void stage.offsetWidth;
+          setUnifiedChromeHidden(false);
+          updateUnifiedLightboxChrome();
+          prefetchUnifiedNeighbors(st.currentIndex);
+          unlock();
+        },
+        onSnapBackEnd: function() {
+          stage.style.transition = 'none';
+          stage.classList.add('cg-stage-rest');
+          stage.style.transform = 'translate3d(0px, 0px, 0px)';
+          void stage.offsetWidth;
+        }
+      });
+    }
+
+    document.body.appendChild(root);
+    if (typeof window.__cgPauseIdlePrewarm === 'function') {
+      window.__cgPauseIdlePrewarm(600);
+    }
+    syncUnifiedSlidesStage();
+    requestAnimationFrame(function() {
+      root.classList.add('cg-lb-visible');
+    });
+    return true;
+  }
+
+  window.__cgTryReplaceReactMediaModal = function(ov) {
+    try {
+      if (!ov || !ov.querySelector) return false;
+      var isPhotosPage = window.location.pathname === '/dashboard/photos';
+      if (!isTargetDashboardMediaView() && !isPhotosPage) return false;
+
+      var fileName = '';
+      if (isPhotosPage) {
+        var isPhotosLightbox = Boolean(
+          ov.querySelector('button[aria-label="Close preview"]') &&
+          ov.querySelector(':scope > div.max-w-5xl')
+        );
+        if (!isPhotosLightbox) return false;
+        if (!window.CloudGuardGallery && ov.querySelector('video')) return false;
+        var pTitle = ov.querySelector('.absolute.top-3 span[title], .absolute.top-3 span.truncate');
+        fileName = pTitle ? (pTitle.getAttribute('title') || pTitle.textContent || '').trim() : '';
+        if (!fileName) return false;
+        var pReg = window.__cgFileRegistry.byName.get(normalizeFileKey(fileName));
+        if (!window.CloudGuardGallery && isVideoMediaInfo(fileName, pReg ? pReg.mimeType : '')) {
+          return false;
+        }
+      } else {
+        var card = ov.querySelector(':scope > div.w-full.max-w-4xl');
+        if (!card) return false;
+        var header = card.querySelector(':scope > .border-b.shrink-0');
+        var titleSpan = header && header.querySelector('span[title], span.truncate');
+        fileName = titleSpan ? (titleSpan.getAttribute('title') || titleSpan.textContent || '').trim() : '';
+        if (!fileName || !VIEW_MEDIA_EXT_RE.test(fileName)) return false;
+      }
+
+      ov.setAttribute('data-cg-suppressed-modal', '1');
+      ov.style.opacity = '0';
+      ov.style.pointerEvents = 'none';
+      ov.style.visibility = 'hidden';
+
+      var items = buildRichMediaItemsFromView();
+      var startIdx = findMatchingMediaIndex(items, fileName);
+      if (items.length === 0 || startIdx === -1) {
+        var reg = window.__cgFileRegistry.byName.get(normalizeFileKey(fileName));
+        items = [{
+          _id: reg ? reg._id : '',
+          name: fileName,
+          mimeType: reg ? reg.mimeType : '',
+          size: reg ? reg.size : 0,
+          thumbnailUrl: reg ? reg.thumbnailUrl : '',
+          isShared: reg ? Boolean(reg.isShared) : isSharedRouteActive(),
+          isVideo: isVideoMediaInfo(fileName, reg ? reg.mimeType : '')
+        }];
+        startIdx = 0;
+      }
+
+      // Immediately close React's modal in the background to prevent duplicate WASM/network decoding
+      requestAnimationFrame(function() {
+        try {
+          if (ov && ov.isConnected) {
+            var closeBtn = ov.querySelector('button[aria-label="Close preview"], button[aria-label="Close"], button[title="Close"]');
+            if (closeBtn) closeBtn.click();
+            else window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+          }
+        } catch (err) {}
+      });
+
+      return openUnifiedFullscreenLightbox(items, startIdx, null);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  window.__cgRefreshVideoForRetry = function(reqId, fileId) {
+    try {
+      var k = String(fileId || '').trim();
+      if (!k) {
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: '',
+            url: ''
+          }));
+        }
+        return;
+      }
+      window.__cgResolvedMediaCache.delete(k);
+      signedUrlMemCache.delete(k);
+      inFlightMediaResolutions.delete(k);
+      var reg = window.__cgFileRegistry.byId.get(k);
+      var isSharedFlag = reg ? Boolean(reg.isShared) : isSharedRouteActive();
+      fetchSignedAccessForId(k, isSharedFlag, true).then(function(data) {
+        var freshUrl = (data && (data.accessUrl || data.url || (data.file && data.file.url))) || '';
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: k,
+            url: freshUrl,
+            userAgent: navigator.userAgent || ''
+          }));
+        }
+      }).catch(function() {
+        if (window.CloudGuardVideoNav) {
+          window.CloudGuardVideoNav.postMessage(JSON.stringify({
+            op: 'retryFreshUrl',
+            requestId: String(reqId || ''),
+            fileId: k,
+            url: ''
+          }));
+        }
+      });
+    } catch (e) {}
+  };
+
+  // --- Native Gallery Callbacks & Header Top-Bar Download Dropdown Sync ---
+  window.__cgNativeGalleryOpen = false;
+  window.__cgGalleryClosedFromNative = function() {
+    window.__cgNativeGalleryOpen = false;
+  };
+
+  window.__cgResolveItemAccessForNative = function(reqId, fileId, isSharedFlag, forceFresh) {
+    try {
+      var id = String(fileId || '').trim();
+      var reqKey = String(reqId || '');
+      var authHeader = getActiveAuthHeader();
+      if (!id) {
+        if (window.CloudGuardGalleryNav) {
+          window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+            op: 'accessResolved',
+            requestId: reqKey,
+            fileId: '',
+            url: '',
+            accessUrl: '',
+            downloadUrl: '',
+            authHeader: authHeader,
+            thumbnailUrl: ''
+          }));
+        }
+        return;
+      }
+      var reg = window.__cgFileRegistry.byId.get(id);
+      var shared = typeof isSharedFlag === 'boolean' ? isSharedFlag : (reg ? Boolean(reg.isShared) : isSharedRouteActive());
+      var fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
+      var fetchOpts = { credentials: 'include', headers: authHeader ? { Authorization: authHeader } : {} };
+
+      function resolveDownloadFallbackUrl() {
+        if (shared) {
+          return fetchFn.call(window, lastApiOrigin + '/api/shares/file/' + encodeURIComponent(id) + '/access?download=true', fetchOpts)
+            .then(function(r) { return r && r.ok ? r.json() : null; })
+            .then(function(d) { return (d && (d.downloadUrl || d.url || d.accessUrl)) || ''; })
+            .catch(function() { return ''; });
+        }
+        return fetchFn.call(window, lastApiOrigin + '/api/files/' + encodeURIComponent(id) + '/download-url', fetchOpts)
+          .then(function(r) { return r && r.ok ? r.json() : null; })
+          .then(function(d) {
+            if (d && (d.downloadUrl || d.url)) return d.downloadUrl || d.url;
+            return fetchFn.call(window, lastApiOrigin + '/api/files/' + encodeURIComponent(id) + '/access?download=true', fetchOpts)
+              .then(function(r2) { return r2 && r2.ok ? r2.json() : null; })
+              .then(function(d2) { return (d2 && (d2.downloadUrl || d2.url || d2.accessUrl)) || ''; });
+          })
+          .catch(function() { return ''; });
+      }
+
+      fetchSignedAccessForId(id, shared, Boolean(forceFresh)).then(function(data) {
+        var resolvedUrl = (data && (data.accessUrl || data.url || (data.file && data.file.url))) || '';
+        var resolvedDlUrl = (data && (data.downloadUrl || '')) || '';
+        var resolvedThumb = (data && (data.thumbnailUrl || (data.file && data.file.thumbnailUrl))) || (reg && reg.thumbnailUrl) || '';
+        var needsFallback = !resolvedUrl || !/^https?:\/\//i.test(resolvedUrl);
+        var dlPromise = (needsFallback || !resolvedDlUrl) ? resolveDownloadFallbackUrl() : Promise.resolve(resolvedDlUrl);
+        return dlPromise.then(function(fallbackUrl) {
+          var finalDownloadUrl = resolvedDlUrl || fallbackUrl || '';
+          var finalAccessUrl = (!needsFallback ? resolvedUrl : '') || finalDownloadUrl || resolvedUrl || '';
+          if (window.CloudGuardGalleryNav) {
+            window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+              op: 'accessResolved',
+              requestId: reqKey,
+              fileId: id,
+              url: finalAccessUrl,
+              accessUrl: finalAccessUrl,
+              downloadUrl: finalDownloadUrl,
+              authHeader: authHeader,
+              thumbnailUrl: resolvedThumb,
+              userAgent: navigator.userAgent || ''
+            }));
+          }
+        });
+      }).catch(function() {
+        resolveDownloadFallbackUrl().then(function(fallbackUrl) {
+          if (window.CloudGuardGalleryNav) {
+            window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+              op: 'accessResolved',
+              requestId: reqKey,
+              fileId: id,
+              url: fallbackUrl || '',
+              accessUrl: fallbackUrl || '',
+              downloadUrl: fallbackUrl || '',
+              authHeader: authHeader,
+              thumbnailUrl: (reg && reg.thumbnailUrl) || '',
+              userAgent: navigator.userAgent || ''
+            }));
+          }
+        });
+      });
+    } catch (e) {}
+  };
+
+  window.__cgFetchImageBase64ForNative = function(reqId, fileId, urlListJson, isSharedFlag) {
+    try {
+      var id = String(fileId || '').trim();
+      var reqKey = String(reqId || '');
+      var authHeader = getActiveAuthHeader();
+      var fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
+      var candidateUrls = [];
+      try {
+        var parsed = JSON.parse(String(urlListJson || '[]'));
+        if (Array.isArray(parsed)) {
+          for (var i = 0; i < parsed.length; i++) {
+            var u = String(parsed[i] || '').trim();
+            if (u && candidateUrls.indexOf(u) === -1) candidateUrls.push(u);
+          }
+        }
+      } catch (e) {}
+
+      function arrayBufferToBase64(buf) {
+        var bytes = new Uint8Array(buf);
+        if (!bytes || bytes.length === 0 || bytes.length > 28 * 1024 * 1024) return '';
+        var chunks = [];
+        var chunkSize = 0x8000;
+        for (var i = 0; i < bytes.length; i += chunkSize) {
+          chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+        }
+        return btoa(chunks.join(''));
+      }
+
+      function tryNextUrl(idx) {
+        if (idx >= candidateUrls.length) {
+          if (window.CloudGuardGalleryNav) {
+            window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+              op: 'imageBytesResolved',
+              requestId: reqKey,
+              fileId: id,
+              base64: '',
+              error: 'All candidate URLs failed'
+            }));
+          }
+          return;
+        }
+        var targetUrl = candidateUrls[idx];
+        var isCg = false;
+        try {
+          isCg = new URL(targetUrl, window.location.href).hostname.toLowerCase().endsWith('cloudguard.site');
+        } catch (err) {}
+        var opts = isCg
+          ? { credentials: 'include', headers: authHeader ? { Authorization: authHeader } : {} }
+          : { credentials: 'omit' };
+        fetchFn.call(window, targetUrl, opts).then(function(resp) {
+          if (!resp || !resp.ok) throw new Error('HTTP ' + (resp ? resp.status : 'ERR'));
+          var ct = String((resp.headers && resp.headers.get && resp.headers.get('content-type')) || '').toLowerCase();
+          if (ct.indexOf('text/html') !== -1 || ct.indexOf('application/json') !== -1) {
+            throw new Error('Non-image content-type: ' + ct);
+          }
+          return resp.blob();
+        }).then(function(blob) {
+          if (!blob || blob.size <= 64) throw new Error('Empty blob');
+          var bt = String(blob.type || '').toLowerCase();
+          if (bt && bt.indexOf('image/') !== 0 && bt.indexOf('application/octet-stream') !== 0) {
+            throw new Error('Invalid image blob type: ' + bt);
+          }
+          return blob.arrayBuffer();
+        }).then(function(buf) {
+          var b64 = arrayBufferToBase64(buf);
+          if (!b64) throw new Error('Empty or oversized buffer');
+          if (window.CloudGuardGalleryNav) {
+            window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+              op: 'imageBytesResolved',
+              requestId: reqKey,
+              fileId: id,
+              base64: b64,
+              url: targetUrl
+            }));
+          }
+        }).catch(function() {
+          tryNextUrl(idx + 1);
+        });
+      }
+
+      if (candidateUrls.length === 0 && id) {
+        fetchSignedAccessForId(id, Boolean(isSharedFlag), true).then(function(d) {
+          var u = (d && (d.downloadUrl || d.accessUrl || d.url)) || '';
+          if (u) candidateUrls.push(u);
+          tryNextUrl(0);
+        }).catch(function() {
+          tryNextUrl(0);
+        });
+      } else {
+        tryNextUrl(0);
+      }
+    } catch (e) {
+      if (window.CloudGuardGalleryNav) {
+        window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+          op: 'imageBytesResolved',
+          requestId: String(reqId || ''),
+          fileId: String(fileId || ''),
+          base64: '',
+          error: String(e && e.message || e)
+        }));
+      }
+    }
+  };
+
+  window.__cgResolveDownloadUrlForNative = function(reqId, fileId, isSharedFlag, fallbackName, fallbackMime) {
+    try {
+      var id = String(fileId || '').trim();
+      var reqKey = String(reqId || '');
+      var authHeader = getActiveAuthHeader();
+      var fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
+      var opts = { credentials: 'include', headers: authHeader ? { Authorization: authHeader } : {} };
+      if (!id) {
+        if (window.CloudGuardGalleryNav) {
+          window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+            op: 'downloadUrlResolved',
+            requestId: reqKey,
+            fileId: '',
+            url: ''
+          }));
+        }
+        return;
+      }
+      var p;
+      if (isSharedFlag) {
+        p = fetchFn.call(window, lastApiOrigin + '/api/shares/file/' + encodeURIComponent(id) + '/access?download=true', opts)
+          .then(function(r) { return r && r.ok ? r.json() : null; })
+          .then(function(d) { return (d && (d.downloadUrl || d.url || d.accessUrl)) || ''; });
+      } else {
+        p = fetchFn.call(window, lastApiOrigin + '/api/files/' + encodeURIComponent(id) + '/download-url', opts)
+          .then(function(r) { return r && r.ok ? r.json() : null; })
+          .then(function(d) {
+            if (d && (d.downloadUrl || d.url)) return d.downloadUrl || d.url;
+            return fetchFn.call(window, lastApiOrigin + '/api/files/' + encodeURIComponent(id) + '/access?download=true', opts)
+              .then(function(r2) { return r2 && r2.ok ? r2.json() : null; })
+              .then(function(d2) { return (d2 && (d2.downloadUrl || d2.url || d2.accessUrl)) || ''; });
+          });
+      }
+      p.then(function(dlUrl) {
+        if (window.CloudGuardGalleryNav) {
+          window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+            op: 'downloadUrlResolved',
+            requestId: reqKey,
+            fileId: id,
+            url: dlUrl || '',
+            authHeader: authHeader || '',
+            fileName: sanitizeFileName(fallbackName || 'cloudguard_file'),
+            mimeType: String(fallbackMime || '')
+          }));
+        }
+      }).catch(function() {
+        if (window.CloudGuardGalleryNav) {
+          window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+            op: 'downloadUrlResolved',
+            requestId: reqKey,
+            fileId: id,
+            url: ''
+          }));
+        }
+      });
+    } catch (e) {}
+  };
+
+  window.__cgDeleteFileFromNative = function(reqId, fileId) {
+    try {
+      var id = String(fileId || '').trim();
+      var reqKey = String(reqId || '');
+      if (!id) {
+        if (window.CloudGuardGalleryNav) {
+          window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+            op: 'deleteResult',
+            requestId: reqKey,
+            fileId: '',
+            ok: false
+          }));
+        }
+        return;
+      }
+      var authHeader = getActiveAuthHeader();
+      var fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
+      fetchFn.call(window, lastApiOrigin + '/api/files/' + encodeURIComponent(id), {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: authHeader ? { Authorization: authHeader } : {}
+      }).then(function(resp) {
+        var ok = Boolean(resp && resp.ok);
+        if (ok) {
+          window.__cgResolvedMediaCache.delete(id);
+          window.__cgFileRegistry.byId.delete(id);
+          if (window.__cgRecoveredThumbCache) window.__cgRecoveredThumbCache.delete(id);
+          if (Array.isArray(window.__cgPhotosList)) {
+            window.__cgPhotosList = window.__cgPhotosList.filter(function(p) { return String(p._id) !== id; });
+          }
+          if (Array.isArray(trackedMediaItems)) {
+            trackedMediaItems = trackedMediaItems.filter(function(p) { return String(p.id) !== id; });
+          }
+          window.dispatchEvent(new CustomEvent('cloudguard:files-updated'));
+          window.dispatchEvent(new CustomEvent('cloudguard:storage-updated'));
+        }
+        if (window.CloudGuardGalleryNav) {
+          window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+            op: 'deleteResult',
+            requestId: reqKey,
+            fileId: id,
+            ok: ok
+          }));
+        }
+      }).catch(function() {
+        if (window.CloudGuardGalleryNav) {
+          window.CloudGuardGalleryNav.postMessage(JSON.stringify({
+            op: 'deleteResult',
+            requestId: reqKey,
+            fileId: id,
+            ok: false
+          }));
+        }
+      });
+    } catch (e) {}
+  };
+
+  (function installHeaderDownloadSync() {
+    if (window.__cgHeaderDownloadSyncInstalled) return;
+    window.__cgHeaderDownloadSyncInstalled = true;
+
+    var dlState = window.__cgHeaderDownloadsState = window.__cgHeaderDownloadsState || {
+      active: {},
+      history: [],
+      isOpen: false,
+      pulseUntil: 0,
+      outsideBound: false
+    };
+
+    function fmtBytes(bytes) {
+      var n = Number(bytes || 0);
+      if (!n || n <= 0) return '0 B';
+      var units = ['B', 'KB', 'MB', 'GB'];
+      var i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
+      return (n / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
+    }
+
+    function fmtSpeed(bps) {
+      var n = Number(bps || 0);
+      if (!n || n <= 0) return '';
+      if (n < 1024) return Math.round(n) + ' B/s';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB/s';
+      var mb = n / (1024 * 1024);
+      return (mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)) + ' MB/s';
+    }
+
+    function ensureStyleTag() {
+      var targetHead = document.head || document.documentElement;
+      if (!targetHead || document.getElementById('cg-header-dl-style')) return;
+      var s = document.createElement('style');
+      s.id = 'cg-header-dl-style';
+      s.textContent = [
+        '@keyframes cgHdrPulse { 0% { transform: scale(1); } 45% { transform: scale(1.18); } 100% { transform: scale(1); } }',
+        '.cg-hdr-dl-pulse { animation: cgHdrPulse 460ms ease-out; }'
+      ].join('\n');
+      targetHead.appendChild(s);
+    }
+
+    function ensureWrapMounted() {
+      try {
+        ensureStyleTag();
+        var themeBtn = document.querySelector('header button[aria-label="Toggle theme"], button[aria-label="Toggle theme"]');
+        if (!themeBtn || !themeBtn.parentNode) return null;
+
+        var wrap = document.getElementById('cg-header-download-wrap');
+        if (!wrap) {
+          wrap = document.createElement('div');
+          wrap.id = 'cg-header-download-wrap';
+          wrap.className = 'relative inline-block';
+          wrap.style.display = 'none';
+          wrap.innerHTML = [
+            '<button id="cg-hdr-dl-btn" type="button" title="View downloads" aria-label="View downloads" class="relative p-2 rounded-lg bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-blue-600 dark:text-blue-400 transition-colors cursor-pointer">',
+            '  <svg id="cg-hdr-dl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-5 h-5">',
+            '    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>',
+            '    <polyline points="7 10 12 15 17 10"></polyline>',
+            '    <line x1="12" y1="15" x2="12" y2="3"></line>',
+            '  </svg>',
+            '  <span id="cg-hdr-dl-badge" class="hidden absolute -top-1.5 -right-1.5 px-1.5 min-w-[20px] h-5 flex items-center justify-center rounded-full bg-blue-600 text-white text-[10px] font-bold shadow-sm"></span>',
+            '</button>',
+            '<div id="cg-hdr-dl-tray" class="hidden fixed top-16 left-3 right-3 sm:left-auto sm:right-4 sm:w-88 md:w-96 p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-2xl z-50">',
+            '  <div class="flex items-center justify-between mb-3 pb-2 border-b border-neutral-100 dark:border-neutral-800">',
+            '    <span id="cg-hdr-dl-title" class="text-sm font-semibold text-neutral-900 dark:text-neutral-100 flex items-center gap-2">Downloads</span>',
+            '    <button id="cg-hdr-dl-close" type="button" class="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 p-1 rounded-md" aria-label="Close downloads tray">',
+            '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="w-4 h-4"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>',
+            '    </button>',
+            '  </div>',
+            '  <div id="cg-hdr-dl-body" class="space-y-2.5 max-h-72 overflow-y-auto pr-1"></div>',
+            '</div>'
+          ].join('');
+
+          themeBtn.parentNode.insertBefore(wrap, themeBtn);
+
+          var btn = wrap.querySelector('#cg-hdr-dl-btn');
+          var closeBtn = wrap.querySelector('#cg-hdr-dl-close');
+          btn.addEventListener('click', function(e) {
+            e.stopPropagation();
+            dlState.isOpen = !dlState.isOpen;
+            if (dlState.isOpen) {
+              window.dispatchEvent(new CustomEvent('cloudguard:download-tray-opened'));
+            }
+            renderHeaderDownload();
+          });
+          closeBtn.addEventListener('click', function(e) {
+            e.stopPropagation();
+            dlState.isOpen = false;
+            renderHeaderDownload();
+          });
+        } else if (wrap.nextSibling !== themeBtn || wrap.parentNode !== themeBtn.parentNode) {
+          themeBtn.parentNode.insertBefore(wrap, themeBtn);
+        }
+
+        if (!dlState.outsideBound) {
+          dlState.outsideBound = true;
+          document.addEventListener('pointerdown', function(ev) {
+            if (!dlState.isOpen) return;
+            var curWrap = document.getElementById('cg-header-download-wrap');
+            if (curWrap && !curWrap.contains(ev.target)) {
+              dlState.isOpen = false;
+              renderHeaderDownload();
+            }
+          });
+          window.addEventListener('cloudguard:open-download-tray', function() {
+            dlState.isOpen = true;
+            renderHeaderDownload();
+          });
+          window.addEventListener('cloudguard:upload-tray-opened', function() {
+            if (dlState.isOpen) {
+              dlState.isOpen = false;
+              renderHeaderDownload();
+            }
+          });
+          window.addEventListener('cloudguard:close-all-trays', function() {
+            if (dlState.isOpen) {
+              dlState.isOpen = false;
+              renderHeaderDownload();
+            }
+          });
+        }
+        return wrap;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function escapeHtmlText(str) {
+      return String(str || '').replace(/[&<>"']/g, function(ch) {
+        return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+      });
+    }
+
+    function renderHeaderDownload() {
+      var wrap = ensureWrapMounted();
+      if (!wrap) return;
+
+      var activeList = Object.keys(dlState.active).map(function(k) { return dlState.active[k]; });
+      var historyList = dlState.history || [];
+      var hasActive = activeList.length > 0;
+      var hasHistory = historyList.length > 0;
+
+      if (!hasActive && !hasHistory) {
+        wrap.style.display = 'none';
+        dlState.isOpen = false;
+        return;
+      }
+      wrap.style.display = 'inline-block';
+
+      // Suppress duplicate React HeaderDownloadButton while native tracker is active
+      var reactDlBtns = document.querySelectorAll('header button[title="View downloads"]:not(#cg-hdr-dl-btn)');
+      for (var r = 0; r < reactDlBtns.length; r++) {
+        if (reactDlBtns[r].parentNode) {
+          reactDlBtns[r].parentNode.style.display = 'none';
+        }
+      }
+
+      var iconEl = wrap.querySelector('#cg-hdr-dl-icon');
+      var badgeEl = wrap.querySelector('#cg-hdr-dl-badge');
+      var trayEl = wrap.querySelector('#cg-hdr-dl-tray');
+      var titleEl = wrap.querySelector('#cg-hdr-dl-title');
+      var bodyEl = wrap.querySelector('#cg-hdr-dl-body');
+      var btnEl = wrap.querySelector('#cg-hdr-dl-btn');
+
+      if (hasActive) {
+        iconEl.classList.add('animate-bounce');
+        var totalPct = 0;
+        for (var a = 0; a < activeList.length; a++) {
+          totalPct += Number(activeList[a].percent || 0);
+        }
+        var avgPct = Math.round(totalPct / activeList.length);
+        badgeEl.className = 'absolute -top-1.5 -right-1.5 px-1.5 min-w-[20px] h-5 flex items-center justify-center rounded-full bg-blue-600 text-white text-[10px] font-bold shadow-sm';
+        badgeEl.textContent = activeList.length > 1 ? String(activeList.length) : (avgPct + '%');
+      } else {
+        iconEl.classList.remove('animate-bounce');
+        badgeEl.className = 'absolute -top-1.5 -right-1.5 w-4 h-4 flex items-center justify-center rounded-full bg-emerald-600 text-white text-[9px] font-bold shadow-sm';
+        badgeEl.textContent = '✓';
+      }
+
+      if (Date.now() < dlState.pulseUntil) {
+        btnEl.classList.remove('cg-hdr-dl-pulse');
+        void btnEl.offsetWidth;
+        btnEl.classList.add('cg-hdr-dl-pulse');
+      }
+
+      if (dlState.isOpen) {
+        trayEl.classList.remove('hidden');
+      } else {
+        trayEl.classList.add('hidden');
+        return;
+      }
+
+      titleEl.textContent = hasActive ? ('Downloading (' + activeList.length + ')') : 'Downloads';
+
+      var html = '';
+      var activeCtrls = window.__cgActiveDownloadControllers = window.__cgActiveDownloadControllers || {};
+
+      window.__cgCancelHeaderDownload = function(id) {
+        try {
+          var k = String(id || '');
+          if (!k) return;
+          var ctrl = activeCtrls[k];
+          if (ctrl) {
+            if (ctrl.pollTimer) clearInterval(ctrl.pollTimer);
+            if (ctrl.abortController && typeof ctrl.abortController.abort === 'function') {
+              ctrl.abortController.abort();
+            }
+            delete activeCtrls[k];
+          }
+          if (window.CloudGuardDownloadCancel) {
+            window.CloudGuardDownloadCancel.postMessage(JSON.stringify({
+              op: 'cancelDownload',
+              id: k,
+              nativeDownloadId: ctrl && ctrl.nativeDownloadId ? ctrl.nativeDownloadId : null
+            }));
+          }
+          if (typeof window.__cgNotifyHeaderDownload === 'function') {
+            window.__cgNotifyHeaderDownload({ id: k, status: 'cancelled' });
+          }
+        } catch (e) {}
+      };
+
+      for (var i = 0; i < activeList.length; i++) {
+        var dl = activeList[i];
+        var pct = Math.max(0, Math.min(100, Math.round(Number(dl.percent || 0))));
+        var speedText = fmtSpeed(dl.speedBps || 0);
+        var metaText;
+        if (dl.total && dl.total > 0) {
+          metaText = fmtBytes(dl.loaded) + ' / ' + fmtBytes(dl.total) + (speedText ? (' • ' + speedText) : '');
+        } else {
+          metaText = speedText || (dl.size && dl.size > 0 ? fmtBytes(dl.size) : 'Saving to CloudGuard...');
+        }
+        var rightStatusHtml = speedText
+          ? ('  <span class="px-1.5 py-0.5 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20 font-semibold tabular-nums text-[10px]">' + escapeHtmlText(speedText) + '</span>')
+          : '  <span class="text-blue-600 dark:text-blue-400 font-medium">Downloading</span>';
+        html += '<div class="text-xs">' +
+          '<div class="flex items-center justify-between gap-2 mb-1">' +
+          '  <span class="truncate font-medium text-neutral-800 dark:text-neutral-200">' + escapeHtmlText(dl.name) + '</span>' +
+          '  <div class="flex items-center gap-1.5 shrink-0">' +
+          '    <span class="font-semibold text-blue-600 dark:text-blue-400 tabular-nums">' + pct + '%</span>' +
+          '    <button type="button" data-cg-dl-cancel="' + escapeHtmlText(dl.id) + '" aria-label="Cancel download" title="Cancel download" style="min-width:28px;min-height:28px;" class="inline-flex items-center justify-center rounded-md text-neutral-400 hover:text-red-500 hover:bg-neutral-100 dark:hover:bg-neutral-800 active:scale-95 transition-colors cursor-pointer">' +
+          '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="w-3.5 h-3.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>' +
+          '    </button>' +
+          '  </div>' +
+          '</div>' +
+          '<div class="w-full h-1.5 bg-neutral-200 dark:bg-neutral-800 rounded-full overflow-hidden mb-1">' +
+          '  <div class="h-full bg-blue-600 transition-all duration-200 ease-out" style="width:' + pct + '%"></div>' +
+          '</div>' +
+          '<div class="flex items-center justify-between text-[11px] text-neutral-500 dark:text-neutral-400 gap-2">' +
+          '  <span class="truncate">' + escapeHtmlText(metaText) + '</span>' +
+          rightStatusHtml +
+          '</div>' +
+          '</div>';
+      }
+
+      if (hasHistory) {
+        if (hasActive) {
+          html += '<div class="pt-2 border-t border-neutral-100 dark:border-neutral-800"></div>';
+        }
+        html += '<div class="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-neutral-400 dark:text-neutral-500 mb-1">' +
+          '<span>Completed</span>' +
+          '<button id="cg-hdr-dl-clear" type="button" class="text-[11px] font-medium text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200 capitalize">Clear</button>' +
+          '</div>';
+        for (var h = 0; h < historyList.length; h++) {
+          var item = historyList[h];
+          var isErr = item.status === 'failed';
+          var isCancelled = item.status === 'cancelled';
+          var badgeHtml = isCancelled
+            ? 'bg-neutral-500/15 text-neutral-500 dark:text-neutral-400 border border-neutral-500/20">Cancelled'
+            : (isErr
+                ? 'bg-red-500/10 text-red-500 border border-red-500/20">Failed'
+                : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">Saved');
+          html += '<div class="flex items-center justify-between gap-2 py-1 text-xs">' +
+            '<div class="min-w-0 flex-1">' +
+            '  <div class="truncate font-medium text-neutral-800 dark:text-neutral-200">' + escapeHtmlText(item.name) + '</div>' +
+            '  <div class="text-[11px] text-neutral-400">' + escapeHtmlText(item.size > 0 ? fmtBytes(item.size) : (isCancelled ? 'Cancelled' : 'Saved')) + '</div>' +
+            '</div>' +
+            '<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ' +
+            badgeHtml +
+            '</span>' +
+            '</div>';
+        }
+      }
+
+      bodyEl.innerHTML = html;
+      var cancelBtns = bodyEl.querySelectorAll('[data-cg-dl-cancel]');
+      for (var c = 0; c < cancelBtns.length; c++) {
+        cancelBtns[c].addEventListener('click', function(ev) {
+          ev.stopPropagation();
+          var targetId = this.getAttribute('data-cg-dl-cancel');
+          if (targetId && typeof window.__cgCancelHeaderDownload === 'function') {
+            window.__cgCancelHeaderDownload(targetId);
+          }
+        });
+      }
+      var clearBtn = bodyEl.querySelector('#cg-hdr-dl-clear');
+      if (clearBtn) {
+        clearBtn.addEventListener('click', function(e) {
+          e.stopPropagation();
+          dlState.history = [];
+          renderHeaderDownload();
+        });
+      }
+    }
+
+    window.__cgNotifyHeaderDownload = function(payload) {
+      try {
+        if (!payload || !payload.id) return;
+        var id = String(payload.id);
+        var status = String(payload.status || 'progress');
+        var name = String(payload.name || 'cloudguard_file');
+        var size = Number(payload.size || 0) || 0;
+        var total = Number(payload.total || size || 0) || 0;
+        var loaded = Number(payload.loaded || 0) || 0;
+        var pct = Math.max(0, Math.min(100, Number(payload.progress || 0) || 0));
+        var incomingSpeed = Number(payload.speedBps || 0) || 0;
+        var now = Date.now();
+
+        if (status === 'started') {
+          dlState.pulseUntil = now + 500;
+          dlState.active[id] = {
+            id: id,
+            name: name,
+            size: size,
+            loaded: loaded,
+            total: total,
+            percent: pct,
+            speedBps: incomingSpeed,
+            lastBytes: loaded,
+            lastTsMs: now
+          };
+        } else if (status === 'progress' || status === 'downloading' || status === 'active') {
+          var prev = dlState.active[id];
+          var speedBps = incomingSpeed > 0 ? incomingSpeed : (prev ? (prev.speedBps || 0) : 0);
+          var lastBytes = prev ? (prev.lastBytes || 0) : 0;
+          var lastTsMs = prev ? (prev.lastTsMs || now) : now;
+          var dtMs = now - lastTsMs;
+          if (incomingSpeed <= 0 && prev && dtMs >= 250 && loaded >= lastBytes) {
+            var inst = (loaded - lastBytes) / (dtMs / 1000.0);
+            speedBps = prev.speedBps > 0 ? (0.6 * prev.speedBps + 0.4 * inst) : inst;
+            lastBytes = loaded;
+            lastTsMs = now;
+          } else if (incomingSpeed > 0 && prev) {
+            lastBytes = loaded;
+            lastTsMs = now;
+          }
+          dlState.active[id] = {
+            id: id,
+            name: name,
+            size: size,
+            loaded: loaded,
+            total: total,
+            percent: pct,
+            speedBps: speedBps,
+            lastBytes: lastBytes,
+            lastTsMs: lastTsMs
+          };
+        } else if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+          var existingActive = dlState.active[id];
+          var fallbackName = name === 'cloudguard_file' && existingActive && existingActive.name ? existingActive.name : name;
+          var fallbackSize = (total > 0 ? total : size) || (existingActive && (existingActive.total || existingActive.size)) || 0;
+          delete dlState.active[id];
+          if (status === 'completed') dlState.pulseUntil = now + 500;
+          var nextHist = [
+            { id: id, name: fallbackName, size: fallbackSize, status: status, completedAt: now }
+          ];
+          for (var i = 0; i < dlState.history.length && nextHist.length < 20; i++) {
+            if (dlState.history[i].id !== id) nextHist.push(dlState.history[i]);
+          }
+          dlState.history = nextHist;
+        }
+        renderHeaderDownload();
+      } catch (e) {}
+    };
+
+    try {
+      var hdrObserver = new MutationObserver(function() {
+        var activeCount = Object.keys(dlState.active).length;
+        if (activeCount > 0 || (dlState.history && dlState.history.length > 0)) {
+          if (!document.getElementById('cg-header-download-wrap')) {
+            renderHeaderDownload();
+          }
+        }
+      });
+      if (document.body) {
+        hdrObserver.observe(document.body, { childList: true, subtree: true });
+      }
+    } catch (e) {}
+  })();
+
+  // --- 3c. Google Photos-Style Long-Press + Drag/Sweep Multi-Selection (#cg-drag-multiselect) ---
+  (function installDragMultiSelectController() {
+    if (window.__cgDragMultiselectInstalled) return;
+    window.__cgDragMultiselectInstalled = true;
+
+    var pending = null;
+    var dragSelectActive = false;
+    var anchorIndex = -1;
+    var targetState = true;
+    var lastHoverIndex = -1;
+    var lastTouchX = 0;
+    var lastTouchY = 0;
+    var suppressClicksUntil = 0;
+    var programmaticClick = false;
+    var autoScrollRaf = 0;
+    var lastAutoScrollTs = 0;
+    var cachedCards = [];
+    var initialSelectionSet = new Set();
+    var assumedStateMap = new Map();
+
+    var CHECKBOX_SELECTOR = [
+      'div[title="Select item"]',
+      'div[title="Deselect item"]',
+      'div[title="Select file"]',
+      'div[title="Deselect file"]',
+      'div[title="Select folder"]',
+      'div[title="Deselect folder"]',
+      'button[aria-label^="Select "]',
+      'button[aria-label^="Deselect "]',
+      'div.flex.items-center.gap-3 > div.w-5.h-5.rounded'
+    ].join(', ');
+
+    function isMultiSelectContextAllowed() {
+      try {
+        var path = window.location.pathname;
+        if (path !== '/dashboard' && path !== '/dashboard/photos') return false;
+        if (path === '/dashboard') {
+          var sp = new URLSearchParams(window.location.search || '');
+          var view = sp.get('view');
+          if (view === 'settings' || view === 'bin') return false;
+        }
+        if (document.getElementById('cg-fullscreen-media-lightbox') || window.__cgNativeGalleryOpen) return false;
+
+        var overlays = document.querySelectorAll('.fixed.inset-0, [role="dialog"]');
+        for (var i = 0; i < overlays.length; i++) {
+          var cs = window.getComputedStyle(overlays[i]);
+          if (cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0') {
+            var r = overlays[i].getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) return false;
+          }
+        }
+
+        if (window.innerWidth < 768) {
+          var aside = document.querySelector('aside');
+          if (aside && aside.classList && aside.classList.contains('translate-x-0') &&
+              !aside.classList.contains('-translate-x-full')) {
+            return false;
+          }
+        }
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function findCheckboxInCard(card) {
+      if (!card || typeof card.querySelector !== 'function') return null;
+      var cb = card.querySelector(CHECKBOX_SELECTOR);
+      if (!cb || (cb.closest && cb.closest('thead'))) return null;
+      return cb;
+    }
+
+    function findSelectableCardFromTarget(target) {
+      if (!target || typeof target.closest !== 'function') return null;
+      if (target.closest('.fixed.inset-0, thead, header, nav, [role="menu"], div.fixed.bottom-6.left-1\\/2')) {
+        return null;
+      }
+      var mainEl = document.querySelector('main');
+      if (!mainEl) return null;
+
+      var card = target.closest(
+        'div.group.relative.aspect-square, ' +
+        'div.divide-y > div.flex.items-center.justify-between.p-3, ' +
+        'div.group.relative.rounded-xl, ' +
+        'tbody tr'
+      );
+      if (!card || !mainEl.contains(card) || card.closest('.fixed.inset-0')) return null;
+      var rect = card.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      if (!findCheckboxInCard(card)) return null;
+      return card;
+    }
+
+    function isCheckboxSelected(cb) {
+      if (!cb) return false;
+      var cls = String(cb.className || '');
+      if (cls.indexOf('bg-emerald-500') !== -1 || cls.indexOf('bg-emerald-600') !== -1) {
+        return true;
+      }
+      var label = (cb.getAttribute('title') || cb.getAttribute('aria-label') || '').trim();
+      return /^deselect/i.test(label);
+    }
+
+    function getVisibleSelectableCards() {
+      var out = [];
+      var mainEl = document.querySelector('main');
+      if (!mainEl) return out;
+      var isPhotos = window.location.pathname === '/dashboard/photos';
+      var sel = isPhotos
+        ? 'div.group.relative.aspect-square, div.divide-y > div.flex.items-center.justify-between.p-3'
+        : 'div.group.relative.rounded-xl, tbody tr';
+      var candidates = mainEl.querySelectorAll(sel);
+      for (var i = 0; i < candidates.length; i++) {
+        var el = candidates[i];
+        if (!el || el.closest('.fixed.inset-0') || el.closest('thead')) continue;
+        var rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        if (!findCheckboxInCard(el)) continue;
+        out.push(el);
+      }
+      return out;
+    }
+
+    function getActiveCardsList(forceRefresh) {
+      if (forceRefresh || !cachedCards.length || !cachedCards[0].isConnected) {
+        cachedCards = getVisibleSelectableCards();
+      }
+      return cachedCards;
+    }
+
+    function getSelectedCount() {
+      var cards = getVisibleSelectableCards();
+      var count = 0;
+      for (var i = 0; i < cards.length; i++) {
+        var cb = findCheckboxInCard(cards[i]);
+        if (isCheckboxSelected(cb)) count++;
+      }
+      if (count > 0) return count;
+      var pill = document.querySelector('div.fixed.bottom-6.left-1\\/2');
+      if (pill && /\bselected\b/i.test(pill.textContent || '')) {
+        return 1;
+      }
+      return 0;
+    }
+
+    function triggerCheckboxToggle(cb) {
+      if (!cb) return;
+      programmaticClick = true;
+      try {
+        cb.click();
+      } finally {
+        programmaticClick = false;
+      }
+    }
+
+    function applyRangeSelection(hoverIdx, cardsList) {
+      var cards = cardsList || getActiveCardsList(false);
+      if (!cards.length || anchorIndex < 0 || hoverIdx < 0) return;
+      var lo = Math.min(anchorIndex, hoverIdx);
+      var hi = Math.max(anchorIndex, hoverIdx);
+      for (var i = 0; i < cards.length; i++) {
+        var card = cards[i];
+        var cb = findCheckboxInCard(card);
+        if (!cb) continue;
+        if (!assumedStateMap.has(card)) {
+          var live = isCheckboxSelected(cb);
+          if (live) initialSelectionSet.add(card);
+          assumedStateMap.set(card, live);
+        }
+        var desired = (i >= lo && i <= hi) ? targetState : initialSelectionSet.has(card);
+        var current = assumedStateMap.get(card);
+        if (current !== desired) {
+          triggerCheckboxToggle(cb);
+          assumedStateMap.set(card, desired);
+        }
+      }
+    }
+
+    function resolveHoveredCardIndex(x, y, cards) {
+      var hit = document.elementFromPoint(x, y);
+      var directCard = hit ? findSelectableCardFromTarget(hit) : null;
+      if (directCard) {
+        var directIdx = cards.indexOf(directCard);
+        if (directIdx !== -1) return directIdx;
+      }
+
+      var bestIdx = -1;
+      var bestMetric = 1e9;
+      for (var i = 0; i < cards.length; i++) {
+        var r = cards[i].getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+          return i;
+        }
+        var dx = Math.max(r.left - x, 0, x - r.right);
+        var dy = Math.max(r.top - y, 0, y - r.bottom);
+        // Same row fallback (<= 24px horizontally) or across grid gutter / date header (<= 32px vertically)
+        if ((dy <= 4 && dx <= 24) || (dx <= 24 && dy <= 32)) {
+          var metric = (dy * dy * 2) + (dx * dx);
+          if (metric < bestMetric) {
+            bestMetric = metric;
+            bestIdx = i;
+          }
+        }
+      }
+      return bestIdx;
+    }
+
+    function updateRangeSelection(x, y, forceRefreshCards) {
+      if (!dragSelectActive) return;
+      var cards = getActiveCardsList(forceRefreshCards);
+      if (!cards.length) return;
+      var hoverIdx = resolveHoveredCardIndex(x, y, cards);
+      if (hoverIdx !== -1 && hoverIdx !== lastHoverIndex) {
+        lastHoverIndex = hoverIdx;
+        applyRangeSelection(hoverIdx, cards);
+      }
+    }
+
+    function findScrollTarget() {
+      var mainEl = document.querySelector('main');
+      var el = mainEl;
+      while (el && el !== document.body && el !== document.documentElement) {
+        try {
+          var cs = window.getComputedStyle(el);
+          if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 4) {
+            return el;
+          }
+        } catch (e) {}
+        el = el.parentElement;
+      }
+      return null;
+    }
+
+    function stopAutoScroll() {
+      if (autoScrollRaf) {
+        cancelAnimationFrame(autoScrollRaf);
+        autoScrollRaf = 0;
+      }
+      lastAutoScrollTs = 0;
+    }
+
+    function autoScrollTick(ts) {
+      if (!dragSelectActive) {
+        stopAutoScroll();
+        return;
+      }
+      var dt = lastAutoScrollTs ? Math.min(40, ts - lastAutoScrollTs) : 16;
+      lastAutoScrollTs = ts;
+
+      var vh = window.innerHeight || 640;
+      var headerEl = document.querySelector('header');
+      var headerBottom = 0;
+      if (headerEl) {
+        var hRect = headerEl.getBoundingClientRect();
+        if (hRect.bottom > 0 && hRect.bottom < vh * 0.35) {
+          headerBottom = hRect.bottom;
+        }
+      }
+      var topHotEnd = headerBottom + 80;
+      var bottomHotStart = vh - 96;
+      var deltaY = 0;
+
+      if (lastTouchY < topHotEnd) {
+        var topRatio = Math.max(0, Math.min(1, (topHotEnd - lastTouchY) / 80));
+        var topSpeed = 3 + topRatio * 15;
+        deltaY = -Math.max(3, Math.round(topSpeed * (dt / 16)));
+      } else if (lastTouchY > bottomHotStart) {
+        var botRatio = Math.max(0, Math.min(1, (lastTouchY - bottomHotStart) / 96));
+        var botSpeed = 3 + botRatio * 15;
+        deltaY = Math.max(3, Math.round(botSpeed * (dt / 16)));
+      }
+
+      if (deltaY !== 0) {
+        var container = findScrollTarget();
+        if (container) {
+          container.scrollTop += deltaY;
+        } else {
+          window.scrollBy(0, deltaY);
+        }
+        updateRangeSelection(lastTouchX, lastTouchY, true);
+      }
+
+      autoScrollRaf = requestAnimationFrame(autoScrollTick);
+    }
+
+    function cancelPendingHold() {
+      if (pending) {
+        if (pending.timerId) clearTimeout(pending.timerId);
+        pending = null;
+      }
+    }
+
+    function activateDragSelect() {
+      var info = pending;
+      pending = null;
+      if (!info || !info.card || !info.card.isConnected || !isMultiSelectContextAllowed()) return;
+
+      var cards = getActiveCardsList(true);
+      var idx = cards.indexOf(info.card);
+      if (idx === -1) return;
+
+      dragSelectActive = true;
+      anchorIndex = idx;
+      lastHoverIndex = idx;
+      lastTouchX = info.startX;
+      lastTouchY = info.startY;
+      initialSelectionSet.clear();
+      assumedStateMap.clear();
+
+      for (var i = 0; i < cards.length; i++) {
+        var cb = findCheckboxInCard(cards[i]);
+        var sel = isCheckboxSelected(cb);
+        if (sel) initialSelectionSet.add(cards[i]);
+        assumedStateMap.set(cards[i], sel);
+      }
+
+      targetState = !initialSelectionSet.has(info.card);
+      document.body.classList.add('cg-drag-selecting');
+      try {
+        if (window.getSelection) {
+          var s = window.getSelection();
+          if (s && s.removeAllRanges) s.removeAllRanges();
+        }
+      } catch (e) {}
+      try {
+        if (navigator.vibrate) navigator.vibrate(15);
+      } catch (e) {}
+
+      applyRangeSelection(anchorIndex, cards);
+      stopAutoScroll();
+      autoScrollRaf = requestAnimationFrame(autoScrollTick);
+    }
+
+    function endDragSelect(suppressClick) {
+      cancelPendingHold();
+      stopAutoScroll();
+      if (dragSelectActive) {
+        dragSelectActive = false;
+        document.body.classList.remove('cg-drag-selecting');
+        cachedCards = [];
+        initialSelectionSet.clear();
+        assumedStateMap.clear();
+        anchorIndex = -1;
+        lastHoverIndex = -1;
+        if (suppressClick) {
+          suppressClicksUntil = Date.now() + 450;
+        }
+      }
+    }
+
+    document.addEventListener('touchstart', function(e) {
+      try {
+        if (dragSelectActive) return;
+        cancelPendingHold();
+        if (!isMultiSelectContextAllowed()) return;
+        if (!e.touches || e.touches.length !== 1) return;
+
+        var tgt = e.target;
+        if (!tgt || !tgt.closest) return;
+        if (tgt.closest('button[title="More options"], button[aria-label="More options"], [data-shared-menu-trigger="true"], [role="menu"], a, input, textarea, button[title="Download"], div.fixed.bottom-6.left-1\\/2')) {
+          return;
+        }
+        var card = findSelectableCardFromTarget(tgt);
+        if (!card) return;
+
+        var touch = e.touches[0];
+        lastTouchX = touch.clientX;
+        lastTouchY = touch.clientY;
+        pending = {
+          card: card,
+          startX: touch.clientX,
+          startY: touch.clientY,
+          timerId: setTimeout(activateDragSelect, 220)
+        };
+      } catch (err) {}
+    }, { capture: true, passive: true });
+
+    document.addEventListener('touchmove', function(e) {
+      try {
+        if (pending) {
+          if (!e.touches || e.touches.length !== 1) {
+            cancelPendingHold();
+          } else {
+            var t = e.touches[0];
+            lastTouchX = t.clientX;
+            lastTouchY = t.clientY;
+            if (Math.hypot(t.clientX - pending.startX, t.clientY - pending.startY) > 14) {
+              cancelPendingHold();
+            }
+          }
+        }
+        if (!dragSelectActive) return;
+        if (!e.touches || e.touches.length === 0) {
+          endDragSelect(true);
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        lastTouchX = e.touches[0].clientX;
+        lastTouchY = e.touches[0].clientY;
+        updateRangeSelection(lastTouchX, lastTouchY, false);
+      } catch (err) {}
+    }, { capture: true, passive: false });
+
+    document.addEventListener('touchend', function(e) {
+      try {
+        cancelPendingHold();
+        if (dragSelectActive && (!e.touches || e.touches.length === 0)) {
+          e.preventDefault();
+          e.stopPropagation();
+          endDragSelect(true);
+        }
+      } catch (err) {}
+    }, { capture: true, passive: false });
+
+    document.addEventListener('touchcancel', function() {
+      try {
+        endDragSelect(true);
+      } catch (err) {}
+    }, { capture: true, passive: true });
+
+    document.addEventListener('contextmenu', function(e) {
+      try {
+        if (dragSelectActive || pending) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        if (isMultiSelectContextAllowed() && e.target && findSelectableCardFromTarget(e.target)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      } catch (err) {}
+    }, { capture: true });
+
+    document.addEventListener('click', function(e) {
+      try {
+        if (programmaticClick) return;
+        if (Date.now() < suppressClicksUntil) {
+          suppressClicksUntil = 0;
+          if (e.target && e.target.closest && e.target.closest('main') && !e.target.closest('div.fixed.bottom-6.left-1\\/2')) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+        }
+        if (!isMultiSelectContextAllowed()) return;
+        var tgt = e.target;
+        if (!tgt || !tgt.closest) return;
+        if (tgt.closest('.fixed.inset-0, [role="dialog"], div.fixed.bottom-6.left-1\\/2, button, a, input, textarea, [data-shared-menu-trigger="true"], [role="menu"]')) {
+          return;
+        }
+        if (tgt.closest('[title^="Select "], [title^="Deselect "], [aria-label^="Select "], [aria-label^="Deselect "], .w-5.h-5, .w-6.h-6')) {
+          return;
+        }
+        if (getSelectedCount() <= 0) return;
+
+        var card = findSelectableCardFromTarget(tgt);
+        var cb = card ? findCheckboxInCard(card) : null;
+        if (cb) {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerCheckboxToggle(cb);
+        }
+      } catch (err) {}
+    }, true);
+  })();
+
+  // Direct 0ms card/row tap capture on My Files & Shared with me (skips folders, buttons, checkboxes, and non-media docs)
+  document.addEventListener('click', function(e) {
+    try {
+      if (!isTargetDashboardMediaView()) return;
+      if (document.getElementById('cg-fullscreen-media-lightbox') || window.__cgNativeGalleryOpen) return;
+      var tgt = e.target;
+      if (!tgt || !tgt.closest) return;
+      if (tgt.closest('.fixed.inset-0') ||
+          tgt.closest('button, a, input, textarea, [data-shared-menu-trigger="true"], [role="menu"]')) {
+        return;
+      }
+      // Exclude grid card selection checkboxes (<div title="Select file"> / <div class="w-5 h-5">)
+      var cb = tgt.closest('.w-5.h-5');
+      if (cb) return;
+
+      var cardOrRow = tgt.closest('div.grid div.group.relative.rounded-xl, div.flex-col div.group.relative.rounded-xl, tbody tr');
+      if (!cardOrRow || !cardOrRow.closest('main')) return;
+      if (cardOrRow.tagName === 'TR') {
+        if (!cardOrRow.querySelector('td:first-child .rounded')) return;
+      } else if (cardOrRow.querySelector('svg.lucide-folder')) {
+        return;
+      }
+
+      var titleNode =
+        cardOrRow.querySelector('div.min-w-0 span[title]') ||
+        cardOrRow.querySelector('div.min-w-0 p[title]') ||
+        cardOrRow.querySelector('span.font-medium[title]') ||
+        cardOrRow.querySelector('span[title], p[title]');
+      var fileName = titleNode ? (titleNode.getAttribute('title') || titleNode.textContent || '').trim() : '';
+      if (!fileName || !VIEW_MEDIA_EXT_RE.test(fileName)) return;
+
+      var reg = window.__cgFileRegistry.byName.get(normalizeFileKey(fileName));
+      if (!reg || !reg._id || reg.isMalicious) return;
+
+      var items = buildRichMediaItemsFromView();
+      var startIdx = findMatchingMediaIndex(items, fileName);
+      if (startIdx === -1) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      var openedUnified = openUnifiedFullscreenLightbox(items, startIdx, null);
+      if (!openedUnified && items[startIdx] && items[startIdx].isVideo) {
+        launchNativeVideoForItem(items[startIdx], items, startIdx, 'unified');
+      }
+    } catch (err) {}
+  }, true);
+
+  // Direct Photos grid/list tap interception:
+  // - Videos -> immediate solid-black poster backdrop + NativeVideoOverlay
+  // - Photos -> unified #cg-fullscreen-media-lightbox (zero React <HeicPreviewImage> VDOM race)
+  document.addEventListener('click', function(e) {
+    try {
+      if (window.location.pathname !== '/dashboard/photos') return;
+      if (document.getElementById('cg-fullscreen-media-lightbox') || window.__cgNativeGalleryOpen) return;
+      var tgt = e.target;
+      if (!tgt || !tgt.closest) return;
+      if (tgt.closest('.fixed.inset-0, [role="dialog"], button, a, input, textarea, [role="menu"]')) return;
+      if (tgt.closest('[title^="Select "], [title^="Deselect "], .w-6.h-6, .w-5.h-5')) return;
+      var mainEl = tgt.closest('main');
+      if (!mainEl) return;
+      if (document.body.classList.contains('cg-drag-selecting') ||
+          mainEl.querySelector('[title^="Deselect "]')) {
+        return;
+      }
+
+      var tile = tgt.closest('div.group.relative.aspect-square, div.group.relative.rounded-xl, div.divide-y > div');
+      if (!tile) return;
+
+      var items = buildRichMediaItemsFromView();
+      if (!items || !items.length) {
+        var listObjFallback = getActiveVideoMediaList();
+        items = listObjFallback.items || [];
+      }
+      if (!items || !items.length) return;
+
+      var imgEl = tile.querySelector('img:not(.cg-recovered-thumb)');
+      var nameSpan = tile.querySelector('span.truncate, span[title], p[title]');
+      var fileName = (imgEl && imgEl.getAttribute('alt')) ||
+        (nameSpan && (nameSpan.getAttribute('title') || nameSpan.textContent)) ||
+        tile.getAttribute('aria-label') || '';
+      fileName = String(fileName || '').trim();
+      var reg = fileName ? window.__cgFileRegistry.byName.get(normalizeFileKey(fileName)) : null;
+
+      var idx = -1;
+      for (var d = 0; d < items.length; d++) {
+        if (items[d].domEl === tile) {
+          idx = d;
+          break;
+        }
+      }
+      if (idx === -1) {
+        var allTiles = mainEl.querySelectorAll(
+          tile.classList.contains('aspect-square') ? 'div.group.relative.aspect-square' : 'div.divide-y > div'
+        );
+        var domPos = -1;
+        for (var k = 0; k < allTiles.length; k++) {
+          if (allTiles[k] === tile) { domPos = k; break; }
+        }
+        if (domPos !== -1 && domPos < items.length) {
+          var posCandidate = items[domPos];
+          if (!fileName || normalizeFileKey(posCandidate.name) === normalizeFileKey(fileName)) {
+            idx = domPos;
+          }
+        }
+      }
+      if (idx === -1 && reg && reg._id) {
+        for (var i = 0; i < items.length; i++) {
+          if (String(items[i]._id || '') === String(reg._id)) {
+            idx = i;
+            break;
+          }
+        }
+      }
+      if (idx === -1 && fileName) {
+        idx = findMatchingMediaIndex(items, fileName);
+      }
+      if (idx === -1 || !items[idx]) return;
+
+      var chosen = items[idx];
+      var isVidTile = Boolean(chosen.isVideo || tile.querySelector('svg.lucide-play'));
+      if (window.CloudGuardGallery) {
+        e.preventDefault();
+        e.stopPropagation();
+        openUnifiedFullscreenLightbox(items, idx, null);
+        return;
+      }
+      if (isVidTile) {
+        if (window.CloudGuardVideo) {
+          launchNativeVideoForItem(chosen, items, idx, 'photos');
+        }
+        return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+      openUnifiedFullscreenLightbox(items, idx, null);
+    } catch (err) {}
+  }, true);
+
+  // --- 3d. Missing / Broken Grid & List Thumbnail Recovery (Max 3 Concurrent Native Workers) ---
+  window.__cgRecoveredThumbCache = window.__cgRecoveredThumbCache || new Map();
+  var thumbRecoveryQueue = [];
+  var thumbRecoveryQueuedIds = new Set();
+  var thumbRecoveryActiveCount = 0;
+  var MAX_THUMB_RECOVERY_CONCURRENCY = 3;
+  var thumbRecoveryPending = new Map();
+  var thumbRecoverySeq = 0;
+  var thumbRecoveryScanTimer = null;
+
+  function findThumbFrameInCard(card) {
+    if (!card) return null;
+    if (card.tagName === 'TR') {
+      return card.querySelector('td:first-child .rounded');
+    }
+    var frame = card.querySelector(':scope > div.relative.overflow-hidden') ||
+      card.querySelector('.aspect-square, .aspect-video, div.h-24, div.h-28, div.h-32, div.rounded-lg.overflow-hidden, div.w-10.h-10');
+    if (frame && !frame.closest('[title^="Select "]')) return frame;
+    if (card.classList && card.classList.contains('aspect-square')) return card;
+    return null;
+  }
+
+  function paintRecoveredThumbOnCard(card, fileId, thumbUrl) {
+    try {
+      if (!card || !card.isConnected || !thumbUrl) return;
+      var imgs = card.querySelectorAll('img:not(.cg-recovered-thumb)');
+      for (var i = 0; i < imgs.length; i++) {
+        var existing = imgs[i];
+        if (!existing.complete || existing.naturalWidth === 0 || existing.getAttribute('data-cg-thumb-failed') === '1') {
+          existing.removeAttribute('crossorigin');
+          existing.src = thumbUrl;
+          existing.style.display = 'block';
+          existing.style.opacity = '1';
+          existing.style.visibility = 'visible';
+          existing.setAttribute('data-cg-thumb-ok', '1');
+          return;
+        }
+      }
+      var frame = findThumbFrameInCard(card);
+      if (!frame) return;
+      // Hide gray placeholder icon <div> inside card frame without removing React DOM nodes
+      var frameDivs = frame.querySelectorAll(':scope > div');
+      for (var d = 0; d < frameDivs.length; d++) {
+        var fd = frameDivs[d];
+        if (fd.classList && fd.classList.contains('absolute')) continue;
+        if (fd.getAttribute('title')) continue;
+        if (fd.querySelector('svg')) {
+          fd.style.display = 'none';
+        }
+      }
+      var ov = frame.querySelector('img.cg-recovered-thumb');
+      if (!ov) {
+        if (window.getComputedStyle(frame).position === 'static') {
+          frame.style.position = 'relative';
+        }
+        ov = document.createElement('img');
+        ov.className = 'cg-recovered-thumb w-full h-full object-cover';
+        ov.alt = '';
+        if (fileId) ov.setAttribute('data-cg-thumb-for', String(fileId));
+        frame.appendChild(ov);
+      }
+      if (ov.getAttribute('src') !== thumbUrl) {
+        ov.src = thumbUrl;
+      }
+    } catch (e) {}
+  }
+
+  window.__cgReceiveGridThumb = function(requestId, fileId, dataUrl) {
+    try {
+      var job = thumbRecoveryPending.get(requestId);
+      if (!job) return;
+      thumbRecoveryPending.delete(requestId);
+      if (job.timer) clearTimeout(job.timer);
+      var k = String(fileId || job.fileId || '');
+      if (k && typeof dataUrl === 'string' && dataUrl.indexOf('data:image/') === 0) {
+        if (window.__cgRecoveredThumbCache.size > 200) {
+          var firstKey = window.__cgRecoveredThumbCache.keys().next().value;
+          if (firstKey !== undefined) window.__cgRecoveredThumbCache.delete(firstKey);
+        }
+        window.__cgRecoveredThumbCache.set(k, dataUrl);
+        if (job.cardEl) {
+          paintRecoveredThumbOnCard(job.cardEl, k, dataUrl);
+        }
+      }
+      if (typeof job.onDone === 'function') job.onDone();
+    } catch (e) {}
+  };
+
+  function drainThumbRecoveryQueue() {
+    while (thumbRecoveryActiveCount < MAX_THUMB_RECOVERY_CONCURRENCY && thumbRecoveryQueue.length > 0) {
+      var task = thumbRecoveryQueue.shift();
+      if (!task || !task.fileId) continue;
+      var fId = String(task.fileId);
+      if (window.__cgRecoveredThumbCache.has(fId)) {
+        thumbRecoveryQueuedIds.delete(fId);
+        paintRecoveredThumbOnCard(task.cardEl, fId, window.__cgRecoveredThumbCache.get(fId));
+        continue;
+      }
+      thumbRecoveryActiveCount++;
+      (function(job) {
+        var settled = false;
+        var finishWorker = function() {
+          if (settled) return;
+          settled = true;
+          thumbRecoveryActiveCount = Math.max(0, thumbRecoveryActiveCount - 1);
+          thumbRecoveryQueuedIds.delete(job.fileId);
+          drainThumbRecoveryQueue();
+        };
+
+        // Step 1: Check Kotlin disk cache getDiskCachedJpeg("thumb_" + fileId) in 0ms with zero network traffic
+        getDiskCachedThumbBlobUrl(job.fileId).then(function(diskThumbUrl) {
+          if (diskThumbUrl) {
+            if (window.__cgRecoveredThumbCache.size > 200) {
+              var firstKey = window.__cgRecoveredThumbCache.keys().next().value;
+              if (firstKey !== undefined) window.__cgRecoveredThumbCache.delete(firstKey);
+            }
+            window.__cgRecoveredThumbCache.set(job.fileId, diskThumbUrl);
+            if (job.cardEl) {
+              paintRecoveredThumbOnCard(job.cardEl, job.fileId, diskThumbUrl);
+            }
+            finishWorker();
+            return;
+          }
+
+          // Step 2: Fetch signed access URL (reusing 25-min cache) and decode 360px thumb natively
+          return fetchSignedAccessForId(job.fileId, job.isShared, false).then(function(data) {
+            if (!window.CloudGuardMediaCache) {
+              finishWorker();
+              return;
+            }
+            var signedUrl = (data && (data.accessUrl || data.url || (data.file && data.file.url))) || '';
+            if (!signedUrl) {
+              finishWorker();
+              return;
+            }
+            var reqId = 'th_' + (++thumbRecoverySeq) + '_' + Date.now();
+            var timer = setTimeout(function() {
+              if (thumbRecoveryPending.has(reqId)) {
+                thumbRecoveryPending.delete(reqId);
+                finishWorker();
+              }
+            }, 25000);
+            thumbRecoveryPending.set(reqId, {
+              fileId: job.fileId,
+              cardEl: job.cardEl,
+              timer: timer,
+              onDone: finishWorker
+            });
+            window.CloudGuardMediaCache.postMessage(JSON.stringify({
+              op: 'extractThumb',
+              requestId: reqId,
+              fileId: job.fileId,
+              isVideo: Boolean(job.isVideo),
+              url: signedUrl,
+              isHeic: Boolean(job.isHeic)
+            }));
+          });
+        }).catch(function() {
+          finishWorker();
+        });
+      })(task);
+    }
+  }
+
+  function extractMediaInfoForCard(card, photosGridList, photosListRows) {
+    if (!card || !card.closest || !card.closest('main') || card.closest('.fixed.inset-0')) return null;
+    if (card.tagName === 'TR') {
+      if (!card.querySelector('td:first-child .rounded')) return null;
+    } else if (card.querySelector('svg.lucide-folder')) {
+      return null;
+    }
+    var rawImg = card.querySelector('img:not(.cg-recovered-thumb)');
+    var titleNode =
+      card.querySelector('div.min-w-0 span[title]') ||
+      card.querySelector('div.min-w-0 p[title]') ||
+      card.querySelector('span.font-medium[title]') ||
+      card.querySelector('span[title], p[title]') ||
+      card.querySelector('span.truncate');
+    var fileName = (titleNode && (titleNode.getAttribute('title') || titleNode.textContent)) ||
+      (rawImg && rawImg.getAttribute('alt')) ||
+      card.getAttribute('aria-label') || '';
+    fileName = String(fileName || '').trim();
+
+    var reg = fileName ? window.__cgFileRegistry.byName.get(normalizeFileKey(fileName)) : null;
+
+    // Positional array fallback against __cgPhotosList for placeholder cards / duplicate filenames
+    if ((!reg || !reg._id) && window.location.pathname === '/dashboard/photos' &&
+        Array.isArray(window.__cgPhotosList) && window.__cgPhotosList.length > 0) {
+      var listRef = card.classList.contains('aspect-square') ? photosGridList : photosListRows;
+      if (listRef && listRef.length === window.__cgPhotosList.length) {
+        for (var idx = 0; idx < listRef.length; idx++) {
+          if (listRef[idx] === card) {
+            var pItem = window.__cgPhotosList[idx];
+            if (pItem && pItem._id) {
+              reg = window.__cgFileRegistry.byId.get(String(pItem._id)) || pItem;
+              if (!fileName) fileName = pItem.originalName || pItem.name || '';
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    if (!reg || !reg._id || reg.isMalicious) return null;
+    var resolvedMime = reg.mimeType || '';
+    var hasMediaMime = resolvedMime.indexOf('image/') === 0 || resolvedMime.indexOf('video/') === 0;
+    if (!hasMediaMime && (!fileName || !VIEW_MEDIA_EXT_RE.test(fileName))) return null;
+
+    return {
+      fileId: String(reg._id),
+      isVideo: isVideoMediaInfo(reg.name || fileName, resolvedMime),
+      isHeic: isHeicAssetInfo(reg.name || fileName, resolvedMime, ''),
+      isShared: Boolean(reg.isShared)
+    };
+  }
+
+  function queueThumbRecoveryForCard(card, photosGridList, photosListRows) {
+    var info = extractMediaInfoForCard(card, photosGridList, photosListRows);
+    if (!info) return;
+    if (window.__cgRecoveredThumbCache.has(info.fileId)) {
+      paintRecoveredThumbOnCard(card, info.fileId, window.__cgRecoveredThumbCache.get(info.fileId));
+      return;
+    }
+    if (thumbRecoveryQueuedIds.has(info.fileId)) return;
+    thumbRecoveryQueuedIds.add(info.fileId);
+    thumbRecoveryQueue.push({
+      fileId: info.fileId,
+      isVideo: info.isVideo,
+      isHeic: info.isHeic,
+      isShared: info.isShared,
+      cardEl: card
+    });
+    drainThumbRecoveryQueue();
+  }
+
+  var cardMetaWeakMap = new WeakMap();
+  var thumbIntersectionObserver = typeof IntersectionObserver === 'function'
+    ? new IntersectionObserver(function(entries) {
+        for (var i = 0; i < entries.length; i++) {
+          var ent = entries[i];
+          if (!ent.isIntersecting) continue;
+          thumbIntersectionObserver.unobserve(ent.target);
+          queueThumbRecoveryForCard(ent.target);
+        }
+      }, { rootMargin: '350px' })
+    : null;
+
+  function inspectThumbCardNeed(card, photosGridList, photosListRows) {
+    try {
+      var info = extractMediaInfoForCard(card, photosGridList, photosListRows);
+      if (!info) return;
+      if (window.__cgRecoveredThumbCache.has(info.fileId)) {
+        paintRecoveredThumbOnCard(card, info.fileId, window.__cgRecoveredThumbCache.get(info.fileId));
+        return;
+      }
+      var existingImg = card.querySelector('img:not(.cg-recovered-thumb)');
+      if (existingImg) {
+        if (!existingImg.__cgThumbErrHooked) {
+          existingImg.__cgThumbErrHooked = true;
+          existingImg.addEventListener('error', function() {
+            existingImg.setAttribute('data-cg-thumb-failed', '1');
+            queueThumbRecoveryForCard(card);
+          }, { once: true });
+        }
+        if (!existingImg.complete || existingImg.naturalWidth > 0) {
+          return;
+        }
+        existingImg.setAttribute('data-cg-thumb-failed', '1');
+      }
+      if (cardMetaWeakMap.get(card) === info.fileId) return;
+      cardMetaWeakMap.set(card, info.fileId);
+      if (thumbIntersectionObserver) {
+        thumbIntersectionObserver.observe(card);
+      } else {
+        queueThumbRecoveryForCard(card, photosGridList, photosListRows);
+      }
+    } catch (e) {}
+  }
+
+  window.__cgScheduleThumbScan = function() {
+    if (thumbRecoveryScanTimer) return;
+    thumbRecoveryScanTimer = setTimeout(function() {
+      thumbRecoveryScanTimer = null;
+      try {
+        var p = window.location.pathname;
+        if (p !== '/dashboard' && p !== '/dashboard/photos') return;
+        var mainEl = document.querySelector('main');
+        if (!mainEl) return;
+        var photosGridList = mainEl.querySelectorAll('div.group.relative.aspect-square');
+        var photosListRows = mainEl.querySelectorAll('div.divide-y > div');
+        var cards = mainEl.querySelectorAll('div.group.relative.aspect-square, div.group.relative.rounded-xl, div.divide-y > div, tbody tr');
+        for (var i = 0; i < cards.length; i++) {
+          inspectThumbCardNeed(cards[i], photosGridList, photosListRows);
+        }
+      } catch (e) {}
+    }, 120);
+  };
+
+  document.addEventListener('error', function(e) {
+    try {
+      var tgt = e && e.target;
+      if (!tgt || tgt.tagName !== 'IMG' || tgt.classList.contains('cg-recovered-thumb')) return;
+      if (!tgt.closest || !tgt.closest('main')) return;
+      var card = tgt.closest('div.group.relative.aspect-square, div.group.relative.rounded-xl, div.divide-y > div, tbody tr');
+      if (!card) return;
+      tgt.setAttribute('data-cg-thumb-failed', '1');
+      queueThumbRecoveryForCard(card);
+    } catch (err) {}
+  }, true);
+
+  window.__cgScheduleThumbScan();
+  if (typeof window.__cgScheduleIdlePrewarm === 'function') {
+    window.__cgScheduleIdlePrewarm(300);
   }
 
   // --- 4. Native Upload Thumbnail Cache & Finalize-Upload Injector ---
@@ -1035,17 +6893,49 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       }
 
       if (targetUrl.indexOf('/api/photos') !== -1 ||
-          (targetUrl.indexOf('/api/files') !== -1 && targetUrl.indexOf('/access') === -1)) {
+          (targetUrl.indexOf('/api/files') !== -1 && targetUrl.indexOf('/access') === -1 && targetUrl.indexOf('/download') === -1) ||
+          (targetUrl.indexOf('/api/shares/') !== -1 && targetUrl.indexOf('/access') === -1)) {
         origXhrAddEventListener.call(xhr, 'load', function() {
           if (xhr.status >= 200 && xhr.status < 300) {
-            captureMediaListFromResponse(targetUrl, xhr.responseText);
+            var bodyPayload = xhr.responseType === 'json' ? xhr.response : xhr.responseText;
+            captureMediaListFromResponse(targetUrl, bodyPayload);
           }
         });
       }
 
       if (xhr.__cgMethod === 'GET' &&
-          /\/api\/files\/[^/?]+\/access/i.test(targetUrl) &&
+          /\/api\/(?:files|shares\/file)\/[^/?]+\/access/i.test(targetUrl) &&
           targetUrl.indexOf('download=true') === -1) {
+        var accessMatch = targetUrl.match(/\/api\/(?:files|shares\/file)\/([^/?]+)\/access/i);
+        var cachedXhrSigned = (accessMatch && (!xhr.responseType || xhr.responseType === 'text' || xhr.responseType === 'json'))
+          ? getCachedSignedAccess(accessMatch[1])
+          : null;
+        if (cachedXhrSigned && cachedXhrSigned.rawPayload) {
+          var cachedJsonStr = JSON.stringify(cachedXhrSigned.rawPayload);
+          setTimeout(function() {
+            try {
+              var respObj = xhr.responseType === 'json' ? cachedSignedObj(cachedXhrSigned.rawPayload) : cachedJsonStr;
+              Object.defineProperty(xhr, 'readyState', { configurable: true, get: function() { return 4; } });
+              Object.defineProperty(xhr, 'status', { configurable: true, get: function() { return 200; } });
+              Object.defineProperty(xhr, 'statusText', { configurable: true, get: function() { return 'OK'; } });
+              Object.defineProperty(xhr, 'responseURL', { configurable: true, get: function() { return targetUrl; } });
+              Object.defineProperty(xhr, 'response', { configurable: true, get: function() { return respObj; } });
+              Object.defineProperty(xhr, 'responseText', { configurable: true, get: function() { return cachedJsonStr; } });
+              xhr.getAllResponseHeaders = function() { return 'content-type: application/json\r\n'; };
+              xhr.getResponseHeader = function(name) {
+                return String(name || '').toLowerCase() === 'content-type' ? 'application/json' : null;
+              };
+              if (typeof xhr.onreadystatechange === 'function') xhr.onreadystatechange();
+              xhr.dispatchEvent(new Event('readystatechange'));
+              if (typeof xhr.onload === 'function') xhr.onload();
+              xhr.dispatchEvent(new ProgressEvent('load'));
+              if (typeof xhr.onloadend === 'function') xhr.onloadend();
+              xhr.dispatchEvent(new ProgressEvent('loadend'));
+              handleAccessPayloadObserved(targetUrl, cachedJsonStr);
+            } catch (err) {}
+          }, 0);
+          return;
+        }
         origXhrAddEventListener.call(xhr, 'load', function() {
           if (xhr.status >= 200 && xhr.status < 300) {
             handleAccessPayloadObserved(targetUrl, xhr.responseText);
@@ -1060,6 +6950,10 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     };
   }
 
+  function cachedSignedObj(obj) {
+    return obj;
+  }
+
   if (window.fetch) {
     var origFetch = window.fetch;
     window.fetch = function(input, init) {
@@ -1068,6 +6962,52 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       var nextInit = init;
       var trackedReqBody = init && typeof init.body === 'string' ? init.body : null;
       recordApiOriginFromUrl(reqUrl);
+
+      if (reqMethod === 'GET' &&
+          /\/api\/(?:files|shares\/file)\/[^/?]+\/access/i.test(reqUrl) &&
+          reqUrl.indexOf('download=true') === -1) {
+        var fetchMatch = reqUrl.match(/\/api\/(?:files|shares\/file)\/([^/?]+)\/access/i);
+        var cachedFetchSigned = fetchMatch ? getCachedSignedAccess(fetchMatch[1]) : null;
+        if (cachedFetchSigned && cachedFetchSigned.rawPayload) {
+          var hitJson = JSON.stringify(cachedFetchSigned.rawPayload);
+          handleAccessPayloadObserved(reqUrl, hitJson);
+          return Promise.resolve(new Response(hitJson, {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          }));
+        }
+      }
+
+      if (reqMethod === 'GET' && reqUrl && signedUrlToFileIdMap.has(reqUrl)) {
+        var hitFileId = signedUrlToFileIdMap.get(reqUrl);
+        var cachedMediaHit = hitFileId ? window.__cgResolvedMediaCache.get(String(hitFileId)) : null;
+        if (cachedMediaHit && !cachedMediaHit.isVideo && cachedMediaHit.fullUrl &&
+            cachedMediaHit.fullUrl.indexOf('blob:') === 0 && blobStore.has(cachedMediaHit.fullUrl)) {
+          var cachedBlob = blobStore.get(cachedMediaHit.fullUrl);
+          return Promise.resolve(new Response(cachedBlob, {
+            status: 200,
+            headers: { 'Content-Type': cachedBlob.type || 'image/jpeg' }
+          }));
+        }
+        var recHit = hitFileId ? getCachedSignedAccess(hitFileId) : null;
+        var regHit = hitFileId ? window.__cgFileRegistry.byId.get(String(hitFileId)) : null;
+        var isVidHit = Boolean((recHit && recHit.isVideo) || (regHit && isVideoMediaInfo(regHit.name, regHit.mimeType)));
+        if (hitFileId && !isVidHit && typeof window.__cgGetDiskCachedImageBlobUrl === 'function') {
+          var selfWin = this;
+          var fetchIn = input;
+          var fetchOpt = nextInit;
+          return window.__cgGetDiskCachedImageBlobUrl(String(hitFileId)).then(function(diskBlobUrl) {
+            if (diskBlobUrl && blobStore.has(diskBlobUrl)) {
+              var diskBlob = blobStore.get(diskBlobUrl);
+              return new Response(diskBlob, {
+                status: 200,
+                headers: { 'Content-Type': diskBlob.type || 'image/jpeg' }
+              });
+            }
+            return origFetch.call(selfWin, fetchIn, fetchOpt);
+          });
+        }
+      }
 
       try {
         if (init && init.headers) {
@@ -1087,6 +7027,10 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         }
       }
 
+      if (reqMethod === 'GET' && reqUrl && reqUrl.indexOf('files.cloudguard.site') !== -1) {
+        nextInit = Object.assign({}, nextInit || {}, { cache: 'no-store' });
+      }
+
       return origFetch.call(this, input, nextInit).then(function(response) {
         try {
           if (response && response.ok &&
@@ -1099,14 +7043,15 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
 
           if (response && response.ok &&
               (reqUrl.indexOf('/api/photos') !== -1 ||
-               (reqUrl.indexOf('/api/files') !== -1 && reqUrl.indexOf('/access') === -1))) {
+               (reqUrl.indexOf('/api/files') !== -1 && reqUrl.indexOf('/access') === -1 && reqUrl.indexOf('/download') === -1) ||
+               (reqUrl.indexOf('/api/shares/') !== -1 && reqUrl.indexOf('/access') === -1))) {
             response.clone().text().then(function(txt) {
               captureMediaListFromResponse(reqUrl, txt);
             }).catch(function() {});
           }
 
           if (response && response.ok && reqMethod === 'GET' &&
-              /\/api\/files\/[^/?]+\/access/i.test(reqUrl) &&
+              /\/api\/(?:files|shares\/file)\/[^/?]+\/access/i.test(reqUrl) &&
               reqUrl.indexOf('download=true') === -1) {
             response.clone().text().then(function(txt) {
               handleAccessPayloadObserved(reqUrl, txt);
@@ -1135,7 +7080,11 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
   if (window.URL && typeof window.URL.revokeObjectURL === 'function') {
     var origRevokeObjectURL = window.URL.revokeObjectURL.bind(window.URL);
     window.URL.revokeObjectURL = function(url) {
+      if (persistentBlobUrls.has(url)) {
+        return;
+      }
       setTimeout(function() {
+        if (persistentBlobUrls.has(url)) return;
         blobStore.delete(url);
         origRevokeObjectURL(url);
       }, 30000);
@@ -1287,12 +7236,79 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
   bool _hasNetworkError = false;
   String? _errorMessage;
   bool _isVideoOverlayOpen = false;
+  bool _isGalleryOverlayOpen = false;
+  bool _suppressCloseLightboxOnVideoExit = false;
+  String _liveBrowserUserAgent = _chromeMobileUserAgent;
+  String? _appCacheDirPath;
+  int _videoRetrySeq = 0;
+  int _galleryReqSeq = 0;
+  final Map<String, Completer<String?>> _videoRetryCompleters =
+      <String, Completer<String?>>{};
+  final Map<String, Completer<Map<String, dynamic>?>> _galleryAccessCompleters =
+      <String, Completer<Map<String, dynamic>?>>{};
+  final Map<String, Completer<Map<String, dynamic>?>> _galleryDownloadCompleters =
+      <String, Completer<Map<String, dynamic>?>>{};
+  final Map<String, Completer<bool>> _galleryDeleteCompleters =
+      <String, Completer<bool>>{};
+  final Map<String, Completer<Map<String, dynamic>?>> _galleryImageBytesCompleters =
+      <String, Completer<Map<String, dynamic>?>>{};
+  final Map<String, HttpClient> _activeDownloadClients =
+      <String, HttpClient>{};
+  final Set<String> _cancelledDownloadIds = <String>{};
+  final ValueNotifier<NativeVideoSource?> _videoSourceNotifier =
+      ValueNotifier<NativeVideoSource?>(null);
+  DateTime? _lastBackPressedAt;
 
   @override
   void initState() {
     super.initState();
     _enableHighRefreshRate();
+    unawaited(_initAppCacheDirPath());
     _initWebView();
+  }
+
+  Future<void> _initAppCacheDirPath() async {
+    try {
+      final dir = await getTemporaryDirectory();
+      if (mounted) {
+        _appCacheDirPath = dir.path;
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    for (final completer in _videoRetryCompleters.values) {
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    }
+    _videoRetryCompleters.clear();
+    for (final completer in _galleryAccessCompleters.values) {
+      if (!completer.isCompleted) completer.complete(null);
+    }
+    _galleryAccessCompleters.clear();
+    for (final completer in _galleryDownloadCompleters.values) {
+      if (!completer.isCompleted) completer.complete(null);
+    }
+    _galleryDownloadCompleters.clear();
+    for (final completer in _galleryDeleteCompleters.values) {
+      if (!completer.isCompleted) completer.complete(false);
+    }
+    _galleryDeleteCompleters.clear();
+    for (final completer in _galleryImageBytesCompleters.values) {
+      if (!completer.isCompleted) completer.complete(null);
+    }
+    _galleryImageBytesCompleters.clear();
+    for (final client in _activeDownloadClients.values) {
+      try {
+        client.close(force: true);
+      } catch (_) {}
+    }
+    _activeDownloadClients.clear();
+    _cancelledDownloadIds.clear();
+    _videoSourceNotifier.dispose();
+    super.dispose();
   }
 
   Future<void> _enableHighRefreshRate() async {
@@ -1318,6 +7334,10 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         onMessageReceived: _handleDownloadChannelMessage,
       )
       ..addJavaScriptChannel(
+        'CloudGuardDownloadCancel',
+        onMessageReceived: _handleDownloadCancelChannelMessage,
+      )
+      ..addJavaScriptChannel(
         'CloudGuardThumb',
         onMessageReceived: _handleThumbChannelMessage,
       )
@@ -1326,8 +7346,24 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         onMessageReceived: _handleHeicChannelMessage,
       )
       ..addJavaScriptChannel(
+        'CloudGuardMediaCache',
+        onMessageReceived: _handleMediaCacheChannelMessage,
+      )
+      ..addJavaScriptChannel(
         'CloudGuardVideo',
         onMessageReceived: _handleVideoChannelMessage,
+      )
+      ..addJavaScriptChannel(
+        'CloudGuardVideoNav',
+        onMessageReceived: _handleVideoNavChannelMessage,
+      )
+      ..addJavaScriptChannel(
+        'CloudGuardGallery',
+        onMessageReceived: _handleGalleryChannelMessage,
+      )
+      ..addJavaScriptChannel(
+        'CloudGuardGalleryNav',
+        onMessageReceived: _handleGalleryNavChannelMessage,
       )
       ..addJavaScriptChannel(
         'CloudGuardPrint',
@@ -1366,6 +7402,15 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
             });
             try {
               await _controller.runJavaScript(_buildWebBridgeScript());
+              final uaRaw = await _controller
+                  .runJavaScriptReturningResult('navigator.userAgent');
+              final uaStr = uaRaw.toString();
+              final cleanedUa = (uaStr.startsWith('"') && uaStr.endsWith('"') && uaStr.length >= 2)
+                  ? uaStr.substring(1, uaStr.length - 1)
+                  : uaStr;
+              if (cleanedUa.isNotEmpty && cleanedUa != 'null') {
+                _liveBrowserUserAgent = cleanedUa;
+              }
             } catch (_) {
               // Ignore transient navigation execution errors.
             }
@@ -1447,6 +7492,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       );
     }
 
+    await _controller.enableZoom(false);
     await _controller.clearCache();
     await _controller.loadRequest(_initialUri);
   }
@@ -1567,18 +7613,394 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     }
   }
 
+  Future<void> _handleMediaCacheChannelMessage(JavaScriptMessage message) async {
+    String? requestId;
+    try {
+      final decoded = jsonDecode(message.message);
+      if (decoded is! Map) return;
+      final op = decoded['op']?.toString() ?? '';
+
+      if (op == 'getCachedJpeg') {
+        requestId = decoded['requestId']?.toString();
+        final fileId = decoded['fileId']?.toString() ?? '';
+        if (requestId == null || requestId.isEmpty || fileId.isEmpty) {
+          return;
+        }
+
+        final result = await _nativeThumbChannel.invokeMapMethod<String, dynamic>(
+          'getDiskCachedJpeg',
+          <String, dynamic>{'fileId': fileId},
+        );
+        if (!mounted) return;
+
+        if (result == null || result['exists'] != true) {
+          await _controller.runJavaScript(
+            'window.__cgMediaCacheFinish && '
+            'window.__cgMediaCacheFinish(${jsonEncode(requestId)}, false);',
+          );
+          return;
+        }
+
+        final inlineB64 = result['base64']?.toString();
+        if (inlineB64 != null && inlineB64.isNotEmpty) {
+          await _controller.runJavaScript(
+            'window.__cgMediaCacheReceiveInline && '
+            'window.__cgMediaCacheReceiveInline('
+            '${jsonEncode(requestId)}, ${jsonEncode(inlineB64)});',
+          );
+          return;
+        }
+
+        final jpegPath = result['jpegPath']?.toString() ?? '';
+        final byteLength = (result['byteLength'] as num?)?.toInt() ?? 0;
+        if (jpegPath.isEmpty || byteLength <= 0) {
+          await _controller.runJavaScript(
+            'window.__cgMediaCacheFinish && '
+            'window.__cgMediaCacheFinish(${jsonEncode(requestId)}, false);',
+          );
+          return;
+        }
+
+        const chunkBytes = 307200;
+        var offset = 0;
+        while (offset < byteLength) {
+          final sliceB64 = await _nativeThumbChannel.invokeMethod<String>(
+            'readJpegChunk',
+            <String, dynamic>{
+              'jpegPath': jpegPath,
+              'offset': offset,
+              'length': chunkBytes,
+            },
+          );
+          if (sliceB64 == null || sliceB64.isEmpty) break;
+          if (!mounted) return;
+          await _controller.runJavaScript(
+            'window.__cgMediaCacheReceiveChunk && '
+            'window.__cgMediaCacheReceiveChunk('
+            '${jsonEncode(requestId)}, $offset, $byteLength, ${jsonEncode(sliceB64)});',
+          );
+          offset += chunkBytes;
+        }
+
+        if (!mounted) return;
+        await _controller.runJavaScript(
+          'window.__cgMediaCacheFinish && '
+          'window.__cgMediaCacheFinish(${jsonEncode(requestId)}, true);',
+        );
+        return;
+      }
+
+      if (op == 'saveCachedJpeg') {
+        final fileId = decoded['fileId']?.toString() ?? '';
+        final base64Data = decoded['base64Data']?.toString();
+        final transferId = decoded['transferId']?.toString();
+        if (fileId.isEmpty) return;
+        unawaited(
+          _nativeThumbChannel.invokeMethod<bool>(
+            'saveDiskCachedJpeg',
+            <String, dynamic>{
+              'fileId': fileId,
+              if (base64Data != null && base64Data.isNotEmpty)
+                'base64Data': base64Data,
+              if (transferId != null && transferId.isNotEmpty)
+                'transferId': transferId,
+            },
+          ),
+        );
+        return;
+      }
+
+      if (op == 'prefetchVideoHead') {
+        final url = decoded['url']?.toString().trim() ?? '';
+        final cacheKey = decoded['cacheKey']?.toString().trim() ?? '';
+        final maxBytes = (decoded['maxBytes'] as num?)?.toInt() ?? 1048576;
+        if (url.isEmpty || cacheKey.isEmpty) return;
+        unawaited(
+          _nativeThumbChannel.invokeMethod<bool>(
+            'prefetchVideoHead',
+            <String, dynamic>{
+              'url': url,
+              'cacheKey': cacheKey,
+              'maxBytes': maxBytes,
+            },
+          ),
+        );
+        return;
+      }
+
+      if (op == 'extractThumb') {
+        final reqId = decoded['requestId']?.toString() ?? '';
+        final fileId = decoded['fileId']?.toString().trim() ?? '';
+        final url = decoded['url']?.toString().trim() ?? '';
+        final isVideo = decoded['isVideo'] == true;
+        if (reqId.isEmpty || fileId.isEmpty || url.isEmpty) return;
+        unawaited(
+          _handleExtractThumbRequest(
+            requestId: reqId,
+            fileId: fileId,
+            url: url,
+            isVideo: isVideo,
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted && requestId != null && requestId.isNotEmpty) {
+        try {
+          await _controller.runJavaScript(
+            'window.__cgMediaCacheFinish && '
+            'window.__cgMediaCacheFinish(${jsonEncode(requestId)}, false);',
+          );
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _handleExtractThumbRequest({
+    required String requestId,
+    required String fileId,
+    required String url,
+    required bool isVideo,
+  }) async {
+    String? dataUrl;
+    try {
+      if (Platform.isAndroid) {
+        String? b64Thumb;
+        if (isVideo) {
+          b64Thumb = await _nativeThumbChannel.invokeMethod<String>(
+            'extractVideoThumbnail',
+            <String, dynamic>{
+              'url': url,
+              'cacheKey': fileId,
+            },
+          );
+        } else {
+          // Check disk-cached 360px thumb first without network transfer
+          b64Thumb = await _nativeThumbChannel.invokeMethod<String>(
+            'decodePhotoThumb360',
+            <String, dynamic>{'cacheKey': fileId},
+          );
+          if (b64Thumb == null || b64Thumb.isEmpty) {
+            final httpClient = HttpClient();
+            try {
+              final uri = Uri.parse(url);
+              final req = await httpClient.getUrl(uri);
+              final headers = await _buildCloudGuardHeaders(url);
+              headers.forEach((k, v) => req.headers.set(k, v));
+              final resp = await req.close().timeout(const Duration(seconds: 12));
+              if (resp.statusCode >= 200 && resp.statusCode < 300) {
+                final builder = BytesBuilder(copy: false);
+                var total = 0;
+                const maxBytes = 28 * 1024 * 1024;
+                await for (final chunk in resp) {
+                  total += chunk.length;
+                  if (total > maxBytes) {
+                    throw StateError('Media too large for thumbnail decode');
+                  }
+                  builder.add(chunk);
+                }
+                final rawBytes = builder.takeBytes();
+                if (rawBytes.isNotEmpty) {
+                  final rawB64 = base64Encode(rawBytes);
+                  b64Thumb = await _nativeThumbChannel.invokeMethod<String>(
+                    'decodePhotoThumb360',
+                    <String, dynamic>{
+                      'cacheKey': fileId,
+                      'base64Data': rawB64,
+                    },
+                  );
+                }
+              }
+            } finally {
+              httpClient.close(force: true);
+            }
+          }
+        }
+        if (b64Thumb != null && b64Thumb.isNotEmpty) {
+          dataUrl = 'data:image/jpeg;base64,$b64Thumb';
+        }
+      }
+    } catch (_) {
+      dataUrl = null;
+    }
+    if (!mounted) return;
+    try {
+      await _controller.runJavaScript(
+        'window.__cgReceiveGridThumb && '
+        'window.__cgReceiveGridThumb(${jsonEncode(requestId)}, ${jsonEncode(fileId)}, ${jsonEncode(dataUrl)});',
+      );
+    } catch (_) {}
+  }
+
+  Future<NativeVideoSource> _resolveNativeVideoSource({
+    required String url,
+    required String title,
+    required String fileId,
+    bool useProxy = true,
+  }) async {
+    final headers = await _buildCloudGuardHeaders(url);
+    final cacheKey = fileId.isNotEmpty
+        ? fileId
+        : Uri.parse(url).path.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    var playbackUrl = url;
+    var playbackHeaders = headers;
+    if (useProxy && Platform.isAndroid) {
+      try {
+        final proxyUrl = await _nativeThumbChannel.invokeMethod<String>(
+          'getCachedVideoProxyUrl',
+          <String, dynamic>{
+            'url': url,
+            'cacheKey': cacheKey,
+            'headers': headers,
+          },
+        );
+        if (proxyUrl != null && proxyUrl.isNotEmpty) {
+          playbackUrl = proxyUrl;
+          playbackHeaders = headers;
+        }
+      } catch (_) {
+        // Fall back cleanly to direct signed URL if loopback proxy fails.
+      }
+    }
+    return NativeVideoSource(
+      videoUrl: playbackUrl,
+      title: title.isNotEmpty ? title : 'CloudGuard Video',
+      httpHeaders: playbackHeaders,
+      fileId: fileId,
+    );
+  }
+
+  Future<NativeVideoSource?> _handleRetryFreshVideoSource(
+    NativeVideoSource currentSource,
+  ) async {
+    final fileId = currentSource.fileId.trim();
+    final cacheKey = fileId.isNotEmpty
+        ? fileId
+        : Uri.parse(currentSource.videoUrl)
+            .path
+            .replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+
+    // 1. Evict any corrupted ExoPlayer cache or .part entry for this video
+    if (Platform.isAndroid && cacheKey.isNotEmpty) {
+      try {
+        await _nativeThumbChannel.invokeMethod<bool>(
+          'evictVideoCache',
+          <String, dynamic>{'cacheKey': cacheKey},
+        );
+      } catch (_) {}
+    }
+
+    // 2. Request a fresh uncached signed URL via JS if we have a fileId
+    var nextUrl = currentSource.videoUrl;
+    if (fileId.isNotEmpty && mounted) {
+      final reqId = 'vretry_${++_videoRetrySeq}';
+      final completer = Completer<String?>();
+      _videoRetryCompleters[reqId] = completer;
+      try {
+        await _controller.runJavaScript(
+          'window.__cgRefreshVideoForRetry && '
+          'window.__cgRefreshVideoForRetry(${jsonEncode(reqId)}, ${jsonEncode(fileId)});',
+        );
+        final fresh = await completer.future.timeout(
+          const Duration(seconds: 8),
+          onTimeout: () => null,
+        );
+        if (fresh != null && fresh.isNotEmpty) {
+          nextUrl = fresh;
+        }
+      } catch (_) {
+      } finally {
+        _videoRetryCompleters.remove(reqId);
+      }
+    }
+
+    // 3. Bypass loopback proxy on retry and pass fresh CDN signed URL + live browser headers
+    if (nextUrl.isEmpty) return null;
+    return _resolveNativeVideoSource(
+      url: nextUrl,
+      title: currentSource.title,
+      fileId: fileId,
+      useProxy: false,
+    );
+  }
+
+  Future<void> _handleVideoNavChannelMessage(JavaScriptMessage message) async {
+    try {
+      final decoded = jsonDecode(message.message);
+      if (decoded is! Map) return;
+      final incomingUa = decoded['userAgent']?.toString().trim() ?? '';
+      if (incomingUa.isNotEmpty) {
+        _liveBrowserUserAgent = incomingUa;
+      }
+      final op = decoded['op']?.toString() ?? '';
+      if (op == 'retryFreshUrl') {
+        final reqId = decoded['requestId']?.toString() ?? '';
+        final freshUrl = decoded['url']?.toString().trim() ?? '';
+        final completer = _videoRetryCompleters.remove(reqId);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(freshUrl.isNotEmpty ? freshUrl : null);
+        }
+        return;
+      }
+      if (op == 'closeForPhoto') {
+        _suppressCloseLightboxOnVideoExit = true;
+        if (_isVideoOverlayOpen && mounted) {
+          Navigator.of(context).pop();
+        }
+        return;
+      }
+      if (op == 'swapVideo') {
+        final url = decoded['url']?.toString().trim() ?? '';
+        final title = decoded['title']?.toString().trim() ?? 'CloudGuard Video';
+        final rawFileId = decoded['fileId']?.toString().trim() ?? '';
+        if (url.isEmpty || !mounted || !_isVideoOverlayOpen) return;
+        final src = await _resolveNativeVideoSource(
+          url: url,
+          title: title,
+          fileId: rawFileId,
+        );
+        if (!mounted || !_isVideoOverlayOpen) return;
+        _videoSourceNotifier.value = src;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _hideWebVideoLaunchBackdrop() async {
+    try {
+      await _controller.runJavaScript(
+        'window.__cgHideVideoLaunchBackdrop && window.__cgHideVideoLaunchBackdrop();',
+      );
+    } catch (_) {}
+  }
+
   Future<void> _handleVideoChannelMessage(JavaScriptMessage message) async {
     if (_isVideoOverlayOpen || !mounted) return;
     try {
       final decoded = jsonDecode(message.message);
-      if (decoded is! Map) return;
+      if (decoded is! Map) {
+        unawaited(_hideWebVideoLaunchBackdrop());
+        return;
+      }
+      final incomingUa = decoded['userAgent']?.toString().trim() ?? '';
+      if (incomingUa.isNotEmpty) {
+        _liveBrowserUserAgent = incomingUa;
+      }
       final url = decoded['url']?.toString().trim() ?? '';
       final title = decoded['title']?.toString().trim() ?? 'CloudGuard Video';
-      if (url.isEmpty) return;
+      final rawFileId = decoded['fileId']?.toString().trim() ?? '';
+      if (url.isEmpty) {
+        unawaited(_hideWebVideoLaunchBackdrop());
+        return;
+      }
 
-      final headers = await _buildCloudGuardHeaders(url);
+      final src = await _resolveNativeVideoSource(
+        url: url,
+        title: title,
+        fileId: rawFileId,
+      );
       if (!mounted || _isVideoOverlayOpen) return;
 
+      _suppressCloseLightboxOnVideoExit = false;
+      _videoSourceNotifier.value = null;
       _isVideoOverlayOpen = true;
       await Navigator.of(context).push<void>(
         PageRouteBuilder<void>(
@@ -1586,9 +8008,19 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           transitionDuration: const Duration(milliseconds: 160),
           reverseTransitionDuration: const Duration(milliseconds: 140),
           pageBuilder: (routeContext, _, _) => NativeVideoOverlay(
-            videoUrl: url,
-            title: title.isNotEmpty ? title : 'CloudGuard Video',
-            httpHeaders: headers,
+            videoUrl: src.videoUrl,
+            title: src.title,
+            httpHeaders: src.httpHeaders,
+            fileId: src.fileId,
+            sourceListenable: _videoSourceNotifier,
+            onRetryFreshSource: _handleRetryFreshVideoSource,
+            onVideoSwipe: (dir) {
+              unawaited(
+                _controller.runJavaScript(
+                  'window.__cgHandleVideoSwipe && window.__cgHandleVideoSwipe(${jsonEncode(dir)});',
+                ),
+              );
+            },
             onClose: () => Navigator.of(routeContext).pop(),
           ),
           transitionsBuilder: (_, animation, _, child) => FadeTransition(
@@ -1598,11 +8030,468 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         ),
       );
 
-      await _closeWebLightbox();
+      if (_suppressCloseLightboxOnVideoExit) {
+        _suppressCloseLightboxOnVideoExit = false;
+      } else {
+        await _closeWebLightbox();
+      }
+      await _hideWebVideoLaunchBackdrop();
     } catch (_) {
       // Ignore malformed video payload.
     } finally {
+      if (mounted) {
+        unawaited(_hideWebVideoLaunchBackdrop());
+      }
       _isVideoOverlayOpen = false;
+    }
+  }
+
+  Future<void> _handleGalleryNavChannelMessage(JavaScriptMessage message) async {
+    try {
+      final decoded = jsonDecode(message.message);
+      if (decoded is! Map) return;
+      final incomingUa = decoded['userAgent']?.toString().trim() ?? '';
+      if (incomingUa.isNotEmpty) {
+        _liveBrowserUserAgent = incomingUa;
+      }
+      final op = decoded['op']?.toString() ?? '';
+      final reqId = decoded['requestId']?.toString() ?? '';
+      if (reqId.isEmpty) return;
+
+      if (op == 'accessResolved') {
+        final completer = _galleryAccessCompleters.remove(reqId);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(Map<String, dynamic>.from(decoded));
+        }
+        return;
+      }
+      if (op == 'downloadUrlResolved') {
+        final completer = _galleryDownloadCompleters.remove(reqId);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(Map<String, dynamic>.from(decoded));
+        }
+        return;
+      }
+      if (op == 'deleteResult') {
+        final completer = _galleryDeleteCompleters.remove(reqId);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(decoded['ok'] == true);
+        }
+        return;
+      }
+      if (op == 'imageBytesResolved') {
+        final completer = _galleryImageBytesCompleters.remove(reqId);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(Map<String, dynamic>.from(decoded));
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>?> _resolveGalleryItemAccess(
+    NativeMediaItem item, {
+    bool forceFresh = false,
+  }) async {
+    if (item.id.isEmpty) return null;
+    final reqId = 'gacc_${++_galleryReqSeq}_${DateTime.now().millisecondsSinceEpoch}';
+    final completer = Completer<Map<String, dynamic>?>();
+    _galleryAccessCompleters[reqId] = completer;
+    try {
+      await _controller.runJavaScript(
+        'window.__cgResolveItemAccessForNative && '
+        'window.__cgResolveItemAccessForNative('
+        '${jsonEncode(reqId)}, ${jsonEncode(item.id)}, '
+        '${item.isShared ? 'true' : 'false'}, ${forceFresh ? 'true' : 'false'});',
+      );
+      return await completer.future.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () => null,
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      _galleryAccessCompleters.remove(reqId);
+    }
+  }
+
+  bool _isHttpUrl(String? raw) {
+    if (raw == null || raw.isEmpty) return false;
+    final lower = raw.toLowerCase();
+    return lower.startsWith('http://') || lower.startsWith('https://');
+  }
+
+  Future<String?> _tryResolveViaKotlinCache(
+    String fileId,
+    String candidateUrl, {
+    String? authHeader,
+  }) async {
+    if (!Platform.isAndroid || !_isHttpUrl(candidateUrl)) return null;
+    final headers = await _buildCloudGuardHeaders(
+      candidateUrl,
+      authHeader: authHeader,
+    );
+    return _nativeThumbChannel.invokeMethod<String>(
+      'resolveCachedImageFile',
+      <String, dynamic>{
+        'fileId': fileId,
+        'signedUrl': candidateUrl,
+        'headers': headers,
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>?> _resolveGalleryDownloadMap(
+    NativeMediaItem item,
+  ) async {
+    if (item.id.isEmpty) return null;
+    final reqId = 'gdl_${++_galleryReqSeq}_${DateTime.now().millisecondsSinceEpoch}';
+    final completer = Completer<Map<String, dynamic>?>();
+    _galleryDownloadCompleters[reqId] = completer;
+    try {
+      await _controller.runJavaScript(
+        'window.__cgResolveDownloadUrlForNative && '
+        'window.__cgResolveDownloadUrlForNative('
+        '${jsonEncode(reqId)}, ${jsonEncode(item.id)}, '
+        '${item.isShared ? 'true' : 'false'}, '
+        '${jsonEncode(item.name)}, ${jsonEncode(item.mimeType)});',
+      );
+      return await completer.future.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () => null,
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      _galleryDownloadCompleters.remove(reqId);
+    }
+  }
+
+  Future<String?> _resolveGalleryImageFile(NativeMediaItem item) async {
+    if (!Platform.isAndroid || item.id.isEmpty) return null;
+
+    // 0. Check fast disk cache hit without waiting on WebView round-trips
+    final diskHit = await _nativeThumbChannel.invokeMethod<String>(
+      'resolveCachedImageFile',
+      <String, dynamic>{
+        'fileId': item.id,
+        'signedUrl': _isHttpUrl(item.accessUrl) ? item.accessUrl : '',
+        'headers': _isHttpUrl(item.accessUrl)
+            ? await _buildCloudGuardHeaders(item.accessUrl)
+            : const <String, String>{},
+      },
+    );
+    if (diskHit != null && diskHit.isNotEmpty) {
+      return diskHit;
+    }
+
+    // 1. Resolve accessUrl + downloadUrl + JWT authHeader from JS bridge
+    final resolved = await _resolveGalleryItemAccess(item, forceFresh: false);
+    final authHeader = resolved?['authHeader']?.toString().trim();
+    final primaryUrl = resolved?['accessUrl']?.toString().trim() ??
+        resolved?['url']?.toString().trim() ??
+        '';
+    final downloadUrl = resolved?['downloadUrl']?.toString().trim() ?? '';
+
+    final tried = <String>{};
+    for (final candidate in <String>[primaryUrl, downloadUrl]) {
+      if (!_isHttpUrl(candidate) || !tried.add(candidate)) continue;
+      final path = await _tryResolveViaKotlinCache(
+        item.id,
+        candidate,
+        authHeader: authHeader,
+      );
+      if (path != null && path.isNotEmpty) return path;
+    }
+
+    // 2. Retry once with forceFresh + download-url endpoint
+    final fresh = await _resolveGalleryItemAccess(item, forceFresh: true);
+    final freshAuth = fresh?['authHeader']?.toString().trim() ?? authHeader;
+    final freshAccess = fresh?['accessUrl']?.toString().trim() ??
+        fresh?['url']?.toString().trim() ??
+        '';
+    final freshDl = fresh?['downloadUrl']?.toString().trim() ?? '';
+
+    for (final candidate in <String>[freshAccess, freshDl]) {
+      if (!_isHttpUrl(candidate) || !tried.add(candidate)) continue;
+      final path = await _tryResolveViaKotlinCache(
+        item.id,
+        candidate,
+        authHeader: freshAuth,
+      );
+      if (path != null && path.isNotEmpty) return path;
+    }
+
+    // 3. Fallback explicitly to __cgResolveDownloadUrlForNative
+    final dlMap = await _resolveGalleryDownloadMap(item);
+    final directDlUrl = dlMap?['url']?.toString().trim() ?? '';
+    final dlAuth = dlMap?['authHeader']?.toString().trim() ?? freshAuth;
+    if (_isHttpUrl(directDlUrl) && tried.add(directDlUrl)) {
+      final path = await _tryResolveViaKotlinCache(
+        item.id,
+        directDlUrl,
+        authHeader: dlAuth,
+      );
+      if (path != null && path.isNotEmpty) return path;
+    }
+
+    return null;
+  }
+
+  Future<NativeResolvedPhoto> _resolveGalleryPhotoFallback(
+    NativeMediaItem item,
+  ) async {
+    final candidateUrls = <String>[];
+    String? authHeader;
+
+    void addUrl(String? u) {
+      if (u != null && _isHttpUrl(u) && !candidateUrls.contains(u)) {
+        candidateUrls.add(u);
+      }
+    }
+
+    addUrl(item.accessUrl);
+    final fresh = await _resolveGalleryItemAccess(item, forceFresh: true);
+    authHeader = fresh?['authHeader']?.toString().trim();
+    addUrl(fresh?['accessUrl']?.toString().trim());
+    addUrl(fresh?['url']?.toString().trim());
+    addUrl(fresh?['downloadUrl']?.toString().trim());
+
+    final dlMap = await _resolveGalleryDownloadMap(item);
+    final dlAuth = dlMap?['authHeader']?.toString().trim();
+    if (dlAuth != null && dlAuth.isNotEmpty) {
+      authHeader = dlAuth;
+    }
+    addUrl(dlMap?['url']?.toString().trim());
+
+    // Fetch authenticated image bytes inside WebView JS and cache directly into Kotlin disk cache
+    if (item.id.isNotEmpty) {
+      final reqId = 'gbytes_${++_galleryReqSeq}_${DateTime.now().millisecondsSinceEpoch}';
+      final completer = Completer<Map<String, dynamic>?>();
+      _galleryImageBytesCompleters[reqId] = completer;
+      try {
+        await _controller.runJavaScript(
+          'window.__cgFetchImageBase64ForNative && '
+          'window.__cgFetchImageBase64ForNative('
+          '${jsonEncode(reqId)}, ${jsonEncode(item.id)}, '
+          '${jsonEncode(jsonEncode(candidateUrls))}, '
+          '${item.isShared ? 'true' : 'false'});',
+        );
+        final res = await completer.future.timeout(
+          const Duration(seconds: 15),
+          onTimeout: () => null,
+        );
+        final b64 = res?['base64']?.toString() ?? '';
+        if (b64.isNotEmpty) {
+          final bytes = base64Decode(b64);
+          String? savedPath;
+          if (Platform.isAndroid && bytes.isNotEmpty) {
+            savedPath = await _nativeThumbChannel.invokeMethod<String>(
+              'saveDiskCachedJpegBuffer',
+              <String, dynamic>{
+                'fileId': item.id,
+                'bytes': bytes,
+              },
+            );
+          }
+          if (savedPath != null && savedPath.isNotEmpty) {
+            return NativeResolvedPhoto(localFilePath: savedPath);
+          }
+          if (bytes.isNotEmpty) {
+            return NativeResolvedPhoto(memoryBytes: bytes);
+          }
+        }
+      } catch (err) {
+        debugPrint('[CloudGuardGallery] WebView bytes fallback error for ${item.id}: $err');
+      } finally {
+        _galleryImageBytesCompleters.remove(reqId);
+      }
+    }
+
+    if (candidateUrls.isNotEmpty) {
+      final bestUrl = candidateUrls.first;
+      final netHeaders = await _buildCloudGuardHeaders(
+        bestUrl,
+        authHeader: authHeader,
+      );
+      return NativeResolvedPhoto(
+        networkUrl: bestUrl,
+        networkHeaders: netHeaders,
+        errorDetail: 'Disk cache & WebView bytes fallback did not produce a local file',
+      );
+    }
+
+    return const NativeResolvedPhoto(
+      errorDetail: 'No signed access or download URL could be resolved',
+    );
+  }
+
+  Future<NativeVideoSource?> _resolveGalleryVideoSource(
+    NativeMediaItem item, {
+    bool forceFresh = false,
+  }) async {
+    var url = (!forceFresh && item.accessUrl.isNotEmpty) ? item.accessUrl : '';
+    if (url.isEmpty) {
+      final resolved = await _resolveGalleryItemAccess(item, forceFresh: forceFresh);
+      url = resolved?['accessUrl']?.toString().trim() ?? '';
+    }
+    if (url.isEmpty) return null;
+    return _resolveNativeVideoSource(
+      url: url,
+      title: item.name,
+      fileId: item.id,
+      useProxy: !forceFresh,
+    );
+  }
+
+  Future<void> _downloadGalleryItem(NativeMediaItem item) async {
+    String? dlUrl;
+    String? authHeader;
+    var fileName = item.name;
+    var mimeType = item.mimeType;
+
+    if (item.id.isNotEmpty) {
+      final reqId = 'gdl_${++_galleryReqSeq}_${DateTime.now().millisecondsSinceEpoch}';
+      final completer = Completer<Map<String, dynamic>?>();
+      _galleryDownloadCompleters[reqId] = completer;
+      try {
+        await _controller.runJavaScript(
+          'window.__cgResolveDownloadUrlForNative && '
+          'window.__cgResolveDownloadUrlForNative('
+          '${jsonEncode(reqId)}, ${jsonEncode(item.id)}, '
+          '${item.isShared ? 'true' : 'false'}, '
+          '${jsonEncode(item.name)}, ${jsonEncode(item.mimeType)});',
+        );
+        final resolved = await completer.future.timeout(
+          const Duration(seconds: 10),
+          onTimeout: () => null,
+        );
+        if (resolved != null) {
+          final u = resolved['url']?.toString().trim();
+          if (u != null && u.isNotEmpty) dlUrl = u;
+          final a = resolved['authHeader']?.toString().trim();
+          if (a != null && a.isNotEmpty) authHeader = a;
+          final fn = resolved['fileName']?.toString().trim();
+          if (fn != null && fn.isNotEmpty) fileName = fn;
+          final mt = resolved['mimeType']?.toString().trim();
+          if (mt != null && mt.isNotEmpty) mimeType = mt;
+        }
+      } catch (_) {
+      } finally {
+        _galleryDownloadCompleters.remove(reqId);
+      }
+    }
+
+    if ((dlUrl == null || dlUrl.isEmpty) && item.accessUrl.isNotEmpty) {
+      dlUrl = item.accessUrl;
+    }
+    if (dlUrl == null || dlUrl.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Unable to resolve download URL.'),
+            backgroundColor: Color(0xFFB91C1C),
+          ),
+        );
+      }
+      return;
+    }
+
+    await _downloadUrlAndSave(
+      dlUrl,
+      fileName,
+      authHeader: authHeader,
+      mimeType: mimeType,
+      totalSizeHint: item.size,
+    );
+  }
+
+  Future<bool> _deleteGalleryItem(NativeMediaItem item) async {
+    if (item.id.isEmpty || item.isShared) return false;
+    final reqId = 'gdel_${++_galleryReqSeq}_${DateTime.now().millisecondsSinceEpoch}';
+    final completer = Completer<bool>();
+    _galleryDeleteCompleters[reqId] = completer;
+    try {
+      await _controller.runJavaScript(
+        'window.__cgDeleteFileFromNative && '
+        'window.__cgDeleteFileFromNative(${jsonEncode(reqId)}, ${jsonEncode(item.id)});',
+      );
+      return await completer.future.timeout(
+        const Duration(seconds: 12),
+        onTimeout: () => false,
+      );
+    } catch (_) {
+      return false;
+    } finally {
+      _galleryDeleteCompleters.remove(reqId);
+    }
+  }
+
+  Future<void> _handleGalleryChannelMessage(JavaScriptMessage message) async {
+    if (_isGalleryOverlayOpen || _isVideoOverlayOpen || !mounted) return;
+    try {
+      final decoded = jsonDecode(message.message);
+      if (decoded is! Map) return;
+      final op = decoded['op']?.toString() ?? '';
+      if (op != 'openGallery') return;
+
+      final incomingUa = decoded['userAgent']?.toString().trim() ?? '';
+      if (incomingUa.isNotEmpty) {
+        _liveBrowserUserAgent = incomingUa;
+      }
+
+      final rawItems = decoded['items'];
+      if (rawItems is! List || rawItems.isEmpty) return;
+
+      final items = rawItems
+          .whereType<Map>()
+          .map((m) => NativeMediaItem.fromJson(Map<String, dynamic>.from(m)))
+          .toList();
+      if (items.isEmpty) return;
+
+      final rawIdx = decoded['startIndex'];
+      final startIndex = rawIdx is num
+          ? rawIdx.toInt().clamp(0, items.length - 1)
+          : 0;
+
+      if (_appCacheDirPath == null) {
+        await _initAppCacheDirPath();
+      }
+      if (!mounted) return;
+
+      _isGalleryOverlayOpen = true;
+      await Navigator.of(context).push<void>(
+        PageRouteBuilder<void>(
+          opaque: true,
+          transitionDuration: const Duration(milliseconds: 160),
+          reverseTransitionDuration: const Duration(milliseconds: 140),
+          pageBuilder: (routeContext, _, _) => NativeMediaGalleryOverlay(
+            items: items,
+            initialIndex: startIndex,
+            appCacheDirPath: _appCacheDirPath,
+            resolveImageFile: _resolveGalleryImageFile,
+            resolvePhotoFallback: _resolveGalleryPhotoFallback,
+            resolveVideoSource: _resolveGalleryVideoSource,
+            resolveHeaders: (url) => _buildCloudGuardHeaders(url),
+            onDownload: _downloadGalleryItem,
+            onDelete: _deleteGalleryItem,
+            onClose: () => Navigator.of(routeContext).pop(),
+          ),
+          transitionsBuilder: (_, animation, _, child) => FadeTransition(
+            opacity: animation,
+            child: child,
+          ),
+        ),
+      );
+    } catch (_) {
+    } finally {
+      _isGalleryOverlayOpen = false;
+      if (mounted) {
+        unawaited(
+          _controller.runJavaScript(
+            'window.__cgGalleryClosedFromNative && window.__cgGalleryClosedFromNative();',
+          ),
+        );
+      }
     }
   }
 
@@ -1632,11 +8521,13 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       headers['Authorization'] = authHeader;
     }
     try {
+      headers['User-Agent'] = _liveBrowserUserAgent;
       final uri = Uri.parse(targetUrl);
       if (!uri.host.toLowerCase().endsWith('cloudguard.site')) {
         return headers;
       }
       headers['Referer'] = 'https://cloudguard.site/';
+      headers['Origin'] = 'https://cloudguard.site';
       final cookies = await WebViewCookieManager().getCookies(domain: uri);
       if (cookies.isNotEmpty) {
         headers['Cookie'] =
@@ -1746,7 +8637,38 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     return map[ext];
   }
 
+  Future<void> _emitHeaderDownloadEvent({
+    required String id,
+    required String name,
+    required int size,
+    required double progress,
+    required int loaded,
+    required int total,
+    required String status,
+    double speedBps = 0,
+  }) async {
+    if (!mounted) return;
+    try {
+      final payload = jsonEncode(<String, dynamic>{
+        'id': id,
+        'name': name,
+        'size': size,
+        'progress': progress,
+        'loaded': loaded,
+        'total': total,
+        'status': status,
+        'speedBps': speedBps,
+      });
+      await _controller.runJavaScript(
+        'window.__cgNotifyHeaderDownload && window.__cgNotifyHeaderDownload($payload);',
+      );
+    } catch (_) {}
+  }
+
   Future<void> _handleDownloadChannelMessage(JavaScriptMessage message) async {
+    String? blobDlId;
+    String? blobDlName;
+    int blobDlSize = 0;
     try {
       final decoded = jsonDecode(message.message);
       if (decoded is! Map) return;
@@ -1763,6 +8685,22 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
             ? base64Payload.substring(commaIdx + 1)
             : base64Payload;
         final bytes = base64Decode(cleanBase64);
+        blobDlId = 'dl_${DateTime.now().microsecondsSinceEpoch}';
+        blobDlName = _sanitizeFileName(rawFileName);
+        blobDlSize = bytes.length;
+
+        unawaited(
+          _emitHeaderDownloadEvent(
+            id: blobDlId,
+            name: blobDlName,
+            size: blobDlSize,
+            progress: 25,
+            loaded: (blobDlSize * 0.25).round(),
+            total: blobDlSize,
+            status: 'started',
+          ),
+        );
+
         final tempPath = await _buildTempFilePath(rawFileName);
         final tempFile = File(tempPath);
         await tempFile.writeAsBytes(bytes, flush: true);
@@ -1771,6 +8709,18 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           tempFilePath: tempFile.path,
           rawFileName: rawFileName,
           mimeType: mimeType,
+        );
+
+        unawaited(
+          _emitHeaderDownloadEvent(
+            id: blobDlId,
+            name: blobDlName,
+            size: blobDlSize,
+            progress: 100,
+            loaded: blobDlSize,
+            total: blobDlSize,
+            status: 'completed',
+          ),
         );
         return;
       }
@@ -1784,6 +8734,19 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         );
       }
     } catch (_) {
+      if (blobDlId != null && blobDlName != null) {
+        unawaited(
+          _emitHeaderDownloadEvent(
+            id: blobDlId,
+            name: blobDlName,
+            size: blobDlSize,
+            progress: 0,
+            loaded: 0,
+            total: blobDlSize,
+            status: 'failed',
+          ),
+        );
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -1795,20 +8758,75 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     }
   }
 
+  Future<void> _handleDownloadCancelChannelMessage(
+    JavaScriptMessage message,
+  ) async {
+    try {
+      final decoded = jsonDecode(message.message);
+      if (decoded is! Map) return;
+      final dlId = decoded['id']?.toString().trim() ?? '';
+      final nativeIdRaw = decoded['nativeDownloadId'];
+      if (dlId.isNotEmpty) {
+        _cancelledDownloadIds.add(dlId);
+        final client = _activeDownloadClients.remove(dlId);
+        if (client != null) {
+          try {
+            client.close(force: true);
+          } catch (_) {}
+        }
+      }
+      if (Platform.isAndroid && nativeIdRaw is num && nativeIdRaw.toInt() > 0) {
+        await _downloadsChannel.invokeMethod<bool>(
+          'cancelNativeDownload',
+          <String, dynamic>{'downloadId': nativeIdRaw.toInt()},
+        );
+      }
+    } catch (_) {}
+  }
+
   Future<void> _downloadUrlAndSave(
     String url,
     String rawFileName, {
     String? authHeader,
     String? mimeType,
+    int totalSizeHint = 0,
   }) async {
+    final dlId = 'dl_${DateTime.now().microsecondsSinceEpoch}';
+    var effectiveName = _sanitizeFileName(rawFileName);
+    var totalBytes = totalSizeHint > 0 ? totalSizeHint : 0;
+    var receivedBytes = 0;
+
     final httpClient = HttpClient();
+    _activeDownloadClients[dlId] = httpClient;
+    IOSink? sink;
+    File? tempFile;
     try {
+      unawaited(
+        _emitHeaderDownloadEvent(
+          id: dlId,
+          name: effectiveName,
+          size: totalBytes,
+          progress: 0,
+          loaded: 0,
+          total: totalBytes,
+          status: 'started',
+        ),
+      );
+
+      if (_cancelledDownloadIds.contains(dlId)) {
+        return;
+      }
+
       final uri = Uri.parse(url);
       final request = await httpClient.getUrl(uri);
       final headers = await _buildCloudGuardHeaders(url, authHeader: authHeader);
       headers.forEach((k, v) => request.headers.set(k, v));
 
       final response = await request.close();
+      if (_cancelledDownloadIds.contains(dlId)) {
+        await response.drain<void>();
+        return;
+      }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         await response.drain<void>();
         throw HttpException('Download failed with HTTP ${response.statusCode}');
@@ -1819,33 +8837,146 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       final headerName = _extractFileNameFromDisposition(
         response.headers.value('content-disposition'),
       );
-      var effectiveName = headerName ?? rawFileName;
+      effectiveName = headerName ?? rawFileName;
       if (respContentType == 'application/pdf' &&
           !effectiveName.toLowerCase().endsWith('.pdf')) {
         effectiveName = '$effectiveName.pdf';
       }
+      final safeDisplayName = _sanitizeFileName(effectiveName);
+      if (response.contentLength > 0) {
+        totalBytes = response.contentLength;
+      }
 
       final tempPath = await _buildTempFilePath(effectiveName);
-      final tempFile = File(tempPath);
-      final sink = tempFile.openWrite();
-      await response.pipe(sink);
+      tempFile = File(tempPath);
+      sink = tempFile.openWrite();
+
+      var lastEmitAt = DateTime.now();
+      var lastSpeedAt = DateTime.now();
+      var lastSpeedBytes = 0;
+      double smoothedSpeedBps = 0;
+      var lastEmitPct = -1;
+      await for (final chunk in response) {
+        if (_cancelledDownloadIds.contains(dlId)) {
+          break;
+        }
+        sink.add(chunk);
+        receivedBytes += chunk.length;
+        final now = DateTime.now();
+        final speedElapsedMs = now.difference(lastSpeedAt).inMilliseconds;
+        if (speedElapsedMs >= 250) {
+          final dtSec = speedElapsedMs / 1000.0;
+          final deltaBytes = receivedBytes - lastSpeedBytes;
+          if (deltaBytes >= 0 && dtSec > 0) {
+            final instantBps = deltaBytes / dtSec;
+            smoothedSpeedBps = smoothedSpeedBps > 0
+                ? (0.6 * smoothedSpeedBps + 0.4 * instantBps)
+                : instantBps;
+          }
+          lastSpeedAt = now;
+          lastSpeedBytes = receivedBytes;
+        }
+        final double pct = totalBytes > 0
+            ? ((receivedBytes / totalBytes) * 95.0).clamp(1.0, 95.0)
+            : 50.0;
+        if (now.difference(lastEmitAt).inMilliseconds >= 250 ||
+            (pct.round() - lastEmitPct).abs() >= 4) {
+          lastEmitAt = now;
+          lastEmitPct = pct.round();
+          if (_cancelledDownloadIds.contains(dlId)) {
+            break;
+          }
+          unawaited(
+            _emitHeaderDownloadEvent(
+              id: dlId,
+              name: safeDisplayName,
+              size: totalBytes > 0 ? totalBytes : receivedBytes,
+              progress: pct,
+              loaded: receivedBytes,
+              total: totalBytes,
+              status: 'progress',
+              speedBps: smoothedSpeedBps,
+            ),
+          );
+        }
+      }
+
+      if (_cancelledDownloadIds.contains(dlId)) {
+        await sink.close();
+        sink = null;
+        if (await tempFile.exists()) {
+          await tempFile.delete();
+        }
+        return;
+      }
+
+      await sink.flush();
       await sink.close();
+      sink = null;
+
+      if (_cancelledDownloadIds.contains(dlId)) {
+        if (await tempFile.exists()) {
+          await tempFile.delete();
+        }
+        return;
+      }
 
       await _persistTempFileToCloudGuard(
         tempFilePath: tempFile.path,
         rawFileName: effectiveName,
         mimeType: respContentType,
       );
+
+      final finalSize = totalBytes > 0 ? totalBytes : receivedBytes;
+      unawaited(
+        _emitHeaderDownloadEvent(
+          id: dlId,
+          name: safeDisplayName,
+          size: finalSize,
+          progress: 100,
+          loaded: finalSize,
+          total: finalSize,
+          status: 'completed',
+        ),
+      );
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Unable to download file.'),
-            backgroundColor: Color(0xFFB91C1C),
+      try {
+        await sink?.close();
+      } catch (_) {}
+      sink = null;
+      final partial = tempFile;
+      if (partial != null) {
+        try {
+          if (await partial.exists()) {
+            await partial.delete();
+          }
+        } catch (_) {}
+      }
+      final wasCancelled = _cancelledDownloadIds.contains(dlId);
+      if (!wasCancelled) {
+        unawaited(
+          _emitHeaderDownloadEvent(
+            id: dlId,
+            name: _sanitizeFileName(effectiveName),
+            size: totalBytes,
+            progress: 0,
+            loaded: receivedBytes,
+            total: totalBytes,
+            status: 'failed',
           ),
         );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Unable to download file.'),
+              backgroundColor: Color(0xFFB91C1C),
+            ),
+          );
+        }
       }
     } finally {
+      _activeDownloadClients.remove(dlId);
+      _cancelledDownloadIds.remove(dlId);
       httpClient.close(force: true);
     }
   }
@@ -2023,17 +9154,57 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     await _controller.reload();
   }
 
+  Future<bool> _tryCloseWebOverlayOrDrawer() async {
+    if (_hasNetworkError) return false;
+    try {
+      final result = await _controller.runJavaScriptReturningResult(
+        'window.__cgHandleBackPress ? window.__cgHandleBackPress() : false;',
+      );
+      if (result == true) return true;
+      final str = result.toString().trim().toLowerCase();
+      return str == 'true' || str == '"true"';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _handleSystemBack() async {
+    if (await _tryCloseWebOverlayOrDrawer()) {
+      return;
+    }
+    if (await _controller.canGoBack()) {
+      await _controller.goBack();
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastBackPressedAt == null ||
+        now.difference(_lastBackPressedAt!) > const Duration(seconds: 2)) {
+      _lastBackPressedAt = now;
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Press back again to exit'),
+              duration: Duration(seconds: 2),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+      }
+      return;
+    }
+
+    await SystemNavigator.pop();
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
-        if (await _controller.canGoBack()) {
-          await _controller.goBack();
-        } else {
-          await SystemNavigator.pop();
-        }
+        await _handleSystemBack();
       },
       child: Scaffold(
         backgroundColor: _bgDark,

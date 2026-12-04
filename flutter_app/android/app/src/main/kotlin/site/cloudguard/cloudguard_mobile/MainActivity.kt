@@ -1,11 +1,15 @@
 package site.cloudguard.cloudguard_mobile
 
+import android.app.DownloadManager
+import android.content.ComponentCallbacks2
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -14,28 +18,54 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
+import android.os.storage.StorageManager
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.provider.MediaStore
 import android.util.Base64
+import android.util.Log
 import android.view.Display
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.annotation.OptIn
 import androidx.core.view.WindowCompat
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URL
+import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -45,17 +75,51 @@ class MainActivity : FlutterActivity() {
         private const val THUMB_CHANNEL = "site.cloudguard/native_thumb"
         private const val DOWNLOADS_CHANNEL = "site.cloudguard/downloads"
         private const val MAX_THUMB_EDGE = 512
-        private const val MAX_LIGHTBOX_EDGE = 2560
+        private const val MAX_LIGHTBOX_EDGE = 2048
         private const val JPEG_QUALITY = 80
-        private const val HEIC_JPEG_QUALITY = 92
-        private const val LIGHTBOX_JPEG_QUALITY = 90
+        private const val HEIC_JPEG_QUALITY = 85
+        private const val LIGHTBOX_JPEG_QUALITY = 85
+        private const val INLINE_JPEG_MAX_BYTES = 450_000L
+        private const val MAX_CACHE_AGE_MS = 7L * 24L * 60L * 60L * 1000L
+        private const val WEBVIEW_CACHE_MAX_BYTES = 50L * 1024L * 1024L
+        private const val EXO_CACHE_MAX_BYTES = 300L * 1024L * 1024L
+        private const val DEFAULT_VIDEO_PREFETCH_BYTES = 1_048_576
+        private const val MOBILE_BROWSER_UA =
+            "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "webm", "mkv", "avi", "m4v", "3gp")
         private val IMAGE_EXTENSIONS = setOf(
             "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif", "tif", "tiff"
         )
     }
 
+    private data class DynamicCacheBudget(
+        val totalBytes: Long,
+        val mediaBytes: Long,
+        val videoBytes: Long,
+        val webViewBytes: Long
+    )
+
+    private data class CachedVideoTarget(
+        val url: String,
+        val cacheKey: String,
+        val headers: Map<String, String>
+    )
+
     private val bgExecutor = Executors.newFixedThreadPool(2)
+    private val mediaPrefetchExecutor = Executors.newFixedThreadPool(2)
+    private val imageDecodeExecutor = Executors.newFixedThreadPool(3)
+    private val videoProxyExecutor = Executors.newCachedThreadPool()
+    private val inFlightImageFileJobs = ConcurrentHashMap<String, Any>()
+    private val mediaCacheLock = Any()
+    private val exoCacheLock = Any()
+    private val videoProxyLock = Any()
+    private val videoTokenSeq = AtomicLong(1L)
+    private val videoTargets = ConcurrentHashMap<String, CachedVideoTarget>()
+    private var videoProxyServer: ServerSocket? = null
+    private var videoProxyPort: Int = 0
+    @Volatile
+    private var exoSimpleCache: SimpleCache? = null
+    private var exoDbProvider: StandaloneDatabaseProvider? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val configuredWebViewIds = HashSet<Int>()
     private var webViewLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
@@ -71,6 +135,10 @@ class MainActivity : FlutterActivity() {
         }
         enableHighestRefreshRate()
         attachWebViewMixedContentWatcher()
+        bgExecutor.execute {
+            cleanupLegacyAndDuplicateCaches()
+            enforceUnifiedCacheBudget()
+        }
     }
 
     override fun onResume() {
@@ -79,12 +147,42 @@ class MainActivity : FlutterActivity() {
         configureAllWebViews(window?.decorView)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            bgExecutor.execute {
+                enforceUnifiedCacheBudget(extraBytes = 0L, trimLevel = level)
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
     override fun onDestroy() {
         webViewLayoutListener?.let { listener ->
             window?.decorView?.viewTreeObserver?.removeOnGlobalLayoutListener(listener)
         }
         webViewLayoutListener = null
+        try {
+            videoProxyServer?.close()
+        } catch (_: Throwable) {
+        }
+        videoProxyServer = null
+        synchronized(exoCacheLock) {
+            try {
+                exoSimpleCache?.release()
+            } catch (_: Throwable) {
+            }
+            exoSimpleCache = null
+            try {
+                exoDbProvider?.close()
+            } catch (_: Throwable) {
+            }
+            exoDbProvider = null
+        }
         bgExecutor.shutdown()
+        mediaPrefetchExecutor.shutdown()
+        videoProxyExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -177,7 +275,8 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
-                    "decodeHeicChunksToJpeg" -> {
+                    "decodeHeicChunksToJpeg",
+                    "decodeImageChunksToJpeg" -> {
                         val transferId = call.argument<String>("transferId")
                         val cacheKey = call.argument<String>("cacheKey")
                         if (transferId.isNullOrBlank() || cacheKey.isNullOrBlank()) {
@@ -194,7 +293,7 @@ class MainActivity : FlutterActivity() {
                                 mainHandler.post {
                                     result.error(
                                         "HEIC_DECODE_ERROR",
-                                        t.message ?: "Failed to decode HEIC chunks",
+                                        t.message ?: "Failed to decode image chunks",
                                         null
                                     )
                                 }
@@ -224,6 +323,187 @@ class MainActivity : FlutterActivity() {
                                         null
                                     )
                                 }
+                            }
+                        }
+                    }
+
+                    "getDiskCachedJpeg" -> {
+                        val fileId = call.argument<String>("fileId")
+                        if (fileId.isNullOrBlank()) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        bgExecutor.execute {
+                            val hit = try {
+                                getDiskCachedJpegEntry(fileId)
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            mainHandler.post {
+                                result.success(hit)
+                            }
+                        }
+                    }
+
+                    "saveDiskCachedJpeg" -> {
+                        val fileId = call.argument<String>("fileId")
+                        val base64Data = call.argument<String>("base64Data")
+                        val transferId = call.argument<String>("transferId")
+                        if (fileId.isNullOrBlank() || (base64Data.isNullOrBlank() && transferId.isNullOrBlank())) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        bgExecutor.execute {
+                            val ok = try {
+                                saveDiskCachedJpegEntry(fileId, base64Data, transferId)
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            mainHandler.post {
+                                result.success(ok)
+                            }
+                        }
+                    }
+
+                    "prefetchVideoHead" -> {
+                        val url = call.argument<String>("url")
+                        val cacheKey = call.argument<String>("cacheKey")
+                        val maxBytes = call.argument<Int>("maxBytes") ?: DEFAULT_VIDEO_PREFETCH_BYTES
+                        if (url.isNullOrBlank() || cacheKey.isNullOrBlank()) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        mediaPrefetchExecutor.execute {
+                            val ok = try {
+                                prefetchVideoHeadToCache(url, cacheKey, maxBytes.coerceIn(65_536, 4 * 1024 * 1024))
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            mainHandler.post {
+                                result.success(ok)
+                            }
+                        }
+                    }
+
+                    "getCachedVideoProxyUrl" -> {
+                        val url = call.argument<String>("url")
+                        val cacheKey = call.argument<String>("cacheKey")
+                        @Suppress("UNCHECKED_CAST")
+                        val rawHeaders = call.argument<Map<String, String>>("headers") ?: emptyMap()
+                        if (url.isNullOrBlank() || cacheKey.isNullOrBlank()) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        bgExecutor.execute {
+                            val proxyUrl = try {
+                                registerCachedVideoProxyUrl(url, cacheKey, rawHeaders)
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            mainHandler.post {
+                                result.success(proxyUrl)
+                            }
+                        }
+                    }
+
+                    "evictVideoCache" -> {
+                        val cacheKey = call.argument<String>("cacheKey") ?: ""
+                        bgExecutor.execute {
+                            try {
+                                if (cacheKey.isNotBlank()) {
+                                    val safeKey = sanitizeCacheToken(cacheKey)
+                                    val partFile = File(getMediaCacheDir(), "vid_$safeKey.part")
+                                    if (partFile.exists()) partFile.delete()
+                                    synchronized(exoCacheLock) {
+                                        exoSimpleCache?.removeResource("vid_$safeKey")
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                            }
+                            mainHandler.post {
+                                result.success(true)
+                            }
+                        }
+                    }
+
+                    "resolveCachedImageFile" -> {
+                        val fileId = call.argument<String>("fileId") ?: ""
+                        val signedUrl = call.argument<String>("signedUrl") ?: ""
+                        val rawHeaders = call.argument<Map<*, *>>("headers")
+                        if (fileId.isBlank() && signedUrl.isBlank()) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        imageDecodeExecutor.execute {
+                            val resolvedPath = try {
+                                resolveCachedImageFilePath(fileId, signedUrl, rawHeaders)
+                            } catch (t: Throwable) {
+                                Log.w("CloudGuardImg", "resolveCachedImageFile exception: ${t.message}")
+                                null
+                            }
+                            mainHandler.post {
+                                result.success(resolvedPath)
+                            }
+                        }
+                    }
+
+                    "saveDiskCachedJpegBuffer" -> {
+                        val fileId = call.argument<String>("fileId") ?: ""
+                        val rawBytes = call.argument<ByteArray>("bytes")
+                        val base64Data = call.argument<String>("base64Data")
+                        if (fileId.isBlank() || (rawBytes == null && base64Data.isNullOrBlank())) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        imageDecodeExecutor.execute {
+                            val resolvedPath = try {
+                                val bytes = rawBytes ?: Base64.decode(base64Data, Base64.DEFAULT)
+                                saveRawImageBytesToDiskCache(fileId, bytes)
+                            } catch (t: Throwable) {
+                                Log.w("CloudGuardImg", "saveDiskCachedJpegBuffer exception: ${t.message}")
+                                null
+                            }
+                            mainHandler.post {
+                                result.success(resolvedPath)
+                            }
+                        }
+                    }
+
+                    "extractVideoThumbnail" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        val cacheKey = call.argument<String>("cacheKey") ?: ""
+                        if (cacheKey.isBlank()) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        bgExecutor.execute {
+                            val b64 = try {
+                                extractVideoThumbnailBase64(url, cacheKey)
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            mainHandler.post {
+                                result.success(b64)
+                            }
+                        }
+                    }
+
+                    "decodePhotoThumb360" -> {
+                        val cacheKey = call.argument<String>("cacheKey") ?: ""
+                        val base64Data = call.argument<String>("base64Data")
+                        val transferId = call.argument<String>("transferId")
+                        if (cacheKey.isBlank()) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        bgExecutor.execute {
+                            val b64 = try {
+                                decodePhotoThumb360Base64(cacheKey, base64Data, transferId)
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            mainHandler.post {
+                                result.success(b64)
                             }
                         }
                     }
@@ -281,6 +561,25 @@ class MainActivity : FlutterActivity() {
                     "configureWebView" -> {
                         configureAllWebViews(window?.decorView)
                         result.success(true)
+                    }
+
+                    "cancelNativeDownload" -> {
+                        val rawId = call.argument<Number>("downloadId")?.toLong() ?: -1L
+                        bgExecutor.execute {
+                            val removed = try {
+                                if (rawId > 0L) {
+                                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                                    (dm?.remove(rawId) ?: 0) > 0
+                                } else {
+                                    false
+                                }
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            mainHandler.post {
+                                result.success(removed)
+                            }
+                        }
                     }
 
                     else -> result.notImplemented()
@@ -441,6 +740,9 @@ class MainActivity : FlutterActivity() {
             val id = System.identityHashCode(view)
             if (configuredWebViewIds.add(id)) {
                 view.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                view.settings.setSupportZoom(false)
+                view.settings.builtInZoomControls = false
+                view.settings.displayZoomControls = false
             }
             return
         }
@@ -462,7 +764,193 @@ class MainActivity : FlutterActivity() {
         return null
     }
 
+    private fun isValidRasterImageFile(file: File): Boolean {
+        if (!file.exists() || file.length() <= 64L) return false
+        if (!hasSupportedImageMagicBytes(file)) return false
+        return try {
+            val bounds = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            bounds.outWidth > 0 && bounds.outHeight > 0
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun hasSupportedImageMagicBytes(file: File): Boolean {
+        if (!file.exists() || file.length() < 12L) return false
+        return try {
+            val head = ByteArray(12)
+            val n = FileInputStream(file).use { it.read(head) }
+            if (n < 4) return false
+            val b0 = head[0].toInt() and 0xFF
+            val b1 = head[1].toInt() and 0xFF
+            val b2 = head[2].toInt() and 0xFF
+            val b3 = head[3].toInt() and 0xFF
+            val isJpeg = b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF
+            val isPng = b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47
+            val isGif = b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38
+            val isWebp = n >= 12 &&
+                b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
+                (head[8].toInt() and 0xFF) == 0x57 &&
+                (head[9].toInt() and 0xFF) == 0x45 &&
+                (head[10].toInt() and 0xFF) == 0x42 &&
+                (head[11].toInt() and 0xFF) == 0x50
+            isJpeg || isPng || isGif || isWebp
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun applyExifOrientation(filePath: String, src: Bitmap): Bitmap {
+        return try {
+            val exif = ExifInterface(filePath)
+            val orientation = exif.getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+            val matrix = Matrix()
+            when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    matrix.postRotate(90f)
+                    matrix.preScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    matrix.postRotate(270f)
+                    matrix.preScale(-1f, 1f)
+                }
+                else -> return src
+            }
+            val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+            if (rotated !== src) {
+                src.recycle()
+            }
+            rotated
+        } catch (_: Throwable) {
+            src
+        }
+    }
+
     private fun prepareLightboxImageFile(inputPath: String, outputPath: String): String? {
+        val inFile = File(inputPath)
+        if (!inFile.exists() || inFile.length() <= 0L) return null
+
+        var bitmap: Bitmap? = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            bitmap = try {
+                val source = ImageDecoder.createSource(inFile)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val width = info.size.width
+                    val height = info.size.height
+                    val longest = max(width, height)
+                    if (longest > MAX_LIGHTBOX_EDGE && longest > 0) {
+                        val scale = MAX_LIGHTBOX_EDGE.toFloat() / longest.toFloat()
+                        val targetW = max(1, (width * scale).roundToInt())
+                        val targetH = max(1, (height * scale).roundToInt())
+                        decoder.setTargetSize(targetW, targetH)
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w("CloudGuardImg", "ImageDecoder failed, falling back to BitmapFactory: ${t.message}")
+                null
+            }
+        }
+
+        if (bitmap == null) {
+            bitmap = try {
+                val boundsOpts = BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                }
+                BitmapFactory.decodeFile(inFile.absolutePath, boundsOpts)
+                if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+                    val sampleSize = calculateInSampleSize(
+                        boundsOpts.outWidth,
+                        boundsOpts.outHeight,
+                        MAX_LIGHTBOX_EDGE
+                    )
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    val decoded = BitmapFactory.decodeFile(inFile.absolutePath, decodeOpts)
+                    if (decoded != null) {
+                        val oriented = applyExifOrientation(inFile.absolutePath, decoded)
+                        val scaled = scaleBitmapProportionally(oriented, MAX_LIGHTBOX_EDGE)
+                        if (scaled !== oriented) {
+                            oriented.recycle()
+                        }
+                        scaled
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            } catch (t: Throwable) {
+                Log.w("CloudGuardImg", "BitmapFactory decode failed: ${t.message}")
+                null
+            }
+        }
+
+        val outFile = File(outputPath)
+        outFile.parentFile?.mkdirs()
+        val outTmp = File(
+            outFile.parentFile ?: cacheDir,
+            "${outFile.name}.${System.nanoTime()}.out.tmp"
+        )
+
+        if (bitmap == null) {
+            if (isValidRasterImageFile(inFile)) {
+                return try {
+                    inFile.copyTo(outTmp, overwrite = true)
+                    if (!isValidRasterImageFile(outTmp)) {
+                        if (outTmp.exists()) outTmp.delete()
+                        return null
+                    }
+                    if (outFile.exists()) outFile.delete()
+                    if (!outTmp.renameTo(outFile)) {
+                        outTmp.copyTo(outFile, overwrite = true)
+                    }
+                    if (isValidRasterImageFile(outFile)) outFile.absolutePath else null
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    if (outTmp.exists()) outTmp.delete()
+                }
+            }
+            return null
+        }
+
+        return try {
+            val encodedOk = FileOutputStream(outTmp).use { fos ->
+                val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, LIGHTBOX_JPEG_QUALITY, fos)
+                fos.flush()
+                ok
+            }
+            if (!encodedOk || !isValidRasterImageFile(outTmp)) {
+                return null
+            }
+            if (outFile.exists()) outFile.delete()
+            if (!outTmp.renameTo(outFile)) {
+                outTmp.copyTo(outFile, overwrite = true)
+            }
+            if (isValidRasterImageFile(outFile)) outFile.absolutePath else null
+        } finally {
+            if (outTmp.exists()) outTmp.delete()
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    private fun decodeHeicFileToJpeg(inputPath: String, outputPath: String): String? {
         val inFile = File(inputPath)
         if (!inFile.exists()) return null
 
@@ -504,34 +992,6 @@ class MainActivity : FlutterActivity() {
                 decoded.recycle()
             }
             scaled
-        }
-
-        return try {
-            val outFile = File(outputPath)
-            outFile.parentFile?.mkdirs()
-            FileOutputStream(outFile).use { fos ->
-                val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, LIGHTBOX_JPEG_QUALITY, fos)
-                fos.flush()
-                if (ok) outFile.absolutePath else null
-            }
-        } finally {
-            if (!bitmap.isRecycled) {
-                bitmap.recycle()
-            }
-        }
-    }
-
-    private fun decodeHeicFileToJpeg(inputPath: String, outputPath: String): String? {
-        val inFile = File(inputPath)
-        if (!inFile.exists()) return null
-
-        val bitmap: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val source = ImageDecoder.createSource(inFile)
-            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            }
-        } else {
-            BitmapFactory.decodeFile(inFile.absolutePath) ?: return null
         }
 
         return try {
@@ -590,16 +1050,25 @@ class MainActivity : FlutterActivity() {
 
         val tmpDir = File(cacheDir, "heic_tmp")
         val tmpHeic = File(tmpDir, "$safeId.heic")
-        val heicCacheDir = File(cacheDir, "heic_cache")
-        if (!heicCacheDir.exists()) {
-            heicCacheDir.mkdirs()
+        val mediaDir = getMediaCacheDir()
+        val destFileName = when {
+            rawCacheKey.startsWith("heic_") -> {
+                val rawFileId = sanitizeCacheToken(rawCacheKey.removePrefix("heic_"))
+                if (rawFileId.isNotBlank()) "img_$rawFileId.jpg" else "img_$safeKey.jpg"
+            }
+            rawCacheKey.startsWith("img_") -> {
+                val rawFileId = sanitizeCacheToken(rawCacheKey.removePrefix("img_"))
+                if (rawFileId.isNotBlank()) "img_$rawFileId.jpg" else "img_$safeKey.jpg"
+            }
+            else -> "img_$safeKey.jpg"
         }
 
-        val outJpg = File(heicCacheDir, "$safeKey.jpg")
-        val tempJpg = File.createTempFile("heic_out_", ".jpg", heicCacheDir)
+        val outJpg = File(mediaDir, destFileName)
+        val tempJpg = File.createTempFile("heic_out_", ".jpg.tmp", mediaDir)
 
         return try {
             if (outJpg.exists() && outJpg.length() > 0L) {
+                outJpg.setLastModified(System.currentTimeMillis())
                 return mapOf(
                     "jpegPath" to outJpg.absolutePath,
                     "byteLength" to outJpg.length().toInt()
@@ -617,6 +1086,7 @@ class MainActivity : FlutterActivity() {
                 throw IllegalStateException("Decoded JPEG output is empty")
             }
 
+            enforceUnifiedCacheBudget(extraBytes = decodedFile.length())
             if (!outJpg.exists() || outJpg.length() <= 0L) {
                 if (!decodedFile.renameTo(outJpg)) {
                     decodedFile.copyTo(outJpg, overwrite = true)
@@ -626,6 +1096,9 @@ class MainActivity : FlutterActivity() {
             if (!outJpg.exists() || outJpg.length() <= 0L) {
                 throw IllegalStateException("Failed to persist cached JPEG")
             }
+
+            outJpg.setLastModified(System.currentTimeMillis())
+            enforceUnifiedCacheBudget()
 
             mapOf(
                 "jpegPath" to outJpg.absolutePath,
@@ -664,6 +1137,1021 @@ class MainActivity : FlutterActivity() {
                 totalRead += r
             }
             return Base64.encodeToString(buffer, 0, totalRead, Base64.NO_WRAP)
+        }
+    }
+
+    private fun getMediaCacheDir(): File {
+        val dir = File(cacheDir, "cg_media_cache")
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir
+    }
+
+    private fun computeDynamicCacheLimitBytes(): DynamicCacheBudget {
+        val availableBytes = try {
+            StatFs(cacheDir.absolutePath).availableBytes
+        } catch (_: Throwable) {
+            10L * 1024L * 1024L * 1024L
+        }
+
+        val gb = 1024L * 1024L * 1024L
+        val mb = 1024L * 1024L
+        var total = when {
+            availableBytes >= 20L * gb -> 1024L * mb // 1.0 GB
+            availableBytes >= 8L * gb -> 512L * mb   // 512 MB
+            else -> 220L * mb                        // 220 MB
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val sm = getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                if (sm != null) {
+                    val uuid = sm.getUuidForPath(cacheDir)
+                    val quota = sm.getCacheQuotaBytes(uuid)
+                    if (quota > 64L * mb && quota < total) {
+                        total = quota
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        val mediaBytes: Long
+        val videoBytes: Long
+        when {
+            total >= 1024L * mb -> {
+                mediaBytes = 700L * mb
+                videoBytes = EXO_CACHE_MAX_BYTES
+            }
+            total >= 512L * mb -> {
+                mediaBytes = 360L * mb
+                videoBytes = 150L * mb
+            }
+            total >= 220L * mb -> {
+                mediaBytes = 150L * mb
+                videoBytes = 70L * mb
+            }
+            else -> {
+                mediaBytes = (total * 68L) / 100L
+                videoBytes = (total * 30L) / 100L
+            }
+        }
+
+        return DynamicCacheBudget(
+            totalBytes = total,
+            mediaBytes = mediaBytes,
+            videoBytes = videoBytes,
+            webViewBytes = WEBVIEW_CACHE_MAX_BYTES
+        )
+    }
+
+    private fun pruneDirectoryToCap(dir: File, maxBytes: Long, targetBytes: Long) {
+        if (!dir.exists() || !dir.isDirectory) return
+        val files = dir.walkTopDown().filter { it.isFile }.toList()
+        var total = files.sumOf { it.length() }
+        if (total <= maxBytes) return
+        val sorted = files.sortedBy { it.lastModified() }
+        for (f in sorted) {
+            if (total <= targetBytes) break
+            val len = f.length()
+            if (f.delete()) {
+                total -= len
+            }
+        }
+    }
+
+    private fun cleanupLegacyAndDuplicateCaches() {
+        try {
+            val legacyHeic = File(cacheDir, "heic_cache")
+            if (legacyHeic.exists()) legacyHeic.deleteRecursively()
+        } catch (_: Throwable) {
+        }
+        try {
+            val staleTmp = File(cacheDir, "heic_tmp")
+            if (staleTmp.exists()) staleTmp.deleteRecursively()
+        } catch (_: Throwable) {
+        }
+        try {
+            val dir = getMediaCacheDir()
+            val files = dir.listFiles() ?: emptyArray()
+            for (f in files) {
+                if (!f.isFile) continue
+                val n = f.name
+                if (n.endsWith(".tmp")) {
+                    f.delete()
+                } else if ((n.startsWith("img_") || n.startsWith("thumb_")) && n.endsWith(".jpg")) {
+                    if (!isValidRasterImageFile(f)) {
+                        Log.w("CloudGuardImg", "Purging corrupt cached image on startup: $n")
+                        f.delete()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            val dataRoot = applicationContext.cacheDir.parentFile
+            if (dataRoot != null) {
+                val webCache = File(dataRoot, "app_webview/Default/Cache")
+                pruneDirectoryToCap(webCache, WEBVIEW_CACHE_MAX_BYTES, (WEBVIEW_CACHE_MAX_BYTES * 80L) / 100L)
+                val codeCache = File(dataRoot, "app_webview/Default/Code Cache")
+                pruneDirectoryToCap(codeCache, 25L * 1024L * 1024L, 20L * 1024L * 1024L)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun enforceUnifiedCacheBudget(extraBytes: Long = 0L, trimLevel: Int = 0) {
+        val budget = computeDynamicCacheLimitBytes()
+        val effectiveMediaLimit = if (trimLevel >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            (budget.mediaBytes * 70L) / 100L
+        } else {
+            budget.mediaBytes
+        }
+
+        synchronized(mediaCacheLock) {
+            val dir = getMediaCacheDir()
+            val allFiles = dir.listFiles() ?: return
+            val now = System.currentTimeMillis()
+            val staleCutoff = now - MAX_CACHE_AGE_MS
+            val activeFiles = ArrayList<File>()
+            var total = 0L
+
+            for (f in allFiles) {
+                if (!f.isFile) continue
+                if (f.name.endsWith(".tmp")) {
+                    if (now - f.lastModified() > 60L * 60L * 1000L) {
+                        f.delete()
+                    }
+                    continue
+                }
+                if (f.lastModified() in 1L until staleCutoff) {
+                    f.delete()
+                    continue
+                }
+                activeFiles.add(f)
+                total += f.length()
+            }
+
+            if (total + extraBytes > effectiveMediaLimit) {
+                val targetCap = (effectiveMediaLimit * 85L) / 100L
+                val sorted = activeFiles.sortedBy { it.lastModified() }
+                for (f in sorted) {
+                    if (total + extraBytes <= targetCap) break
+                    val len = f.length()
+                    if (f.delete()) {
+                        total -= len
+                    }
+                }
+            }
+        }
+
+        try {
+            val dir = getMediaCacheDir()
+            val files = dir.listFiles() ?: emptyArray()
+            for (f in files) {
+                if (!f.isFile) continue
+                val n = f.name
+                if (n.endsWith(".tmp")) {
+                    f.delete()
+                } else if ((n.startsWith("img_") || n.startsWith("thumb_")) && n.endsWith(".jpg")) {
+                    if (!isValidRasterImageFile(f)) {
+                        Log.w("CloudGuardImg", "Purging corrupt cached image on startup: $n")
+                        f.delete()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            val dataRoot = applicationContext.cacheDir.parentFile
+            if (dataRoot != null) {
+                val webCache = File(dataRoot, "app_webview/Default/Cache")
+                pruneDirectoryToCap(
+                    webCache,
+                    budget.webViewBytes,
+                    (budget.webViewBytes * 80L) / 100L
+                )
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun getDiskCachedJpegEntry(fileId: String): Map<String, Any>? {
+        val safeId = sanitizeCacheToken(fileId)
+        if (safeId.isBlank()) return null
+
+        val dir = getMediaCacheDir()
+        var target = File(dir, "img_$safeId.jpg")
+        if ((!target.exists() || target.length() <= 0L) && safeId.startsWith("thumb_")) {
+            val thumbCandidate = File(dir, "$safeId.jpg")
+            if (thumbCandidate.exists() && thumbCandidate.length() > 0L) {
+                target = thumbCandidate
+            }
+        }
+        if (!target.exists() || !isValidRasterImageFile(target)) {
+            if (target.exists()) target.delete()
+            return null
+        }
+
+        target.setLastModified(System.currentTimeMillis())
+        val len = target.length()
+
+        return if (len <= INLINE_JPEG_MAX_BYTES) {
+            val bytes = target.readBytes()
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            mapOf(
+                "exists" to true,
+                "jpegPath" to target.absolutePath,
+                "byteLength" to bytes.size,
+                "base64" to b64
+            )
+        } else {
+            mapOf(
+                "exists" to true,
+                "jpegPath" to target.absolutePath,
+                "byteLength" to len.toInt()
+            )
+        }
+    }
+
+    private fun saveDiskCachedJpegEntry(
+        fileId: String,
+        base64Data: String?,
+        transferId: String?
+    ): Boolean {
+        val safeId = sanitizeCacheToken(fileId)
+        if (safeId.isBlank()) return false
+
+        val dir = getMediaCacheDir()
+        val destFile = File(dir, "img_$safeId.jpg")
+        val rawTempFile = File(dir, "raw_${safeId}_${System.nanoTime()}.tmp")
+        val normTempFile = File(dir, "norm_${safeId}_${System.nanoTime()}.tmp")
+        var chunkSrc: File? = null
+
+        return try {
+            if (!transferId.isNullOrBlank()) {
+                val safeTransfer = sanitizeCacheToken(transferId)
+                val f = File(File(cacheDir, "heic_tmp"), "$safeTransfer.heic")
+                if (!f.exists() || f.length() <= 0L) return false
+                chunkSrc = f
+                f.copyTo(rawTempFile, overwrite = true)
+            } else if (!base64Data.isNullOrBlank()) {
+                val decoded = Base64.decode(base64Data, Base64.DEFAULT)
+                if (decoded.isEmpty()) return false
+                FileOutputStream(rawTempFile).use { fos ->
+                    fos.write(decoded)
+                    fos.flush()
+                }
+            } else {
+                return false
+            }
+
+            if (!rawTempFile.exists() || rawTempFile.length() <= 0L) return false
+
+            val head = ByteArray(4)
+            val readLen = FileInputStream(rawTempFile).use { it.read(head) }
+            val isJpeg = readLen >= 3 &&
+                (head[0].toInt() and 0xFF) == 0xFF &&
+                (head[1].toInt() and 0xFF) == 0xD8 &&
+                (head[2].toInt() and 0xFF) == 0xFF
+
+            var withinBounds = false
+            if (isJpeg && rawTempFile.length() <= INLINE_JPEG_MAX_BYTES) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(rawTempFile.absolutePath, bounds)
+                if (bounds.outWidth > 0 && bounds.outHeight > 0 &&
+                    max(bounds.outWidth, bounds.outHeight) <= MAX_LIGHTBOX_EDGE) {
+                    withinBounds = true
+                }
+            }
+
+            val readyFile = if (withinBounds && isValidRasterImageFile(rawTempFile)) {
+                rawTempFile
+            } else {
+                val converted = prepareLightboxImageFile(rawTempFile.absolutePath, normTempFile.absolutePath)
+                if (!converted.isNullOrBlank() && isValidRasterImageFile(normTempFile)) {
+                    normTempFile
+                } else if (isValidRasterImageFile(rawTempFile)) {
+                    rawTempFile
+                } else {
+                    return false
+                }
+            }
+
+            enforceUnifiedCacheBudget(extraBytes = readyFile.length())
+            if (destFile.exists()) destFile.delete()
+            if (!readyFile.renameTo(destFile)) {
+                readyFile.copyTo(destFile, overwrite = true)
+            }
+            destFile.setLastModified(System.currentTimeMillis())
+            enforceUnifiedCacheBudget()
+            destFile.exists() && destFile.length() > 0L
+        } finally {
+            try {
+                chunkSrc?.delete()
+            } catch (_: Throwable) {
+            }
+            if (rawTempFile.exists()) rawTempFile.delete()
+            if (normTempFile.exists()) normTempFile.delete()
+        }
+    }
+
+    private fun saveRawImageBytesToDiskCache(rawFileId: String, bytes: ByteArray): String? {
+        if (bytes.isEmpty()) return null
+        val cleanedId = rawFileId.trim().removePrefix("heic_")
+        val safeId = sanitizeCacheToken(cleanedId)
+        if (safeId.isBlank()) return null
+
+        val dir = getMediaCacheDir()
+        val outFile = File(dir, "img_$safeId.jpg")
+        val rawTempFile = File(dir, "buf_raw_${safeId}_${System.nanoTime()}.tmp")
+        val normTempFile = File(dir, "buf_norm_${safeId}_${System.nanoTime()}.tmp")
+        return try {
+            FileOutputStream(rawTempFile).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+            }
+            val decodedPath = prepareLightboxImageFile(
+                rawTempFile.absolutePath,
+                normTempFile.absolutePath
+            )
+            val readyFile = if (!decodedPath.isNullOrBlank() &&
+                isValidRasterImageFile(normTempFile)
+            ) {
+                normTempFile
+            } else if (isValidRasterImageFile(rawTempFile)) {
+                rawTempFile
+            } else {
+                null
+            } ?: return null
+
+            enforceUnifiedCacheBudget(extraBytes = readyFile.length())
+            val stageDest = File(dir, "img_${safeId}_${System.nanoTime()}.tmp")
+            try {
+                if (!readyFile.renameTo(stageDest)) {
+                    readyFile.copyTo(stageDest, overwrite = true)
+                }
+                if (outFile.exists()) outFile.delete()
+                if (!stageDest.renameTo(outFile)) {
+                    stageDest.copyTo(outFile, overwrite = true)
+                }
+            } finally {
+                if (stageDest.exists()) stageDest.delete()
+            }
+            if (!outFile.exists() || outFile.length() <= 0L) return null
+            outFile.setLastModified(System.currentTimeMillis())
+            enforceUnifiedCacheBudget()
+            outFile.absolutePath
+        } finally {
+            if (rawTempFile.exists()) rawTempFile.delete()
+            if (normTempFile.exists()) normTempFile.delete()
+        }
+    }
+
+    private fun resolveCachedImageFilePath(
+        rawFileId: String,
+        rawSignedUrl: String,
+        rawHeaders: Map<*, *>?
+    ): String? {
+        val cleanedId = rawFileId.trim().removePrefix("heic_")
+        val safeId = sanitizeCacheToken(
+            if (cleanedId.isNotBlank()) cleanedId else rawSignedUrl.hashCode().toString()
+        )
+        if (safeId.isBlank()) return null
+
+        val dir = getMediaCacheDir()
+        val outFile = File(dir, "img_$safeId.jpg")
+        if (outFile.exists()) {
+            if (isValidRasterImageFile(outFile)) {
+                outFile.setLastModified(System.currentTimeMillis())
+                return outFile.absolutePath
+            } else {
+                Log.w("CloudGuardImg", "Deleting corrupt cached file ${outFile.name} before refetch")
+                outFile.delete()
+            }
+        }
+
+        val jobLock = inFlightImageFileJobs.getOrPut(safeId) { Any() }
+        synchronized(jobLock) {
+            if (outFile.exists()) {
+                if (isValidRasterImageFile(outFile)) {
+                    outFile.setLastModified(System.currentTimeMillis())
+                    return outFile.absolutePath
+                } else {
+                    outFile.delete()
+                }
+            }
+            if (rawSignedUrl.isBlank()) return null
+
+            val rawTempFile = File(dir, "img_${safeId}_${System.nanoTime()}.tmp")
+            val normTempFile = File(dir, "dl_norm_${safeId}_${System.nanoTime()}.tmp")
+            var conn: HttpURLConnection? = null
+            try {
+                var currentUrl = rawSignedUrl.trim()
+                var redirects = 0
+                var downloaded = false
+
+                while (redirects < 5) {
+                    val urlObj = URL(currentUrl)
+                    val connection = (urlObj.openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        connectTimeout = 15_000
+                        readTimeout = 30_000
+                        requestMethod = "GET"
+                        useCaches = false
+                    }
+
+                    val defaultHeaders = buildMediaHeadersMap(currentUrl)
+                    val targetHost = urlObj.host?.lowercase().orEmpty()
+                    for ((k, v) in defaultHeaders) {
+                        connection.setRequestProperty(k, v)
+                    }
+                    if (rawHeaders != null) {
+                        for ((rawK, rawV) in rawHeaders) {
+                            val key = rawK?.toString()?.trim().orEmpty()
+                            val value = rawV?.toString()?.trim().orEmpty()
+                            if (key.isBlank() || value.isBlank()) continue
+                            if (key.equals("Cookie", ignoreCase = true) ||
+                                key.equals("Authorization", ignoreCase = true)
+                            ) {
+                                if (redirects == 0 || targetHost.endsWith("cloudguard.site")) {
+                                    connection.setRequestProperty(key, value)
+                                }
+                            } else {
+                                connection.setRequestProperty(key, value)
+                            }
+                        }
+                    }
+
+                    conn = connection
+                    connection.connect()
+                    val code = connection.responseCode
+                    if (code in 300..399) {
+                        val location = connection.getHeaderField("Location")?.trim().orEmpty()
+                        connection.disconnect()
+                        conn = null
+                        if (location.isBlank()) {
+                            Log.w("CloudGuardImg", "Empty redirect Location for $safeId ($targetHost)")
+                            return null
+                        }
+                        currentUrl = URL(urlObj, location).toString()
+                        redirects++
+                        continue
+                    }
+
+                    if (code !in 200..299) {
+                        Log.w("CloudGuardImg", "HTTP $code downloading $safeId from $targetHost")
+                        connection.disconnect()
+                        conn = null
+                        return null
+                    }
+
+                    val contentType = connection.contentType?.lowercase().orEmpty()
+                    if (contentType.contains("text/html") || contentType.contains("application/json")) {
+                        Log.w("CloudGuardImg", "Unexpected Content-Type '$contentType' for $safeId")
+                        connection.disconnect()
+                        conn = null
+                        return null
+                    }
+
+                    connection.inputStream.use { input ->
+                        FileOutputStream(rawTempFile).use { fos ->
+                            val buf = ByteArray(32_768)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                fos.write(buf, 0, n)
+                            }
+                            fos.flush()
+                        }
+                    }
+                    connection.disconnect()
+                    conn = null
+                    downloaded = true
+                    break
+                }
+
+                if (!downloaded || !rawTempFile.exists() || rawTempFile.length() <= 0L) {
+                    return null
+                }
+
+                val decodedPath = prepareLightboxImageFile(
+                    rawTempFile.absolutePath,
+                    normTempFile.absolutePath
+                )
+                val readyFile = if (!decodedPath.isNullOrBlank() &&
+                    isValidRasterImageFile(normTempFile)
+                ) {
+                    normTempFile
+                } else if (isValidRasterImageFile(rawTempFile)) {
+                    rawTempFile
+                } else {
+                    Log.w("CloudGuardImg", "Downloaded payload for $safeId is not a valid raster image (${rawTempFile.length()} bytes)")
+                    null
+                } ?: return null
+
+                enforceUnifiedCacheBudget(extraBytes = readyFile.length())
+                val stageDest = File(dir, "img_${safeId}_${System.nanoTime()}.tmp")
+                try {
+                    if (!readyFile.renameTo(stageDest)) {
+                        readyFile.copyTo(stageDest, overwrite = true)
+                    }
+                    if (outFile.exists()) outFile.delete()
+                    if (!stageDest.renameTo(outFile)) {
+                        stageDest.copyTo(outFile, overwrite = true)
+                    }
+                } finally {
+                    if (stageDest.exists()) stageDest.delete()
+                }
+                if (!outFile.exists() || outFile.length() <= 0L) return null
+                outFile.setLastModified(System.currentTimeMillis())
+                enforceUnifiedCacheBudget()
+                return outFile.absolutePath
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Throwable) {
+                }
+                if (rawTempFile.exists()) rawTempFile.delete()
+                if (normTempFile.exists()) normTempFile.delete()
+                inFlightImageFileJobs.remove(safeId, jobLock)
+            }
+        }
+    }
+
+    private fun buildMediaHeadersMap(targetUrl: String): Map<String, String> {
+        val props = HashMap<String, String>()
+        props["User-Agent"] = MOBILE_BROWSER_UA
+        props["Referer"] = "https://cloudguard.site/"
+        props["Origin"] = "https://cloudguard.site"
+        try {
+            val host = Uri.parse(targetUrl).host?.lowercase().orEmpty()
+            if (host.endsWith("cloudguard.site")) {
+                val cookie = CookieManager.getInstance().getCookie(targetUrl)
+                if (!cookie.isNullOrBlank()) {
+                    props["Cookie"] = cookie
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return props
+    }
+
+    private fun extractVideoThumbnailBase64(url: String, cacheKey: String): String? {
+        val safeKey = sanitizeCacheToken(cacheKey)
+        if (safeKey.isBlank()) return null
+
+        val thumbFile = File(getMediaCacheDir(), "thumb_$safeKey.jpg")
+        if (thumbFile.exists() && thumbFile.length() > 0L) {
+            thumbFile.setLastModified(System.currentTimeMillis())
+            val bytes = thumbFile.readBytes()
+            return if (bytes.isNotEmpty()) Base64.encodeToString(bytes, Base64.NO_WRAP) else null
+        }
+
+        if (url.isBlank()) return null
+
+        val retriever = MediaMetadataRetriever()
+        var frame: Bitmap? = null
+        var scaled: Bitmap? = null
+        return try {
+            val headers = buildMediaHeadersMap(url)
+            retriever.setDataSource(url, headers)
+            frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    -1L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    360,
+                    360
+                ) ?: retriever.getFrameAtTime(0L)
+            } else {
+                retriever.getFrameAtTime(-1L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L)
+            }
+            val srcBmp = frame ?: return null
+            scaled = scaleBitmapProportionally(srcBmp, 360)
+            val outBmp = scaled
+            val baos = ByteArrayOutputStream()
+            if (!outBmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, baos)) {
+                return null
+            }
+            val bytes = baos.toByteArray()
+            if (bytes.isEmpty()) return null
+
+            enforceUnifiedCacheBudget(extraBytes = bytes.size.toLong())
+            val tmpFile = File(getMediaCacheDir(), "thumb_${safeKey}_${System.nanoTime()}.tmp")
+            try {
+                FileOutputStream(tmpFile).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                }
+                if (thumbFile.exists()) thumbFile.delete()
+                if (!tmpFile.renameTo(thumbFile)) {
+                    tmpFile.copyTo(thumbFile, overwrite = true)
+                }
+                thumbFile.setLastModified(System.currentTimeMillis())
+                enforceUnifiedCacheBudget()
+            } finally {
+                if (tmpFile.exists()) tmpFile.delete()
+            }
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                if (scaled != null && scaled !== frame && !scaled.isRecycled) scaled.recycle()
+                if (frame != null && !frame.isRecycled) frame.recycle()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun decodePhotoThumb360Base64(
+        cacheKey: String,
+        base64Data: String?,
+        transferId: String?
+    ): String? {
+        val safeKey = sanitizeCacheToken(cacheKey)
+        if (safeKey.isBlank()) return null
+
+        val thumbFile = File(getMediaCacheDir(), "thumb_$safeKey.jpg")
+        if (thumbFile.exists() && thumbFile.length() > 0L) {
+            thumbFile.setLastModified(System.currentTimeMillis())
+            val bytes = thumbFile.readBytes()
+            return if (bytes.isNotEmpty()) Base64.encodeToString(bytes, Base64.NO_WRAP) else null
+        }
+
+        if (base64Data.isNullOrBlank() && transferId.isNullOrBlank()) return null
+
+        val dir = getMediaCacheDir()
+        val rawTemp = File(dir, "pth_${safeKey}_${System.nanoTime()}.tmp")
+        var chunkSrc: File? = null
+        var decodedBmp: Bitmap? = null
+        var scaledBmp: Bitmap? = null
+
+        return try {
+            if (!transferId.isNullOrBlank()) {
+                val f = File(File(cacheDir, "heic_tmp"), "${sanitizeCacheToken(transferId)}.heic")
+                if (!f.exists() || f.length() <= 0L) return null
+                chunkSrc = f
+                f.copyTo(rawTemp, overwrite = true)
+            } else if (!base64Data.isNullOrBlank()) {
+                val rawBytes = Base64.decode(base64Data, Base64.DEFAULT)
+                if (rawBytes.isEmpty()) return null
+                FileOutputStream(rawTemp).use { fos ->
+                    fos.write(rawBytes)
+                    fos.flush()
+                }
+            }
+
+            if (!rawTemp.exists() || rawTemp.length() <= 0L) return null
+
+            decodedBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(rawTemp)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val longest = max(w, h)
+                    if (longest > 360 && longest > 0) {
+                        val ratio = 360f / longest.toFloat()
+                        decoder.setTargetSize(max(1, (w * ratio).roundToInt()), max(1, (h * ratio).roundToInt()))
+                    }
+                }
+            } else {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(rawTemp.absolutePath, opts)
+                if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+                val sample = calculateInSampleSize(opts.outWidth, opts.outHeight, 360)
+                val decOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeFile(rawTemp.absolutePath, decOpts) ?: return null
+            }
+
+            scaledBmp = scaleBitmapProportionally(decodedBmp, 360)
+            val baos = ByteArrayOutputStream()
+            if (!scaledBmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, baos)) {
+                return null
+            }
+            val bytes = baos.toByteArray()
+            if (bytes.isEmpty()) return null
+
+            enforceUnifiedCacheBudget(extraBytes = bytes.size.toLong())
+            val tmpOut = File(dir, "thumb_${safeKey}_${System.nanoTime()}.out.tmp")
+            try {
+                FileOutputStream(tmpOut).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                }
+                if (thumbFile.exists()) thumbFile.delete()
+                if (!tmpOut.renameTo(thumbFile)) {
+                    tmpOut.copyTo(thumbFile, overwrite = true)
+                }
+                thumbFile.setLastModified(System.currentTimeMillis())
+                enforceUnifiedCacheBudget()
+            } finally {
+                if (tmpOut.exists()) tmpOut.delete()
+            }
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try {
+                chunkSrc?.delete()
+            } catch (_: Throwable) {
+            }
+            if (rawTemp.exists()) rawTemp.delete()
+            try {
+                if (scaledBmp != null && scaledBmp !== decodedBmp && !scaledBmp.isRecycled) scaledBmp.recycle()
+                if (decodedBmp != null && !decodedBmp.isRecycled) decodedBmp.recycle()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun getOrCreateExoSimpleCache(): SimpleCache {
+        synchronized(exoCacheLock) {
+            exoSimpleCache?.let { return it }
+            val dir = File(cacheDir, "exo_video_cache")
+            if (!dir.exists()) {
+                dir.mkdirs()
+            }
+            val dynamicVideoCap = min(EXO_CACHE_MAX_BYTES, computeDynamicCacheLimitBytes().videoBytes)
+            val evictor = LeastRecentlyUsedCacheEvictor(dynamicVideoCap.coerceAtLeast(64L * 1024L * 1024L))
+            val db = exoDbProvider ?: StandaloneDatabaseProvider(applicationContext).also {
+                exoDbProvider = it
+            }
+            return SimpleCache(dir, evictor, db).also {
+                exoSimpleCache = it
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun buildExoHttpDataSourceFactory(
+        targetUrl: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): DefaultHttpDataSource.Factory {
+        val props = HashMap<String, String>()
+        props["Referer"] = "https://cloudguard.site/"
+        props["Origin"] = "https://cloudguard.site"
+        try {
+            val host = Uri.parse(targetUrl).host?.lowercase().orEmpty()
+            if (host.endsWith("cloudguard.site")) {
+                val cookie = CookieManager.getInstance().getCookie(targetUrl)
+                if (!cookie.isNullOrBlank()) {
+                    props["Cookie"] = cookie
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        for ((k, v) in extraHeaders) {
+            if (k.isNotBlank() && v.isNotBlank() && !k.equals("User-Agent", ignoreCase = true)) {
+                props[k] = v
+            }
+        }
+        val effectiveUa = extraHeaders.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) && it.value.isNotBlank() }
+            ?.value ?: MOBILE_BROWSER_UA
+        return DefaultHttpDataSource.Factory()
+            .setUserAgent(effectiveUa)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
+            .setDefaultRequestProperties(props)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun prefetchVideoHeadToCache(
+        url: String,
+        cacheKey: String,
+        maxBytes: Int
+    ): Boolean {
+        val safeKey = sanitizeCacheToken(cacheKey)
+        if (safeKey.isBlank()) return false
+
+        // Ensure no custom partial .part files interfere with ExoPlayer SimpleCache range requests
+        val stalePartFile = File(getMediaCacheDir(), "vid_$safeKey.part")
+        if (stalePartFile.exists()) {
+            stalePartFile.delete()
+        }
+
+        val exoKey = "vid_$safeKey"
+        val cache = getOrCreateExoSimpleCache()
+        if (cache.getCachedBytes(exoKey, 0L, maxBytes.toLong()) > 0L) {
+            return true
+        }
+
+        val httpFactory = buildExoHttpDataSourceFactory(url)
+        val cacheFactory = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(httpFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+        val spec = DataSpec.Builder()
+            .setUri(Uri.parse(url))
+            .setKey(exoKey)
+            .setPosition(0L)
+            .setLength(maxBytes.toLong())
+            .build()
+
+        val writeDs = cacheFactory.createDataSource()
+        val writer = CacheWriter(writeDs, spec, null, null)
+        writer.cache()
+        return true
+    }
+
+    private fun ensureVideoProxyServerStarted(): Int {
+        synchronized(videoProxyLock) {
+            val existing = videoProxyServer
+            if (existing != null && !existing.isClosed && videoProxyPort > 0) {
+                return videoProxyPort
+            }
+            val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+            val port = server.localPort
+            videoProxyServer = server
+            videoProxyPort = port
+            videoProxyExecutor.execute {
+                while (!server.isClosed) {
+                    val client = try {
+                        server.accept()
+                    } catch (_: Throwable) {
+                        break
+                    }
+                    videoProxyExecutor.execute {
+                        handleVideoProxyClient(client)
+                    }
+                }
+            }
+            return port
+        }
+    }
+
+    private fun registerCachedVideoProxyUrl(
+        url: String,
+        cacheKey: String,
+        headers: Map<String, String>
+    ): String? {
+        val port = ensureVideoProxyServerStarted()
+        val safeKey = sanitizeCacheToken(cacheKey)
+        if (safeKey.isBlank()) return null
+        val token = "t${videoTokenSeq.getAndIncrement()}_$safeKey"
+        videoTargets[token] = CachedVideoTarget(url = url, cacheKey = safeKey, headers = headers)
+        if (videoTargets.size > 48) {
+            val firstKey = videoTargets.keys.firstOrNull()
+            if (firstKey != null && firstKey != token) {
+                videoTargets.remove(firstKey)
+            }
+        }
+        return "http://127.0.0.1:$port/video/$token"
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun handleVideoProxyClient(socket: Socket) {
+        try {
+            socket.soTimeout = 20_000
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+            val requestLine = reader.readLine() ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0].uppercase()
+            val rawPath = parts[1].substringBefore("?")
+            val token = URLDecoder.decode(rawPath.removePrefix("/video/"), "UTF-8")
+
+            var rangeHeader: String? = null
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+                if (line.startsWith("Range:", ignoreCase = true)) {
+                    rangeHeader = line.substringAfter(":").trim()
+                }
+            }
+
+            val target = videoTargets[token]
+            val out = socket.getOutputStream()
+            if (target == null) {
+                writeSimpleHttpError(out, 404, "Not Found")
+                return
+            }
+
+            var reqStart = 0L
+            var reqEnd: Long? = null
+            var hasRange = false
+            if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=", ignoreCase = true)) {
+                hasRange = true
+                val spec = rangeHeader.substringAfter("bytes=").substringBefore(",").trim()
+                val dashIdx = spec.indexOf('-')
+                if (dashIdx >= 0) {
+                    val left = spec.substring(0, dashIdx).trim()
+                    val right = spec.substring(dashIdx + 1).trim()
+                    if (left.isNotEmpty()) {
+                        reqStart = left.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                        reqEnd = right.toLongOrNull()
+                    }
+                }
+            }
+
+            val exoKey = "vid_${target.cacheKey}"
+            val cache = getOrCreateExoSimpleCache()
+            val httpFactory = buildExoHttpDataSourceFactory(target.url, target.headers)
+            val cacheFactory = CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory(httpFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+            val dataSource = cacheFactory.createDataSource()
+            try {
+                val reqLength = if (reqEnd != null && reqEnd >= reqStart) {
+                    (reqEnd - reqStart + 1L)
+                } else {
+                    C.LENGTH_UNSET.toLong()
+                }
+                val dataSpec = DataSpec.Builder()
+                    .setUri(Uri.parse(target.url))
+                    .setKey(exoKey)
+                    .setPosition(reqStart)
+                    .setLength(reqLength)
+                    .build()
+
+                val openedRemaining = dataSource.open(dataSpec)
+                val cachedTotal = ContentMetadata.getContentLength(cache.getContentMetadata(exoKey))
+                val totalLength = when {
+                    cachedTotal != C.LENGTH_UNSET.toLong() && cachedTotal > 0L -> cachedTotal
+                    openedRemaining != C.LENGTH_UNSET.toLong() && reqLength == C.LENGTH_UNSET.toLong() ->
+                        reqStart + openedRemaining
+                    else -> C.LENGTH_UNSET.toLong()
+                }
+
+                val streamLen = when {
+                    openedRemaining != C.LENGTH_UNSET.toLong() -> openedRemaining
+                    reqLength != C.LENGTH_UNSET.toLong() -> reqLength
+                    totalLength > reqStart -> totalLength - reqStart
+                    else -> C.LENGTH_UNSET.toLong()
+                }
+
+                val mime = resolveMimeType(
+                    Uri.parse(target.url).lastPathSegment ?: "video.mp4",
+                    "video/mp4"
+                )
+                val headerSb = StringBuilder()
+                if (hasRange && totalLength > 0L && streamLen >= 0L) {
+                    val actualEnd = (reqStart + streamLen - 1L).coerceAtMost(totalLength - 1L)
+                    headerSb.append("HTTP/1.1 206 Partial Content\r\n")
+                    headerSb.append("Content-Range: bytes $reqStart-$actualEnd/$totalLength\r\n")
+                } else {
+                    headerSb.append("HTTP/1.1 200 OK\r\n")
+                }
+                headerSb.append("Accept-Ranges: bytes\r\n")
+                headerSb.append("Content-Type: $mime\r\n")
+                if (streamLen >= 0L) {
+                    headerSb.append("Content-Length: $streamLen\r\n")
+                }
+                headerSb.append("Connection: close\r\n\r\n")
+                out.write(headerSb.toString().toByteArray(Charsets.US_ASCII))
+                out.flush()
+
+                if (method != "HEAD") {
+                    val buf = ByteArray(65_536)
+                    var left = if (streamLen >= 0L) streamLen else Long.MAX_VALUE
+                    while (left > 0L) {
+                        val toRead = min(buf.size.toLong(), left).toInt()
+                        val read = dataSource.read(buf, 0, toRead)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        if (streamLen >= 0L) {
+                            left -= read.toLong()
+                        }
+                    }
+                    out.flush()
+                }
+            } finally {
+                try {
+                    dataSource.close()
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            try {
+                socket.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun writeSimpleHttpError(out: OutputStream, status: Int, text: String) {
+        try {
+            val resp = "HTTP/1.1 $status $text\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            out.write(resp.toByteArray(Charsets.US_ASCII))
+            out.flush()
+        } catch (_: Throwable) {
         }
     }
 
