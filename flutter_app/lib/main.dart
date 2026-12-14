@@ -185,6 +185,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 CloudGuardApp/1.0.0';
 
   static const String _webBridgeScriptTemplate = r'''
+window.__CG_NATIVE_APP__ = true;
 (function() {
   // --- 0. Viewport Lock, Anti-Overdraw & 120Hz Scroll Stylesheet + Toast Cleanup ---
   var VIEWPORT_CONTENT = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover';
@@ -9394,6 +9395,9 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
           onProgress: (_) {},
           onPageStarted: (_) async {
             if (!mounted) return;
+            try {
+              await _controller.runJavaScript("window.__CG_NATIVE_APP__ = true;");
+            } catch (_) {}
             if (_hasNetworkError || _errorMessage != null) {
               setState(() {
                 _hasNetworkError = false;
