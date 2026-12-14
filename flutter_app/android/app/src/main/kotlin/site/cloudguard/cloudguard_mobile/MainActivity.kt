@@ -1,12 +1,21 @@
 package site.cloudguard.cloudguard_mobile
 
+import android.Manifest
+import android.app.Activity
 import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ComponentCallbacks2
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
@@ -19,10 +28,10 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
+import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.print.PrintAttributes
 import android.print.PrintManager
-import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
 import android.view.Display
@@ -35,7 +44,27 @@ import android.webkit.MimeTypeMap
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.annotation.OptIn
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CredentialManagerCallback
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
+import androidx.credentials.exceptions.ClearCredentialException
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -48,6 +77,7 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
@@ -63,6 +93,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.net.URLDecoder
+import java.util.ArrayDeque
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -74,6 +106,16 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val THUMB_CHANNEL = "site.cloudguard/native_thumb"
         private const val DOWNLOADS_CHANNEL = "site.cloudguard/downloads"
+        private const val SHARE_CHANNEL = "site.cloudguard.cloudguard_mobile/share"
+        private const val GOOGLE_AUTH_CHANNEL = "site.cloudguard.cloudguard_mobile/google_auth"
+        private const val TRANSFERS_CHANNEL = "site.cloudguard.cloudguard_mobile/transfers"
+        private const val TRANSFER_EVENTS_CHANNEL = "site.cloudguard.cloudguard_mobile/transfer_events"
+        private const val AUTH_PREFS_NAME = "cg_native_auth"
+        private const val SHARE_STAGING_DIR = "cg_share_staging"
+        private const val EXTRA_SHARE_HANDLED = "cg_share_intent_handled"
+        private const val RC_PICK_WEBVIEW_FILES = 9101
+        private const val RC_PICK_WEBVIEW_DIRECTORY = 9102
+        private const val RC_POST_NOTIFICATIONS = 9103
         private const val MAX_THUMB_EDGE = 512
         private const val MAX_LIGHTBOX_EDGE = 2048
         private const val JPEG_QUALITY = 80
@@ -81,8 +123,11 @@ class MainActivity : FlutterActivity() {
         private const val LIGHTBOX_JPEG_QUALITY = 85
         private const val INLINE_JPEG_MAX_BYTES = 450_000L
         private const val MAX_CACHE_AGE_MS = 7L * 24L * 60L * 60L * 1000L
-        private const val WEBVIEW_CACHE_MAX_BYTES = 50L * 1024L * 1024L
-        private const val EXO_CACHE_MAX_BYTES = 300L * 1024L * 1024L
+        private const val STALE_PART_AGE_MS = 24L * 60L * 60L * 1000L
+        private const val UNIFIED_CACHE_MAX_BYTES = 300L * 1024L * 1024L
+        private const val MEDIA_DISK_CACHE_MAX_BYTES = 190L * 1024L * 1024L
+        private const val WEBVIEW_CACHE_MAX_BYTES = 40L * 1024L * 1024L
+        private const val EXO_CACHE_MAX_BYTES = 110L * 1024L * 1024L
         private const val DEFAULT_VIDEO_PREFETCH_BYTES = 1_048_576
         private const val MOBILE_BROWSER_UA =
             "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -108,8 +153,10 @@ class MainActivity : FlutterActivity() {
     private val bgExecutor = Executors.newFixedThreadPool(2)
     private val mediaPrefetchExecutor = Executors.newFixedThreadPool(2)
     private val imageDecodeExecutor = Executors.newFixedThreadPool(3)
+    private val shareExecutor = Executors.newSingleThreadExecutor()
     private val videoProxyExecutor = Executors.newCachedThreadPool()
     private val inFlightImageFileJobs = ConcurrentHashMap<String, Any>()
+    private val heicDecodeLocks = ConcurrentHashMap<String, Any>()
     private val mediaCacheLock = Any()
     private val exoCacheLock = Any()
     private val videoProxyLock = Any()
@@ -123,6 +170,25 @@ class MainActivity : FlutterActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val configuredWebViewIds = HashSet<Int>()
     private var webViewLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
+    private var pendingFilePickerResult: MethodChannel.Result? = null
+    private var pendingCameraImageFile: File? = null
+    private var pendingCameraImageUri: Uri? = null
+    private var pendingCameraVideoFile: File? = null
+    private var pendingCameraVideoUri: Uri? = null
+    private var downloadsChannel: MethodChannel? = null
+    private var shareChannel: MethodChannel? = null
+    private var transferEventSink: EventChannel.EventSink? = null
+    private var pendingNotifPermissionResult: MethodChannel.Result? = null
+    private val pendingShareLock = Any()
+    private var pendingSharedFiles: List<Map<String, Any>>? = null
+    @Volatile
+    private var launchedPurelyFromShare: Boolean = false
+    @Volatile
+    private var pendingCashfreeOrderId: String? = null
+    @Volatile
+    private var pendingCashfreePaused: Boolean = false
+    @Volatile
+    private var pendingCashfreeLaunchedAtMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -139,12 +205,42 @@ class MainActivity : FlutterActivity() {
             cleanupLegacyAndDuplicateCaches()
             enforceUnifiedCacheBudget()
         }
+        handleShareIntentIfPresent(intent, emitToFlutter = false)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntentIfPresent(intent, emitToFlutter = true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (!pendingCashfreeOrderId.isNullOrEmpty()) {
+            pendingCashfreePaused = true
+        }
     }
 
     override fun onResume() {
         super.onResume()
         enableHighestRefreshRate()
         configureAllWebViews(window?.decorView)
+        val orderId = pendingCashfreeOrderId
+        val returnedFromTab = pendingCashfreePaused ||
+            (pendingCashfreeLaunchedAtMs > 0L &&
+                SystemClock.elapsedRealtime() - pendingCashfreeLaunchedAtMs > 500L)
+        if (!orderId.isNullOrEmpty() && returnedFromTab) {
+            pendingCashfreePaused = false
+            mainHandler.post {
+                try {
+                    downloadsChannel?.invokeMethod(
+                        "onCashfreeCheckoutReturned",
+                        mapOf("orderId" to orderId)
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -159,6 +255,13 @@ class MainActivity : FlutterActivity() {
 
     @OptIn(UnstableApi::class)
     override fun onDestroy() {
+        pendingFilePickerResult?.let { pending ->
+            pendingFilePickerResult = null
+            try {
+                pending.success(emptyList<Map<String, String>>())
+            } catch (_: Throwable) {
+            }
+        }
         webViewLayoutListener?.let { listener ->
             window?.decorView?.viewTreeObserver?.removeOnGlobalLayoutListener(listener)
         }
@@ -182,8 +285,10 @@ class MainActivity : FlutterActivity() {
         }
         bgExecutor.shutdown()
         mediaPrefetchExecutor.shutdown()
+        shareExecutor.shutdown()
         videoProxyExecutor.shutdown()
         super.onDestroy()
+        CloudGuardTransferService.setProgressListener(null)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -512,8 +617,8 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DOWNLOADS_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        downloadsChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DOWNLOADS_CHANNEL).apply {
+            setMethodCallHandler { call, result ->
                 when (call.method) {
                     "saveToCloudGuardFolder" -> {
                         val fileName = call.argument<String>("fileName")
@@ -582,9 +687,1039 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "pickWebViewFiles" -> {
+                        val allowMultiple = call.argument<Boolean>("allowMultiple") ?: false
+                        val isDirectory = call.argument<Boolean>("isDirectory") ?: false
+                        val isCaptureEnabled = call.argument<Boolean>("isCaptureEnabled") ?: false
+                        val acceptTypes = call.argument<List<String>>("acceptTypes") ?: emptyList()
+                        launchWebViewFileChooser(
+                            allowMultiple = allowMultiple,
+                            isDirectory = isDirectory,
+                            isCaptureEnabled = isCaptureEnabled,
+                            acceptTypes = acceptTypes,
+                            result = result
+                        )
+                    }
+
+                    "launchUpiIntent" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        result.success(launchUpiIntent(url))
+                    }
+
+                    "openCashfreeCustomTab" -> {
+                        val url = call.argument<String>("url")?.trim() ?: ""
+                        val orderId = call.argument<String>("orderId")?.trim()?.takeIf { it.isNotEmpty() }
+                        if (url.isEmpty()) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        result.success(openCashfreeCustomTab(url, orderId))
+                    }
+
+                    "clearPendingCashfreeOrder" -> {
+                        pendingCashfreeOrderId = null
+                        pendingCashfreePaused = false
+                        pendingCashfreeLaunchedAtMs = 0L
+                        result.success(true)
+                    }
+
                     else -> result.notImplemented()
                 }
             }
+        }
+
+        shareChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHANNEL).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getPendingSharedFiles" -> {
+                        shareExecutor.execute {
+                            val items = synchronized(pendingShareLock) {
+                                val current = pendingSharedFiles
+                                pendingSharedFiles = null
+                                current ?: emptyList()
+                            }
+                            mainHandler.post {
+                                result.success(items)
+                            }
+                        }
+                    }
+
+                    "clearSharedStaging" -> {
+                        val paths = call.argument<List<String>>("paths")
+                        shareExecutor.execute {
+                            clearShareStagingFiles(paths)
+                            synchronized(pendingShareLock) {
+                                if (paths == null) {
+                                    pendingSharedFiles = null
+                                }
+                            }
+                            mainHandler.post {
+                                result.success(true)
+                            }
+                        }
+                    }
+
+                    "wasLaunchedFromShare" -> {
+                        result.success(launchedPurelyFromShare)
+                    }
+
+                    "closeShareHost" -> {
+                        val shouldFinish = launchedPurelyFromShare
+                        launchedPurelyFromShare = false
+                        if (shouldFinish) {
+                            moveTaskToBack(true)
+                        }
+                        result.success(shouldFinish)
+                    }
+
+                    "getWebAuthState" -> {
+                        try {
+                            val cm = CookieManager.getInstance()
+                            val apiCookies = cm.getCookie("https://api.cloudguard.site").orEmpty()
+                            val webCookies = cm.getCookie("https://cloudguard.site").orEmpty()
+                            val combined = listOf(apiCookies, webCookies)
+                                .filter { it.isNotBlank() }
+                                .joinToString("; ")
+                            var cgToken = ""
+                            for (part in combined.split(';')) {
+                                val kv = part.trim().split('=', limit = 2)
+                                if (kv.size == 2 && kv[0].trim() == "cg_auth_token") {
+                                    cgToken = kv[1].trim()
+                                    break
+                                }
+                            }
+                            result.success(
+                                mapOf(
+                                    "cookieHeader" to combined,
+                                    "cgAuthToken" to cgToken
+                                )
+                            )
+                        } catch (_: Throwable) {
+                            result.success(mapOf("cookieHeader" to "", "cgAuthToken" to ""))
+                        }
+                    }
+
+                    "clearWebAuthCookies" -> {
+                        try {
+                            val cm = CookieManager.getInstance()
+                            cm.removeAllCookies {
+                                try {
+                                    cm.flush()
+                                } catch (_: Throwable) {
+                                }
+                                result.success(true)
+                            }
+                        } catch (_: Throwable) {
+                            result.success(false)
+                        }
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, GOOGLE_AUTH_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "signInWithGoogle" -> {
+                        val serverClientId = call.argument<String>("serverClientId")?.trim().orEmpty()
+                        val filterByAuthorizedAccounts =
+                            call.argument<Boolean>("filterByAuthorizedAccounts") ?: false
+                        if (serverClientId.isEmpty()) {
+                            result.error("CONFIGURATION_ERROR", "Missing Google serverClientId", null)
+                            return@setMethodCallHandler
+                        }
+                        launchGoogleCredentialPicker(
+                            serverClientId = serverClientId,
+                            filterByAuthorizedAccounts = filterByAuthorizedAccounts,
+                            result = result
+                        )
+                    }
+
+                    "signOutGoogle" -> {
+                        clearStoredAuthPrefs()
+                        try {
+                            val cm = CredentialManager.create(this)
+                            cm.clearCredentialStateAsync(
+                                ClearCredentialStateRequest(),
+                                null,
+                                ContextCompat.getMainExecutor(this),
+                                object : CredentialManagerCallback<Void?, ClearCredentialException> {
+                                    override fun onResult(res: Void?) {
+                                        result.success(true)
+                                    }
+
+                                    override fun onError(e: ClearCredentialException) {
+                                        result.success(true)
+                                    }
+                                }
+                            )
+                        } catch (_: Throwable) {
+                            result.success(true)
+                        }
+                    }
+
+                    "saveAuthSession" -> {
+                        val token = call.argument<String>("token").orEmpty()
+                        val userJson = call.argument<String>("userJson").orEmpty()
+                        try {
+                            getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+                                if (token.isNotEmpty()) putString("token", token) else remove("token")
+                                if (userJson.isNotEmpty()) putString("userJson", userJson) else remove("userJson")
+                                apply()
+                            }
+                            result.success(true)
+                        } catch (_: Throwable) {
+                            result.success(false)
+                        }
+                    }
+
+                    "getAuthSession" -> {
+                        try {
+                            val prefs = getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE)
+                            result.success(
+                                mapOf(
+                                    "token" to prefs.getString("token", "").orEmpty(),
+                                    "userJson" to prefs.getString("userJson", "").orEmpty()
+                                )
+                            )
+                        } catch (_: Throwable) {
+                            result.success(mapOf("token" to "", "userJson" to ""))
+                        }
+                    }
+
+                    "clearAuthSession" -> {
+                        clearStoredAuthPrefs()
+                        result.success(true)
+                    }
+
+                    "setWebCookies" -> {
+                        val rawCookies = call.argument<List<String>>("setCookies") ?: emptyList()
+                        try {
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            for (cookieLine in rawCookies) {
+                                val trimmed = cookieLine.trim()
+                                if (trimmed.isEmpty()) continue
+                                cm.setCookie("https://api.cloudguard.site", trimmed)
+                                cm.setCookie("https://cloudguard.site", trimmed)
+                                if (trimmed.contains("cg_vault_session")) {
+                                    cm.setCookie("https://files.cloudguard.site", trimmed)
+                                }
+                            }
+                            cm.flush()
+                            result.success(true)
+                        } catch (_: Throwable) {
+                            result.success(false)
+                        }
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, TRANSFER_EVENTS_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    transferEventSink = events
+                    CloudGuardTransferService.setProgressListener { eventMap ->
+                        try {
+                            transferEventSink?.success(eventMap)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    transferEventSink = null
+                    CloudGuardTransferService.setProgressListener(null)
+                }
+            })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TRANSFERS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "requestNotificationPermission" -> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                            result.success(true)
+                            return@setMethodCallHandler
+                        }
+                        val granted = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            result.success(true)
+                            return@setMethodCallHandler
+                        }
+                        pendingNotifPermissionResult?.let { prev ->
+                            pendingNotifPermissionResult = null
+                            try { prev.success(false) } catch (_: Throwable) {}
+                        }
+                        pendingNotifPermissionResult = result
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                            RC_POST_NOTIFICATIONS
+                        )
+                    }
+
+                    "enqueueBackgroundUpload" -> {
+                        val rawJobs = call.argument<List<Map<String, Any?>>>("jobs") ?: emptyList()
+                        val folderId = call.argument<String>("folderId")
+                        val authCookie = call.argument<String>("authCookie").orEmpty()
+                        val authToken = call.argument<String>("authToken").orEmpty()
+                        val ids = CloudGuardTransferService.enqueueUploads(
+                            context = applicationContext,
+                            jobs = rawJobs,
+                            folderId = folderId,
+                            authCookie = authCookie,
+                            authToken = authToken
+                        )
+                        result.success(ids)
+                    }
+
+                    "enqueueBackgroundDownload" -> {
+                        val id = call.argument<String>("id")
+                        val url = call.argument<String>("url").orEmpty()
+                        val fileId = call.argument<String>("fileId")
+                        val isShared = call.argument<Boolean>("isShared") ?: false
+                        val name = call.argument<String>("name").orEmpty().ifBlank { "download" }
+                        val mimeType = call.argument<String>("mimeType")
+                        val totalSizeHint = call.argument<Number>("totalSizeHint")?.toLong() ?: 0L
+                        val authCookie = call.argument<String>("authCookie").orEmpty()
+                        val authToken = call.argument<String>("authToken").orEmpty()
+                        val jobId = CloudGuardTransferService.enqueueDownload(
+                            context = applicationContext,
+                            id = id,
+                            url = url,
+                            fileId = fileId,
+                            isShared = isShared,
+                            name = name,
+                            mimeType = mimeType,
+                            totalSizeHint = totalSizeHint,
+                            authCookie = authCookie,
+                            authToken = authToken
+                        )
+                        result.success(jobId)
+                    }
+
+                    "cancelTransfer" -> {
+                        val jobId = call.argument<String>("jobId").orEmpty()
+                        if (jobId.isNotEmpty()) {
+                            CloudGuardTransferService.cancelJob(applicationContext, jobId)
+                        }
+                        result.success(true)
+                    }
+
+                    "getActiveTransfers" -> {
+                        result.success(CloudGuardTransferService.getActiveSnapshot())
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        if (requestCode == RC_POST_NOTIFICATIONS) {
+            val pending = pendingNotifPermissionResult
+            pendingNotifPermissionResult = null
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            try {
+                pending?.success(granted)
+            } catch (_: Throwable) {
+            }
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    private fun clearStoredAuthPrefs() {
+        try {
+            getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun launchGoogleCredentialPicker(
+        serverClientId: String,
+        filterByAuthorizedAccounts: Boolean,
+        result: MethodChannel.Result
+    ) {
+        val credentialManager = CredentialManager.create(this)
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(filterByAuthorizedAccounts)
+            .setServerClientId(serverClientId)
+            .setAutoSelectEnabled(false)
+            .build()
+
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
+
+        val executor = ContextCompat.getMainExecutor(this)
+        credentialManager.getCredentialAsync(
+            this,
+            request,
+            null,
+            executor,
+            object : CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
+                override fun onResult(response: GetCredentialResponse) {
+                    handleGoogleCredentialResponse(response, result)
+                }
+
+                override fun onError(e: GetCredentialException) {
+                    if (e is NoCredentialException) {
+                        launchExplicitGoogleSignInPicker(
+                            credentialManager = credentialManager,
+                            serverClientId = serverClientId,
+                            result = result
+                        )
+                        return
+                    }
+                    reportGoogleCredentialError(e, result)
+                }
+            }
+        )
+    }
+
+    private fun launchExplicitGoogleSignInPicker(
+        credentialManager: CredentialManager,
+        serverClientId: String,
+        result: MethodChannel.Result
+    ) {
+        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId).build()
+        val fallbackRequest = GetCredentialRequest.Builder()
+            .addCredentialOption(signInOption)
+            .build()
+        credentialManager.getCredentialAsync(
+            this,
+            fallbackRequest,
+            null,
+            ContextCompat.getMainExecutor(this),
+            object : CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
+                override fun onResult(response: GetCredentialResponse) {
+                    handleGoogleCredentialResponse(response, result)
+                }
+
+                override fun onError(e: GetCredentialException) {
+                    reportGoogleCredentialError(e, result)
+                }
+            }
+        )
+    }
+
+    private fun handleGoogleCredentialResponse(
+        response: GetCredentialResponse,
+        result: MethodChannel.Result
+    ) {
+        val credential = response.credential
+        if (credential is CustomCredential &&
+            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+        ) {
+            try {
+                val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
+                result.success(
+                    mapOf(
+                        "idToken" to googleCred.idToken,
+                        "email" to googleCred.id,
+                        "displayName" to (googleCred.displayName ?: ""),
+                        "photoUrl" to (googleCred.profilePictureUri?.toString() ?: "")
+                    )
+                )
+            } catch (parseErr: GoogleIdTokenParsingException) {
+                result.error(
+                    "CONFIGURATION_ERROR",
+                    parseErr.message ?: "Failed to parse Google ID token",
+                    null
+                )
+            }
+        } else {
+            result.error(
+                "CONFIGURATION_ERROR",
+                "Unexpected credential type: ${credential.type}",
+                null
+            )
+        }
+    }
+
+    private fun reportGoogleCredentialError(
+        e: GetCredentialException,
+        result: MethodChannel.Result
+    ) {
+        val code = when (e) {
+            is GetCredentialCancellationException -> "CANCELED"
+            is NoCredentialException -> "NO_CREDENTIAL"
+            is GetCredentialProviderConfigurationException -> "CONFIGURATION_ERROR"
+            else -> "GOOGLE_SIGN_IN_FAILED"
+        }
+        result.error(code, e.message ?: code, null)
+    }
+
+    private fun handleShareIntentIfPresent(intent: Intent?, emitToFlutter: Boolean) {
+        if (intent == null) return
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        if (intent.getBooleanExtra(EXTRA_SHARE_HANDLED, false)) return
+        intent.putExtra(EXTRA_SHARE_HANDLED, true)
+
+        if (!emitToFlutter) {
+            launchedPurelyFromShare = true
+        }
+
+        val streamUris = mutableListOf<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            val singleUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (singleUri != null) {
+                streamUris.add(singleUri)
+            }
+        } else if (action == Intent.ACTION_SEND_MULTIPLE) {
+            val multiUris: ArrayList<Uri>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            }
+            if (multiUris != null) {
+                streamUris.addAll(multiUris)
+            }
+        }
+
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+
+        shareExecutor.execute {
+            val staged = stageSharedPayload(streamUris, sharedText, sharedSubject)
+            if (staged.isEmpty()) return@execute
+
+            var emitted = false
+            if (emitToFlutter && shareChannel != null) {
+                mainHandler.post {
+                    try {
+                        val ch = shareChannel
+                        if (ch != null) {
+                            ch.invokeMethod("onSharedFilesReceived", staged)
+                        } else {
+                            synchronized(pendingShareLock) {
+                                pendingSharedFiles = staged
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        synchronized(pendingShareLock) {
+                            pendingSharedFiles = staged
+                        }
+                    }
+                }
+                emitted = true
+            }
+            if (!emitted) {
+                synchronized(pendingShareLock) {
+                    pendingSharedFiles = staged
+                }
+            }
+        }
+    }
+
+    private fun stageSharedPayload(
+        uris: List<Uri>,
+        sharedText: String,
+        sharedSubject: String
+    ): List<Map<String, Any>> {
+        val stagingDir = File(applicationContext.cacheDir, SHARE_STAGING_DIR).apply {
+            if (!exists()) mkdirs()
+        }
+        // Clean up abandoned staging files older than 12 hours
+        val cutoff = System.currentTimeMillis() - 12L * 60L * 60L * 1000L
+        try {
+            stagingDir.listFiles()?.forEach { f ->
+                if (f.lastModified() < cutoff) {
+                    try { f.deleteRecursively() } catch (_: Throwable) {}
+                }
+            }
+        } catch (_: Throwable) {}
+
+        val out = mutableListOf<Map<String, Any>>()
+
+        if (uris.isNotEmpty()) {
+            for ((index, uri) in uris.withIndex()) {
+                try {
+                    val meta = queryUriMetadata(uri, "shared_file_${index + 1}")
+                    var displayName = meta.first
+                    val mime = meta.second
+                    if (!displayName.contains('.') && mime.contains('/') && mime != "application/octet-stream") {
+                        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+                        if (!ext.isNullOrBlank()) {
+                            displayName = "$displayName.$ext"
+                        }
+                    }
+                    val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                        .ifBlank { "shared_${index + 1}" }
+                    val uid = UUID.randomUUID().toString()
+                    val destFile = File(stagingDir, "${uid}_${safeName}")
+                    var copied = false
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(destFile).use { output ->
+                            input.copyTo(output, 64 * 1024)
+                            output.flush()
+                        }
+                        copied = destFile.exists() && destFile.length() > 0L
+                    }
+                    if (copied) {
+                        out.add(
+                            mapOf(
+                                "id" to uid,
+                                "path" to destFile.absolutePath,
+                                "name" to displayName,
+                                "mimeType" to mime,
+                                "size" to destFile.length()
+                            )
+                        )
+                    } else {
+                        try { destFile.delete() } catch (_: Throwable) {}
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        } else if (sharedText.isNotBlank()) {
+            try {
+                val base = sharedSubject.ifBlank { "Shared note ${System.currentTimeMillis()}" }
+                val cleanBase = base.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(50).trim()
+                    .ifBlank { "Shared_note" }
+                val fileName = if (cleanBase.lowercase().endsWith(".txt")) cleanBase else "$cleanBase.txt"
+                val uid = UUID.randomUUID().toString()
+                val destFile = File(stagingDir, "${uid}_${fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}")
+                destFile.writeText(sharedText, Charsets.UTF_8)
+                if (destFile.exists() && destFile.length() > 0L) {
+                    out.add(
+                        mapOf(
+                            "id" to uid,
+                            "path" to destFile.absolutePath,
+                            "name" to fileName,
+                            "mimeType" to "text/plain",
+                            "size" to destFile.length()
+                        )
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        return out
+    }
+
+    private fun clearShareStagingFiles(paths: List<String>?) {
+        val stagingDir = File(applicationContext.cacheDir, SHARE_STAGING_DIR)
+        try {
+            if (paths == null) {
+                if (stagingDir.exists()) {
+                    stagingDir.listFiles()?.forEach { f ->
+                        try { f.deleteRecursively() } catch (_: Throwable) {}
+                    }
+                }
+            } else {
+                for (p in paths) {
+                    val f = File(p)
+                    if (f.absolutePath.startsWith(stagingDir.absolutePath) && f.exists()) {
+                        try { f.delete() } catch (_: Throwable) {}
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun launchWebViewFileChooser(
+        allowMultiple: Boolean,
+        isDirectory: Boolean,
+        isCaptureEnabled: Boolean,
+        acceptTypes: List<String>,
+        result: MethodChannel.Result
+    ) {
+        pendingFilePickerResult?.let { previous ->
+            pendingFilePickerResult = null
+            try {
+                previous.success(emptyList<Map<String, Any>>())
+            } catch (_: Throwable) {
+            }
+        }
+        cleanupPendingCameraTempFiles(onlyDelete = false)
+
+        pendingFilePickerResult = result
+
+        if (isDirectory) {
+            try {
+                val treeIntent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivityForResult(treeIntent, RC_PICK_WEBVIEW_DIRECTORY)
+            } catch (_: Throwable) {
+                pendingFilePickerResult = null
+                result.success(emptyList<Map<String, Any>>())
+            }
+            return
+        }
+
+        val normalizedMimes = normalizeAcceptMimeTypes(acceptTypes)
+        val hasWildcard = acceptTypes.any { it.trim() == "*/*" }
+
+        val contentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            if (allowMultiple) {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            if (!hasWildcard && normalizedMimes.isNotEmpty()) {
+                putExtra(Intent.EXTRA_MIME_TYPES, normalizedMimes.toTypedArray())
+            }
+        }
+
+        val initialIntents = mutableListOf<Intent>()
+        val cameraDir = File(applicationContext.cacheDir, "camera_tmp").apply {
+            if (!exists()) mkdirs()
+        }
+        cleanupStaleCameraDirFiles(cameraDir)
+        val authority = "${packageName}.fileprovider"
+
+        val allowsImage = normalizedMimes.isEmpty() ||
+            normalizedMimes.any { it.startsWith("image/") }
+        val allowsVideo = normalizedMimes.isEmpty() ||
+            normalizedMimes.any { it.startsWith("video/") }
+
+        if (allowsImage) {
+            try {
+                val imgFile = File(cameraDir, "capture_${System.currentTimeMillis()}.jpg")
+                val imgUri = FileProvider.getUriForFile(this, authority, imgFile)
+                val imgIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                    putExtra(MediaStore.EXTRA_OUTPUT, imgUri)
+                    clipData = ClipData.newRawUri("", imgUri)
+                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                if (imgIntent.resolveActivity(packageManager) != null) {
+                    pendingCameraImageFile = imgFile
+                    pendingCameraImageUri = imgUri
+                    initialIntents.add(imgIntent)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        if (allowsVideo) {
+            try {
+                val vidFile = File(cameraDir, "capture_${System.currentTimeMillis()}.mp4")
+                val vidUri = FileProvider.getUriForFile(this, authority, vidFile)
+                val vidIntent = Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
+                    putExtra(MediaStore.EXTRA_OUTPUT, vidUri)
+                    clipData = ClipData.newRawUri("", vidUri)
+                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                if (vidIntent.resolveActivity(packageManager) != null) {
+                    pendingCameraVideoFile = vidFile
+                    pendingCameraVideoUri = vidUri
+                    initialIntents.add(vidIntent)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        try {
+            if (isCaptureEnabled && initialIntents.size == 1) {
+                startActivityForResult(initialIntents[0], RC_PICK_WEBVIEW_FILES)
+                return
+            }
+            val chooserIntent = Intent.createChooser(contentIntent, "Select files")
+            if (initialIntents.isNotEmpty()) {
+                chooserIntent.putExtra(
+                    Intent.EXTRA_INITIAL_INTENTS,
+                    initialIntents.toTypedArray()
+                )
+            }
+            startActivityForResult(chooserIntent, RC_PICK_WEBVIEW_FILES)
+        } catch (_: Throwable) {
+            cleanupPendingCameraTempFiles(onlyDelete = true)
+            pendingFilePickerResult = null
+            result.success(emptyList<Map<String, Any>>())
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == RC_PICK_WEBVIEW_FILES) {
+            val pending = pendingFilePickerResult
+            pendingFilePickerResult = null
+            val camImgFile = pendingCameraImageFile
+            val camImgUri = pendingCameraImageUri
+            val camVidFile = pendingCameraVideoFile
+            val camVidUri = pendingCameraVideoUri
+            pendingCameraImageFile = null
+            pendingCameraImageUri = null
+            pendingCameraVideoFile = null
+            pendingCameraVideoUri = null
+
+            if (pending == null) {
+                super.onActivityResult(requestCode, resultCode, data)
+                return
+            }
+
+            if (resultCode != Activity.RESULT_OK) {
+                try { camImgFile?.delete() } catch (_: Throwable) {}
+                try { camVidFile?.delete() } catch (_: Throwable) {}
+                pending.success(emptyList<Map<String, Any>>())
+                return
+            }
+
+            val uris = LinkedHashSet<Uri>()
+            val clipData = data?.clipData
+            if (clipData != null && clipData.itemCount > 0) {
+                for (i in 0 until clipData.itemCount) {
+                    clipData.getItemAt(i)?.uri?.let { uris.add(it) }
+                }
+            } else {
+                data?.data?.let { uris.add(it) }
+            }
+
+            if (uris.isEmpty()) {
+                if (camImgFile != null && camImgFile.exists() && camImgFile.length() > 0L && camImgUri != null) {
+                    uris.add(camImgUri)
+                } else if (camVidFile != null && camVidFile.exists() && camVidFile.length() > 0L && camVidUri != null) {
+                    uris.add(camVidUri)
+                }
+            }
+
+            if (camImgUri == null || !uris.contains(camImgUri)) {
+                try { camImgFile?.delete() } catch (_: Throwable) {}
+            }
+            if (camVidUri == null || !uris.contains(camVidUri)) {
+                try { camVidFile?.delete() } catch (_: Throwable) {}
+            }
+
+            if (uris.isEmpty()) {
+                pending.success(emptyList<Map<String, Any>>())
+                return
+            }
+
+            val grantFlags = data?.flags ?: 0
+            bgExecutor.execute {
+                val items = uris.mapIndexed { idx, uri ->
+                    if ((grantFlags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
+                        try {
+                            contentResolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    val meta = queryUriMetadata(uri, "file_$idx")
+                    mapOf(
+                        "uri" to uri.toString(),
+                        "name" to meta.first,
+                        "mimeType" to meta.second,
+                        "size" to meta.third,
+                        "relativePath" to ""
+                    )
+                }
+                mainHandler.post {
+                    pending.success(items)
+                }
+            }
+            return
+        }
+
+        if (requestCode == RC_PICK_WEBVIEW_DIRECTORY) {
+            val pending = pendingFilePickerResult
+            pendingFilePickerResult = null
+            if (pending == null) {
+                super.onActivityResult(requestCode, resultCode, data)
+                return
+            }
+            val treeUri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (treeUri == null) {
+                pending.success(emptyList<Map<String, Any>>())
+                return
+            }
+            bgExecutor.execute {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Throwable) {
+                }
+                val collected = collectTreeDocuments(treeUri)
+                mainHandler.post {
+                    pending.success(collected)
+                }
+            }
+            return
+        }
+
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun normalizeAcceptMimeTypes(acceptTypes: List<String>): List<String> {
+        if (acceptTypes.isEmpty()) return emptyList()
+        val out = LinkedHashSet<String>()
+        val mimeMap = MimeTypeMap.getSingleton()
+        for (raw in acceptTypes) {
+            for (part in raw.split(',')) {
+                val trimmed = part.trim().lowercase()
+                if (trimmed.isEmpty() || trimmed == "*/*" || trimmed == "*") continue
+                if (trimmed.startsWith('.')) {
+                    val ext = trimmed.substring(1)
+                    val resolved = when (ext) {
+                        "heic" -> "image/heic"
+                        "heif" -> "image/heif"
+                        "webp" -> "image/webp"
+                        "mkv" -> "video/x-matroska"
+                        else -> mimeMap.getMimeTypeFromExtension(ext)
+                    }
+                    if (!resolved.isNullOrBlank()) out.add(resolved)
+                } else if (trimmed.contains('/')) {
+                    out.add(trimmed)
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    private fun queryUriMetadata(uri: Uri, fallbackName: String): Triple<String, String, Long> {
+        var displayName = ""
+        var fileSize = 0L
+        try {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        displayName = cursor.getString(nameIdx)?.trim().orEmpty()
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        fileSize = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        if (displayName.isEmpty()) {
+            displayName = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+        }
+        if (displayName.isEmpty()) {
+            displayName = fallbackName
+        }
+        val resolverMime = try {
+            contentResolver.getType(uri)?.trim().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        val resolvedMime = if (resolverMime.isNotEmpty() && resolverMime != "application/octet-stream") {
+            resolverMime
+        } else {
+            resolveMimeType(displayName, resolverMime.ifEmpty { null })
+        }
+        return Triple(displayName, resolvedMime, fileSize)
+    }
+
+    private fun collectTreeDocuments(treeUri: Uri): List<Map<String, Any>> {
+        val results = mutableListOf<Map<String, Any>>()
+        val rootDocId = try {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        } catch (_: Throwable) {
+            return results
+        }
+        val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+        val rootName = queryUriMetadata(rootDocUri, "Folder").first.ifEmpty { "Folder" }
+
+        val queue = ArrayDeque<Pair<String, String>>()
+        queue.add(rootDocId to rootName)
+
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE
+        )
+
+        while (queue.isNotEmpty() && results.size < 5000) {
+            val (parentDocId, currentRelDir) = queue.removeFirst()
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            try {
+                contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    while (cursor.moveToNext() && results.size < 5000) {
+                        val docId = if (idIdx >= 0) cursor.getString(idIdx) else null
+                        val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                        if (docId.isNullOrBlank() || name.isNullOrBlank()) continue
+                        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+                        val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                        val relPath = "$currentRelDir/$name"
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            queue.add(docId to relPath)
+                        } else {
+                            val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            val effectiveMime = resolveMimeType(name, mime.ifEmpty { null })
+                            results.add(
+                                mapOf(
+                                    "uri" to fileUri.toString(),
+                                    "name" to name,
+                                    "mimeType" to effectiveMime,
+                                    "size" to size,
+                                    "relativePath" to relPath
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return results
+    }
+
+    private fun cleanupPendingCameraTempFiles(onlyDelete: Boolean) {
+        if (onlyDelete) {
+            try { pendingCameraImageFile?.delete() } catch (_: Throwable) {}
+            try { pendingCameraVideoFile?.delete() } catch (_: Throwable) {}
+        }
+        pendingCameraImageFile = null
+        pendingCameraImageUri = null
+        pendingCameraVideoFile = null
+        pendingCameraVideoUri = null
+    }
+
+    private fun cleanupStaleCameraDirFiles(cameraDir: File) {
+        val cutoff = System.currentTimeMillis() - 2L * 60L * 60L * 1000L
+        try {
+            cameraDir.listFiles()?.forEach { file ->
+                if (file.lastModified() < cutoff) {
+                    try { file.delete() } catch (_: Throwable) {}
+                }
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     private fun saveFileToCloudGuardDownloads(
@@ -717,6 +1852,109 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * Launches external UPI PSP apps or `intent://` deep links from Cashfree checkout.
+     */
+    private fun launchUpiIntent(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase()
+
+        if (lower.startsWith("intent://")) {
+            return try {
+                val intent = Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    startActivity(intent)
+                    true
+                } catch (_: ActivityNotFoundException) {
+                    val fallbackUrl = intent.getStringExtra("browser_fallback_url")?.trim()
+                    if (!fallbackUrl.isNullOrEmpty()) {
+                        try {
+                            val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(fallbackIntent)
+                            true
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        val isUpiScheme = lower.startsWith("upi://") ||
+            lower.startsWith("tez://") ||
+            lower.startsWith("gpay://") ||
+            lower.startsWith("phonepe://") ||
+            lower.startsWith("paytmmp://") ||
+            lower.startsWith("bhim://") ||
+            lower.startsWith("credpay://") ||
+            lower.startsWith("navi://")
+        if (!isUpiScheme) return false
+
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Opens Cashfree hosted checkout in Chrome Custom Tabs so all UPI PSP apps work cleanly.
+     */
+    private fun openCashfreeCustomTab(url: String, orderId: String?): Boolean {
+        return try {
+            pendingCashfreeOrderId = orderId?.trim()?.takeIf { it.isNotEmpty() }
+            pendingCashfreePaused = false
+            pendingCashfreeLaunchedAtMs = SystemClock.elapsedRealtime()
+
+            val colorParams = CustomTabColorSchemeParams.Builder()
+                .setToolbarColor(Color.parseColor("#4F2B93"))
+                .build()
+            val customTabsIntent = CustomTabsIntent.Builder()
+                .setDefaultColorSchemeParams(colorParams)
+                .setShowTitle(true)
+                .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+                .build()
+
+            val uri = Uri.parse(url)
+            val chromeProbe = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage("com.android.chrome")
+            }
+            if (chromeProbe.resolveActivity(packageManager) != null) {
+                customTabsIntent.intent.setPackage("com.android.chrome")
+            }
+            customTabsIntent.launchUrl(this, uri)
+            true
+        } catch (_: Throwable) {
+            try {
+                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(fallback)
+                true
+            } catch (_: Throwable) {
+                pendingCashfreeOrderId = null
+                pendingCashfreePaused = false
+                pendingCashfreeLaunchedAtMs = 0L
+                false
+            }
+        }
+    }
+
     private fun printActiveWebView(jobName: String): Boolean {
         val webView = findWebView(window?.decorView) ?: return false
         val printManager = getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return false
@@ -739,10 +1977,36 @@ class MainActivity : FlutterActivity() {
         if (view is WebView) {
             val id = System.identityHashCode(view)
             if (configuredWebViewIds.add(id)) {
+                view.settings.domStorageEnabled = true
+                view.settings.databaseEnabled = true
+                view.settings.javaScriptEnabled = true
+                view.settings.javaScriptCanOpenWindowsAutomatically = true
                 view.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 view.settings.setSupportZoom(false)
                 view.settings.builtInZoomControls = false
                 view.settings.displayZoomControls = false
+                val ua = view.settings.userAgentString
+                if (!ua.isNullOrEmpty() &&
+                    (ua.contains("; wv", ignoreCase = true) || ua.contains("Version/", ignoreCase = true))
+                ) {
+                    val stripped = ua
+                        .replace(Regex(""";\s*wv\b""", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("""\bVersion/\d+(?:\.\d+)*\s*""", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("""\s{2,}"""), " ")
+                        .trim()
+                    view.settings.userAgentString =
+                        if (stripped.isNotEmpty() && !stripped.contains("; wv", ignoreCase = true)) {
+                            stripped
+                        } else {
+                            MOBILE_BROWSER_UA
+                        }
+                }
+                try {
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(view, true)
+                } catch (_: Throwable) {
+                }
             }
             return
         }
@@ -954,21 +2218,29 @@ class MainActivity : FlutterActivity() {
         val inFile = File(inputPath)
         if (!inFile.exists()) return null
 
-        val bitmap: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val source = ImageDecoder.createSource(inFile)
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val width = info.size.width
-                val height = info.size.height
-                val longest = max(width, height)
-                if (longest > MAX_LIGHTBOX_EDGE && longest > 0) {
-                    val scale = MAX_LIGHTBOX_EDGE.toFloat() / longest.toFloat()
-                    val targetW = max(1, (width * scale).roundToInt())
-                    val targetH = max(1, (height * scale).roundToInt())
-                    decoder.setTargetSize(targetW, targetH)
+        var bitmap: Bitmap? = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            bitmap = try {
+                val source = ImageDecoder.createSource(inFile)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val width = info.size.width
+                    val height = info.size.height
+                    val longest = max(width, height)
+                    if (longest > MAX_LIGHTBOX_EDGE && longest > 0) {
+                        val scale = MAX_LIGHTBOX_EDGE.toFloat() / longest.toFloat()
+                        val targetW = max(1, (width * scale).roundToInt())
+                        val targetH = max(1, (height * scale).roundToInt())
+                        decoder.setTargetSize(targetW, targetH)
+                    }
                 }
+            } catch (t: Throwable) {
+                Log.w("CloudGuardImg", "ImageDecoder HEIC fallback to BitmapFactory: ${t.message}")
+                null
             }
-        } else {
+        }
+
+        if (bitmap == null) {
             val boundsOpts = BitmapFactory.Options().apply {
                 inJustDecodeBounds = true
             }
@@ -987,11 +2259,12 @@ class MainActivity : FlutterActivity() {
             }
             val decoded = BitmapFactory.decodeFile(inFile.absolutePath, decodeOpts)
                 ?: return null
-            val scaled = scaleBitmapProportionally(decoded, MAX_LIGHTBOX_EDGE)
-            if (scaled !== decoded) {
-                decoded.recycle()
+            val oriented = applyExifOrientation(inFile.absolutePath, decoded)
+            val scaled = scaleBitmapProportionally(oriented, MAX_LIGHTBOX_EDGE)
+            if (scaled !== oriented) {
+                oriented.recycle()
             }
-            scaled
+            bitmap = scaled
         }
 
         return try {
@@ -1007,6 +2280,13 @@ class MainActivity : FlutterActivity() {
                 bitmap.recycle()
             }
         }
+    }
+
+    private fun normalizeImageCacheToken(raw: String): String {
+        val cleaned = raw.trim()
+            .removePrefix("heic_")
+            .removePrefix("img_")
+        return sanitizeCacheToken(cleaned)
     }
 
     private fun sanitizeCacheToken(raw: String): String {
@@ -1064,49 +2344,73 @@ class MainActivity : FlutterActivity() {
         }
 
         val outJpg = File(mediaDir, destFileName)
-        val tempJpg = File.createTempFile("heic_out_", ".jpg.tmp", mediaDir)
+        val decodeLock = heicDecodeLocks.getOrPut(destFileName) { Any() }
 
-        return try {
-            if (outJpg.exists() && outJpg.length() > 0L) {
+        synchronized(decodeLock) {
+            var tempJpg: File? = null
+            return try {
+                if (!mediaDir.exists()) {
+                    mediaDir.mkdirs()
+                }
+                if (outJpg.exists()) {
+                    if (isValidRasterImageFile(outJpg)) {
+                        outJpg.setLastModified(System.currentTimeMillis())
+                        return mapOf(
+                            "jpegPath" to outJpg.absolutePath,
+                            "byteLength" to outJpg.length().toInt()
+                        )
+                    } else {
+                        outJpg.delete()
+                    }
+                }
+
+                if (!tmpHeic.exists() || tmpHeic.length() <= 0L) {
+                    throw java.io.FileNotFoundException("Temp HEIC chunk file missing or empty")
+                }
+
+                tempJpg = File.createTempFile("heic_out_", ".jpg.tmp", mediaDir)
+                val decodedPath = decodeHeicFileToJpeg(tmpHeic.absolutePath, tempJpg.absolutePath)
+                    ?: throw IllegalStateException("ImageDecoder/BitmapFactory failed to decode HEIC")
+                val decodedFile = File(decodedPath)
+                if (!decodedFile.exists() || decodedFile.length() <= 0L) {
+                    throw IllegalStateException("Decoded JPEG output is empty")
+                }
+
+                enforceUnifiedCacheBudget(extraBytes = decodedFile.length())
+                if (!mediaDir.exists()) {
+                    mediaDir.mkdirs()
+                }
+                if (!outJpg.exists() || !isValidRasterImageFile(outJpg)) {
+                    if (!decodedFile.exists() || decodedFile.length() <= 0L) {
+                        throw IllegalStateException("Decoded JPEG temp output missing before persist")
+                    }
+                    if (!decodedFile.renameTo(outJpg)) {
+                        if (outJpg.exists() && isValidRasterImageFile(outJpg)) {
+                            // Another thread persisted a valid copy cleanly
+                        } else if (decodedFile.exists()) {
+                            decodedFile.copyTo(outJpg, overwrite = true)
+                        } else {
+                            throw IllegalStateException("Decoded JPEG temp output vanished during persist")
+                        }
+                    }
+                }
+
+                if (!outJpg.exists() || outJpg.length() <= 0L) {
+                    throw IllegalStateException("Failed to persist cached JPEG")
+                }
+
                 outJpg.setLastModified(System.currentTimeMillis())
-                return mapOf(
+                enforceUnifiedCacheBudget()
+
+                mapOf(
                     "jpegPath" to outJpg.absolutePath,
                     "byteLength" to outJpg.length().toInt()
                 )
+            } finally {
+                if (tmpHeic.exists()) tmpHeic.delete()
+                if (tempJpg != null && tempJpg.exists()) tempJpg.delete()
+                heicDecodeLocks.remove(destFileName, decodeLock)
             }
-
-            if (!tmpHeic.exists() || tmpHeic.length() <= 0L) {
-                throw java.io.FileNotFoundException("Temp HEIC chunk file missing or empty")
-            }
-
-            val decodedPath = decodeHeicFileToJpeg(tmpHeic.absolutePath, tempJpg.absolutePath)
-                ?: throw IllegalStateException("ImageDecoder/BitmapFactory failed to decode HEIC")
-            val decodedFile = File(decodedPath)
-            if (!decodedFile.exists() || decodedFile.length() <= 0L) {
-                throw IllegalStateException("Decoded JPEG output is empty")
-            }
-
-            enforceUnifiedCacheBudget(extraBytes = decodedFile.length())
-            if (!outJpg.exists() || outJpg.length() <= 0L) {
-                if (!decodedFile.renameTo(outJpg)) {
-                    decodedFile.copyTo(outJpg, overwrite = true)
-                }
-            }
-
-            if (!outJpg.exists() || outJpg.length() <= 0L) {
-                throw IllegalStateException("Failed to persist cached JPEG")
-            }
-
-            outJpg.setLastModified(System.currentTimeMillis())
-            enforceUnifiedCacheBudget()
-
-            mapOf(
-                "jpegPath" to outJpg.absolutePath,
-                "byteLength" to outJpg.length().toInt()
-            )
-        } finally {
-            if (tmpHeic.exists()) tmpHeic.delete()
-            if (tempJpg.exists()) tempJpg.delete()
         }
     }
 
@@ -1158,9 +2462,8 @@ class MainActivity : FlutterActivity() {
         val gb = 1024L * 1024L * 1024L
         val mb = 1024L * 1024L
         var total = when {
-            availableBytes >= 20L * gb -> 1024L * mb // 1.0 GB
-            availableBytes >= 8L * gb -> 512L * mb   // 512 MB
-            else -> 220L * mb                        // 220 MB
+            availableBytes >= 8L * gb -> UNIFIED_CACHE_MAX_BYTES // 300 MB hard ceiling
+            else -> 180L * mb                                    // 180 MB on low free storage
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1180,21 +2483,17 @@ class MainActivity : FlutterActivity() {
         val mediaBytes: Long
         val videoBytes: Long
         when {
-            total >= 1024L * mb -> {
-                mediaBytes = 700L * mb
+            total >= UNIFIED_CACHE_MAX_BYTES -> {
+                mediaBytes = MEDIA_DISK_CACHE_MAX_BYTES
                 videoBytes = EXO_CACHE_MAX_BYTES
             }
-            total >= 512L * mb -> {
-                mediaBytes = 360L * mb
-                videoBytes = 150L * mb
-            }
-            total >= 220L * mb -> {
-                mediaBytes = 150L * mb
-                videoBytes = 70L * mb
+            total >= 180L * mb -> {
+                mediaBytes = 115L * mb
+                videoBytes = 65L * mb
             }
             else -> {
-                mediaBytes = (total * 68L) / 100L
-                videoBytes = (total * 30L) / 100L
+                mediaBytes = (total * 63L) / 100L
+                videoBytes = (total * 37L) / 100L
             }
         }
 
@@ -1235,11 +2534,14 @@ class MainActivity : FlutterActivity() {
         try {
             val dir = getMediaCacheDir()
             val files = dir.listFiles() ?: emptyArray()
+            val staleTmpThresholdMs = System.currentTimeMillis() - (10L * 60L * 1000L)
             for (f in files) {
                 if (!f.isFile) continue
                 val n = f.name
                 if (n.endsWith(".tmp")) {
-                    f.delete()
+                    if (f.lastModified() in 1L until staleTmpThresholdMs) {
+                        f.delete()
+                    }
                 } else if ((n.startsWith("img_") || n.startsWith("thumb_")) && n.endsWith(".jpg")) {
                     if (!isValidRasterImageFile(f)) {
                         Log.w("CloudGuardImg", "Purging corrupt cached image on startup: $n")
@@ -1270,27 +2572,42 @@ class MainActivity : FlutterActivity() {
         }
 
         synchronized(mediaCacheLock) {
-            val dir = getMediaCacheDir()
-            val allFiles = dir.listFiles() ?: return
+            val mediaDir = getMediaCacheDir()
+            val imgProxyDir = File(cacheDir, "cg_img_cache")
+            val dirs = listOf(mediaDir, imgProxyDir)
             val now = System.currentTimeMillis()
             val staleCutoff = now - MAX_CACHE_AGE_MS
+            val stalePartCutoff = now - STALE_PART_AGE_MS
+            val noActiveTransfer = !CloudGuardTransferService.hasActiveTransfers()
             val activeFiles = ArrayList<File>()
             var total = 0L
 
-            for (f in allFiles) {
-                if (!f.isFile) continue
-                if (f.name.endsWith(".tmp")) {
-                    if (now - f.lastModified() > 60L * 60L * 1000L) {
-                        f.delete()
+            for (dir in dirs) {
+                if (!dir.exists() || !dir.isDirectory) continue
+                val allFiles = dir.listFiles() ?: continue
+                for (f in allFiles) {
+                    if (!f.isFile) continue
+                    val name = f.name
+                    if (name.endsWith(".tmp")) {
+                        if (now - f.lastModified() > 60L * 60L * 1000L) {
+                            f.delete()
+                        }
+                        continue
                     }
-                    continue
+                    if (noActiveTransfer &&
+                        (name.endsWith(".part") || name.endsWith(".raw.ct")) &&
+                        f.lastModified() in 1L until stalePartCutoff
+                    ) {
+                        f.delete()
+                        continue
+                    }
+                    if (f.lastModified() in 1L until staleCutoff) {
+                        f.delete()
+                        continue
+                    }
+                    activeFiles.add(f)
+                    total += f.length()
                 }
-                if (f.lastModified() in 1L until staleCutoff) {
-                    f.delete()
-                    continue
-                }
-                activeFiles.add(f)
-                total += f.length()
             }
 
             if (total + extraBytes > effectiveMediaLimit) {
@@ -1306,14 +2623,50 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        // Remove stale .part / temp transfer files > 24h when no active transfer is running
+        if (!CloudGuardTransferService.hasActiveTransfers()) {
+            try {
+                val stalePartCutoff = System.currentTimeMillis() - STALE_PART_AGE_MS
+                val txTmpDir = File(cacheDir, "cg_tx_tmp")
+                if (txTmpDir.exists() && txTmpDir.isDirectory) {
+                    txTmpDir.listFiles()?.forEach { f ->
+                        if (f.isFile && f.lastModified() in 1L until stalePartCutoff) {
+                            f.delete()
+                        }
+                    }
+                }
+                cacheDir.listFiles()?.forEach { f ->
+                    if (f.isFile &&
+                        (f.name.endsWith(".part") || Regex("""^\d{13,}_.+""").matches(f.name)) &&
+                        f.lastModified() in 1L until stalePartCutoff
+                    ) {
+                        f.delete()
+                    }
+                }
+                val downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val legacyDlDir = File(downloadsRoot, "CloudGuard")
+                if (legacyDlDir.exists() && legacyDlDir.isDirectory) {
+                    legacyDlDir.listFiles()?.forEach { f ->
+                        if (f.isFile && f.name.endsWith(".part") && f.lastModified() in 1L until stalePartCutoff) {
+                            f.delete()
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
         try {
             val dir = getMediaCacheDir()
             val files = dir.listFiles() ?: emptyArray()
+            val staleTmpThresholdMs = System.currentTimeMillis() - (10L * 60L * 1000L)
             for (f in files) {
                 if (!f.isFile) continue
                 val n = f.name
                 if (n.endsWith(".tmp")) {
-                    f.delete()
+                    if (f.lastModified() in 1L until staleTmpThresholdMs) {
+                        f.delete()
+                    }
                 } else if ((n.startsWith("img_") || n.startsWith("thumb_")) && n.endsWith(".jpg")) {
                     if (!isValidRasterImageFile(f)) {
                         Log.w("CloudGuardImg", "Purging corrupt cached image on startup: $n")
@@ -1338,13 +2691,19 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun getDiskCachedJpegEntry(fileId: String): Map<String, Any>? {
-        val safeId = sanitizeCacheToken(fileId)
+        val safeId = normalizeImageCacheToken(fileId)
         if (safeId.isBlank()) return null
 
         val dir = getMediaCacheDir()
         var target = File(dir, "img_$safeId.jpg")
-        if ((!target.exists() || target.length() <= 0L) && safeId.startsWith("thumb_")) {
-            val thumbCandidate = File(dir, "$safeId.jpg")
+        if (!target.exists()) {
+            val dupImg = File(dir, "img_img_$safeId.jpg")
+            if (dupImg.exists() && isValidRasterImageFile(dupImg)) {
+                dupImg.renameTo(target)
+            }
+        }
+        if ((!target.exists() || target.length() <= 0L) && fileId.trim().startsWith("thumb_")) {
+            val thumbCandidate = File(dir, "${sanitizeCacheToken(fileId.trim())}.jpg")
             if (thumbCandidate.exists() && thumbCandidate.length() > 0L) {
                 target = thumbCandidate
             }
@@ -1380,7 +2739,7 @@ class MainActivity : FlutterActivity() {
         base64Data: String?,
         transferId: String?
     ): Boolean {
-        val safeId = sanitizeCacheToken(fileId)
+        val safeId = normalizeImageCacheToken(fileId)
         if (safeId.isBlank()) return false
 
         val dir = getMediaCacheDir()
@@ -1459,8 +2818,7 @@ class MainActivity : FlutterActivity() {
 
     private fun saveRawImageBytesToDiskCache(rawFileId: String, bytes: ByteArray): String? {
         if (bytes.isEmpty()) return null
-        val cleanedId = rawFileId.trim().removePrefix("heic_")
-        val safeId = sanitizeCacheToken(cleanedId)
+        val safeId = normalizeImageCacheToken(rawFileId)
         if (safeId.isBlank()) return null
 
         val dir = getMediaCacheDir()
@@ -1514,14 +2872,26 @@ class MainActivity : FlutterActivity() {
         rawSignedUrl: String,
         rawHeaders: Map<*, *>?
     ): String? {
-        val cleanedId = rawFileId.trim().removePrefix("heic_")
-        val safeId = sanitizeCacheToken(
-            if (cleanedId.isNotBlank()) cleanedId else rawSignedUrl.hashCode().toString()
-        )
+        val normalizedId = normalizeImageCacheToken(rawFileId)
+        val safeId = if (normalizedId.isNotBlank()) normalizedId else sanitizeCacheToken(rawSignedUrl.hashCode().toString())
         if (safeId.isBlank()) return null
 
         val dir = getMediaCacheDir()
         val outFile = File(dir, "img_$safeId.jpg")
+        if (!outFile.exists()) {
+            for (legacyName in listOf("img_img_$safeId.jpg", "img_heic_$safeId.jpg")) {
+                val legacyFile = File(dir, legacyName)
+                if (legacyFile.exists()) {
+                    if (isValidRasterImageFile(legacyFile)) {
+                        if (legacyFile.renameTo(outFile) && isValidRasterImageFile(outFile)) {
+                            break
+                        }
+                    } else {
+                        legacyFile.delete()
+                    }
+                }
+            }
+        }
         if (outFile.exists()) {
             if (isValidRasterImageFile(outFile)) {
                 outFile.setLastModified(System.currentTimeMillis())

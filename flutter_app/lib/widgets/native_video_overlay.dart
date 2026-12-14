@@ -698,6 +698,7 @@ class NativeMediaItem {
     this.mimeType = '',
     this.size = 0,
     this.thumbnailUrl = '',
+    this.thumbnailExpiresAtMs = 0,
     this.accessUrl = '',
     this.isShared = false,
   });
@@ -708,21 +709,35 @@ class NativeMediaItem {
   final String mimeType;
   final int size;
   final String thumbnailUrl;
+  final int thumbnailExpiresAtMs;
   final String accessUrl;
   final bool isShared;
+
+  bool get hasFreshThumbnailUrl =>
+      thumbnailUrl.isNotEmpty &&
+      (thumbnailExpiresAtMs == 0 ||
+          DateTime.now().millisecondsSinceEpoch < thumbnailExpiresAtMs);
 
   factory NativeMediaItem.fromJson(Map<String, dynamic> map) {
     final rawSize = map['size'];
     final parsedSize = rawSize is num
         ? rawSize.toInt()
         : int.tryParse(rawSize?.toString() ?? '') ?? 0;
+    final rawThumbExp = map['thumbnailExpiresAt'];
+    final thumbUrl = (map['thumbnailUrl'] ?? '').toString();
+    final int thumbExpMs = rawThumbExp is num
+        ? rawThumbExp.toInt()
+        : (thumbUrl.isNotEmpty
+            ? DateTime.now().millisecondsSinceEpoch + 240 * 1000
+            : 0);
     return NativeMediaItem(
       id: (map['id'] ?? map['_id'] ?? '').toString(),
       name: (map['name'] ?? map['originalName'] ?? 'Media').toString(),
       isVideo: map['isVideo'] == true,
       mimeType: (map['mimeType'] ?? '').toString(),
       size: parsedSize,
-      thumbnailUrl: (map['thumbnailUrl'] ?? '').toString(),
+      thumbnailUrl: thumbUrl,
+      thumbnailExpiresAtMs: thumbExpMs,
       accessUrl: (map['accessUrl'] ?? '').toString(),
       isShared: map['isShared'] == true,
     );
@@ -842,8 +857,31 @@ class _NativeMediaGalleryOverlayState extends State<NativeMediaGalleryOverlay> {
       final candidate = _items[idx];
       if (candidate.isVideo || candidate.id.isEmpty) continue;
       if (!_prewarmedIds.add(candidate.id)) continue;
-      unawaited(widget.resolveImageFile(candidate));
+      unawaited(_prewarmAndPrecachePhoto(candidate, highPriority: offset.abs() == 1));
     }
+  }
+
+  Future<void> _prewarmAndPrecachePhoto(
+    NativeMediaItem candidate, {
+    required bool highPriority,
+  }) async {
+    try {
+      final resolvedPath = await widget.resolveImageFile(candidate);
+      if (!mounted || !highPriority || resolvedPath == null || resolvedPath.isEmpty) {
+        return;
+      }
+      final file = File(resolvedPath);
+      if (!await file.exists() || await file.length() <= 64) return;
+      if (!mounted) return;
+      final mq = MediaQuery.maybeOf(context);
+      final targetWidth = mq != null
+          ? (mq.size.width * mq.devicePixelRatio).round().clamp(1080, 2048)
+          : 1440;
+      await precacheImage(
+        ResizeImage.resizeIfNeeded(targetWidth, null, FileImage(file)),
+        context,
+      );
+    } catch (_) {}
   }
 
   void _onPageChanged(int nextIndex) {
@@ -1227,6 +1265,12 @@ class _GalleryPhotoPage extends StatefulWidget {
 class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
     with SingleTickerProviderStateMixin {
   static const Color _emerald = Color(0xFF10B981);
+  static const int _thumbCacheWidth = 640;
+  static const Map<String, String> _publicThumbHeaders = <String, String>{
+    'User-Agent':
+        'Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+    'Referer': 'https://cloudguard.site/',
+  };
 
   final TransformationController _transformCtrl = TransformationController();
   late final AnimationController _zoomAnimCtrl;
@@ -1260,8 +1304,13 @@ class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
     unawaited(_loadFullImage());
     if (_fullImageFile == null &&
         _thumbFile == null &&
-        widget.item.thumbnailUrl.isNotEmpty) {
-      unawaited(_loadThumbHeaders());
+        widget.item.hasFreshThumbnailUrl) {
+      final thumbUri = Uri.tryParse(widget.item.thumbnailUrl);
+      if (thumbUri != null && !thumbUri.host.toLowerCase().endsWith('cloudguard.site')) {
+        _thumbHeaders = _publicThumbHeaders;
+      } else {
+        unawaited(_loadThumbHeaders());
+      }
     }
   }
 
@@ -1503,11 +1552,14 @@ class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
     Widget content;
     final hasLoadedAnyFull =
         _fullImageFile != null || _memoryBytes != null || _networkUrl != null;
+    final mq = MediaQuery.of(context);
+    final fullCacheWidth = (mq.size.width * mq.devicePixelRatio).round().clamp(1080, 2048);
 
     if (_fullImageFile != null) {
       final activeFile = _fullImageFile!;
       content = Image.file(
         activeFile,
+        cacheWidth: fullCacheWidth,
         fit: BoxFit.contain,
         gaplessPlayback: true,
         width: double.infinity,
@@ -1539,6 +1591,7 @@ class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
             return Image.network(
               _networkUrl!,
               headers: _networkHeaders,
+              cacheWidth: fullCacheWidth,
               fit: BoxFit.contain,
               gaplessPlayback: true,
               width: double.infinity,
@@ -1557,6 +1610,7 @@ class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
     } else if (_memoryBytes != null) {
       content = Image.memory(
         _memoryBytes!,
+        cacheWidth: fullCacheWidth,
         fit: BoxFit.contain,
         gaplessPlayback: true,
         width: double.infinity,
@@ -1572,6 +1626,7 @@ class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
       content = Image.network(
         _networkUrl!,
         headers: _networkHeaders,
+        cacheWidth: fullCacheWidth,
         fit: BoxFit.contain,
         gaplessPlayback: true,
         width: double.infinity,
@@ -1598,6 +1653,7 @@ class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
         final badThumb = _thumbFile!;
         placeholder = Image.file(
           badThumb,
+          cacheWidth: _thumbCacheWidth,
           fit: BoxFit.contain,
           gaplessPlayback: true,
           width: double.infinity,
@@ -1607,10 +1663,11 @@ class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
             return const SizedBox.shrink();
           },
         );
-      } else if (widget.item.thumbnailUrl.isNotEmpty && _thumbHeaders != null) {
+      } else if (widget.item.hasFreshThumbnailUrl && _thumbHeaders != null) {
         placeholder = Image.network(
           widget.item.thumbnailUrl,
           headers: _thumbHeaders,
+          cacheWidth: _thumbCacheWidth,
           fit: BoxFit.contain,
           gaplessPlayback: true,
           width: double.infinity,

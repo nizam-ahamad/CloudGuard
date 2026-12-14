@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_displaymode/flutter_displaymode.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,7 +11,11 @@ import 'package:share_plus/share_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
+import 'services/background_transfer_service.dart';
+import 'services/google_auth_service.dart';
+import 'services/share_upload_service.dart';
 import 'widgets/native_video_overlay.dart';
+import 'widgets/share_upload_sheet.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -63,6 +66,26 @@ class _PickedFileEntry {
   final String? mimeType;
 }
 
+class _CachedGalleryAccess {
+  const _CachedGalleryAccess({
+    required this.payload,
+    required this.expiresAtMs,
+  });
+
+  final Map<String, dynamic> payload;
+  final int expiresAtMs;
+}
+
+class _FastScrollSection {
+  const _FastScrollSection({
+    required this.frac,
+    required this.label,
+  });
+
+  final double frac;
+  final String label;
+}
+
 class CloudGuardWebShell extends StatefulWidget {
   const CloudGuardWebShell({super.key});
 
@@ -78,6 +101,14 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       MethodChannel('site.cloudguard/native_thumb');
   static const MethodChannel _downloadsChannel =
       MethodChannel('site.cloudguard/downloads');
+  static const MethodChannel _shareChannel =
+      MethodChannel('site.cloudguard.cloudguard_mobile/share');
+  static const MethodChannel _googleAuthChannel =
+      MethodChannel('site.cloudguard.cloudguard_mobile/google_auth');
+  static const MethodChannel _transfersChannel =
+      MethodChannel('site.cloudguard.cloudguard_mobile/transfers');
+  static const EventChannel _transferEventsChannel =
+      EventChannel('site.cloudguard.cloudguard_mobile/transfer_events');
 
   /// Standard Chrome mobile User-Agent (without `; wv`) so Google Sign-In,
   /// Cloudflare Turnstile, and Cashfree checkout work natively.
@@ -134,7 +165,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         appStyle.textContent = [
           'html, body { overscroll-behavior-y: none; touch-action: pan-x pan-y; -webkit-tap-highlight-color: transparent; }',
           'button, a, nav, header, [role="button"], .select-none { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }',
-          'input, textarea, [contenteditable="true"] { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }'
+          'input, textarea, [contenteditable="true"] { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }',
+          '.cf-turnstile, iframe[src*="challenges.cloudflare.com"] { visibility: visible !important; opacity: 1 !important; pointer-events: auto !important; min-height: 65px !important; display: block !important; }'
         ].join('\n');
         targetHead.appendChild(appStyle);
       }
@@ -2314,6 +2346,11 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     }
   };
 
+  function normalizeHeicCacheKey(rawKey) {
+    if (!rawKey) return '';
+    return String(rawKey).trim().replace(/^(?:heic_|img_)+/, '');
+  }
+
   function decodeHeicBufferWithNative(rawBuffer, explicitCacheKey, bypassPassthrough) {
     var uint8;
     if (rawBuffer instanceof Uint8Array) {
@@ -2335,7 +2372,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       }
     }
 
-    var cacheKey = explicitCacheKey ? String(explicitCacheKey) : computeHeicBufferSignature(uint8);
+    var cacheKey = explicitCacheKey ? normalizeHeicCacheKey(explicitCacheKey) : computeHeicBufferSignature(uint8);
+    if (!cacheKey) cacheKey = computeHeicBufferSignature(uint8);
     if (heicWorkerBlobCache.has(cacheKey)) {
       return Promise.resolve(heicWorkerBlobCache.get(cacheKey));
     }
@@ -2411,7 +2449,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       return Promise.reject(new Error('Invalid image buffer'));
     }
 
-    var resolvedKey = cacheKey ? String(cacheKey) : computeHeicBufferSignature(uint8);
+    var resolvedKey = cacheKey ? normalizeHeicCacheKey(cacheKey) : computeHeicBufferSignature(uint8);
+    if (!resolvedKey) resolvedKey = computeHeicBufferSignature(uint8);
     if (heicBlobUrlCache.has(resolvedKey)) {
       return Promise.resolve(heicBlobUrlCache.get(resolvedKey));
     }
@@ -2489,7 +2528,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
               ? new Uint8Array(msg.buffer)
               : new Uint8Array(msg.buffer.buffer, msg.buffer.byteOffset, msg.buffer.byteLength);
 
-            decodeHeicBufferWithNative(rawCopy).then(function(jpegBlob) {
+            var workerCacheKey = msg.fileId ? String(msg.fileId) : (msg.cacheKey ? String(msg.cacheKey) : undefined);
+            decodeHeicBufferWithNative(rawCopy, workerCacheKey).then(function(jpegBlob) {
               deliverWorkerResult(selfWorker, {
                 id: taskId,
                 success: true,
@@ -3087,7 +3127,10 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
   // --- 3a. Persistent 25-Min Signed-URL Cache + Native Disk Cache Bridge + Sliding-Window Prefetch ---
   var SIGNED_URL_STORAGE_KEY = 'cg_signed_url_cache_v1';
   var SIGNED_URL_TTL_MS = 25 * 60 * 1000;
+  var SIGNED_URL_EXPIRY_BUFFER_MS = 60 * 1000;
+  var THUMBNAIL_URL_TTL_MS = 240 * 1000; // <= 240s safety margin for 300s backend-signed thumbnailUrls
   var signedUrlMemCache = new Map();
+  var inFlightSignedAccessFetches = new Map();
   var signedUrlPersistTimer = null;
   var diskCachePending = new Map();
   var diskCacheBlobInFlight = new Map();
@@ -3104,7 +3147,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       for (var i = 0; i < keys.length; i++) {
         var k = keys[i];
         var v = obj[k];
-        if (v && v.expiresAt > now && (v.accessUrl || v.url)) {
+        if (v && v.expiresAt > now + SIGNED_URL_EXPIRY_BUFFER_MS && (v.accessUrl || v.url)) {
           signedUrlMemCache.set(k, v);
           if (v.accessUrl) signedUrlToFileIdMap.set(v.accessUrl, k);
           if (v.url) signedUrlToFileIdMap.set(v.url, k);
@@ -3142,7 +3185,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     if (!fileId) return null;
     var k = String(fileId);
     var entry = signedUrlMemCache.get(k);
-    if (entry && entry.expiresAt > Date.now() && (entry.accessUrl || entry.url)) {
+    if (entry && entry.expiresAt > Date.now() + SIGNED_URL_EXPIRY_BUFFER_MS && (entry.accessUrl || entry.url)) {
       return entry;
     }
     if (entry) signedUrlMemCache.delete(k);
@@ -3158,16 +3201,29 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     var fileObj = payloadObj.file && typeof payloadObj.file === 'object' ? payloadObj.file : null;
     var fName = (fileObj && (fileObj.originalName || fileObj.name)) || payloadObj.originalName || payloadObj.name || '';
     var fMime = (fileObj && (fileObj.mimeType || fileObj.mimetype)) || payloadObj.mimeType || payloadObj.mimetype || '';
+    var now = Date.now();
+    var resolvedExpiry = now + SIGNED_URL_TTL_MS;
+    if (payloadObj.expiresAt) {
+      var parsedExp = Date.parse(payloadObj.expiresAt);
+      if (!isNaN(parsedExp) && parsedExp > now + SIGNED_URL_EXPIRY_BUFFER_MS) {
+        resolvedExpiry = Math.min(resolvedExpiry, parsedExp);
+      }
+    } else if (typeof payloadObj.expiresIn === 'number' && payloadObj.expiresIn > 120) {
+      resolvedExpiry = Math.min(resolvedExpiry, now + payloadObj.expiresIn * 1000);
+    }
+    var resolvedThumbUrl = payloadObj.thumbnailUrl || (fileObj && fileObj.thumbnailUrl) || '';
     var record = {
       accessUrl: accessUrl,
       url: payloadObj.url || accessUrl,
       downloadUrl: downloadUrl,
+      thumbnailUrl: resolvedThumbUrl,
+      thumbnailExpiresAt: resolvedThumbUrl ? (now + THUMBNAIL_URL_TTL_MS) : 0,
       fileName: fName,
       mimeType: fMime,
       isVideo: isVideoMediaInfo(fName, fMime),
       isShared: Boolean(isSharedReq),
       rawPayload: payloadObj,
-      expiresAt: Date.now() + SIGNED_URL_TTL_MS
+      expiresAt: resolvedExpiry
     };
     signedUrlMemCache.set(key, record);
     if (accessUrl) signedUrlToFileIdMap.set(accessUrl, key);
@@ -3371,6 +3427,14 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     return /\.(mp4|mov|webm|mkv|avi|m4v|3gp)$/i.test(String(name || '').trim());
   }
 
+  function getFreshThumbnailUrl(entry) {
+    if (!entry || !entry.thumbnailUrl) return '';
+    if (entry.thumbnailExpiresAt && Date.now() >= entry.thumbnailExpiresAt) {
+      return '';
+    }
+    return entry.thumbnailUrl;
+  }
+
   function registerFileEntry(rawItem, isSharedFlag) {
     try {
       if (!rawItem || typeof rawItem !== 'object') return null;
@@ -3378,13 +3442,21 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       if (!id) return null;
       var name = String(rawItem.originalName || rawItem.name || '');
       var prev = window.__cgFileRegistry.byId.get(String(id)) || {};
+      var now = Date.now();
+      var incomingThumb = rawItem.thumbnailUrl || rawItem.thumbnail || '';
+      var prevFreshThumb = getFreshThumbnailUrl(prev);
+      var finalThumb = incomingThumb || prevFreshThumb || '';
+      var finalThumbExp = incomingThumb
+        ? (now + THUMBNAIL_URL_TTL_MS)
+        : (prevFreshThumb ? (prev.thumbnailExpiresAt || (now + THUMBNAIL_URL_TTL_MS)) : 0);
       var entry = {
         _id: String(id),
         name: name || prev.name || '',
         originalName: String(rawItem.originalName || prev.originalName || name || ''),
         mimeType: String(rawItem.mimeType || rawItem.mimetype || prev.mimeType || ''),
         size: Number(rawItem.size !== undefined ? rawItem.size : (prev.size || 0)),
-        thumbnailUrl: rawItem.thumbnailUrl || rawItem.thumbnail || prev.thumbnailUrl || '',
+        thumbnailUrl: finalThumb,
+        thumbnailExpiresAt: finalThumbExp,
         accessUrl: rawItem.accessUrl || rawItem.url || prev.accessUrl || '',
         isShared: isSharedFlag !== undefined ? Boolean(isSharedFlag) : Boolean(rawItem.isShared || prev.isShared),
         isMalicious: Boolean(rawItem.isMalicious || rawItem.status === 'Malicious' || rawItem.status === 'malware' || rawItem.securityStatus === 'threat_purged')
@@ -3502,6 +3574,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         for (var pIdx = 0; pIdx < rawFiles.length; pIdx++) {
           var rf = rawFiles[pIdx];
           if (!rf || !(rf._id || rf.id)) continue;
+          var thumbStr = rf.thumbnailUrl || rf.thumbnail || '';
           window.__cgPhotosList.push({
             _id: String(rf._id || rf.id),
             id: String(rf._id || rf.id),
@@ -3509,7 +3582,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
             originalName: String(rf.originalName || rf.name || ''),
             mimeType: String(rf.mimeType || rf.mimetype || ''),
             size: Number(rf.size || 0),
-            thumbnailUrl: rf.thumbnailUrl || rf.thumbnail || '',
+            thumbnailUrl: thumbStr,
+            thumbnailExpiresAt: thumbStr ? (Date.now() + THUMBNAIL_URL_TTL_MS) : 0,
             createdAt: rf.createdAt || rf.uploadedAt || ''
           });
         }
@@ -3715,6 +3789,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
   var idlePrewarmScheduleTimer = null;
 
   function isIdlePrewarmAllowed() {
+    if (window.__cgFastScrubbing) return false;
     if (isUserInteracting) return false;
     if (Date.now() < idlePrewarmPausedUntil) return false;
     if (document.getElementById('cg-fullscreen-media-lightbox')) return false;
@@ -3791,6 +3866,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       for (var k = firstVisibleIdx; k <= endIdx; k++) {
         var it = items[k];
         if (!it || !it._id || it.isVideo || it.isMalicious) continue;
+        // Skip background full-res download + CloudGuardHeic chunked decode when grid item already has a valid lightweight thumbnailUrl
+        if (getFreshThumbnailUrl(it)) continue;
         var idKey = String(it._id);
         if (idlePrewarmCompletedIds.has(idKey) ||
             idlePrewarmQueuedIds.has(idKey) ||
@@ -3968,7 +4045,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           name: pName,
           mimeType: pMime,
           size: Number((regP && regP.size) || pi.size || 0),
-          thumbnailUrl: (regP && regP.thumbnailUrl) || pi.thumbnailUrl || cardThumb || '',
+          thumbnailUrl: getFreshThumbnailUrl(regP) || getFreshThumbnailUrl(pi) || cardThumb || '',
+          thumbnailExpiresAt: (regP && regP.thumbnailExpiresAt) || pi.thumbnailExpiresAt || 0,
           isShared: false,
           isVideo: isVideoMediaInfo(pName, pMime),
           isMalicious: regP ? Boolean(regP.isMalicious) : false,
@@ -3998,7 +4076,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         name: d.name,
         mimeType: mime,
         size: reg ? reg.size : 0,
-        thumbnailUrl: (reg && reg.thumbnailUrl) || domThumb || '',
+        thumbnailUrl: getFreshThumbnailUrl(reg) || domThumb || '',
+        thumbnailExpiresAt: (reg && reg.thumbnailExpiresAt) || 0,
         isShared: isSharedItem,
         isVideo: isVideoMediaInfo(d.name, mime),
         isMalicious: reg ? Boolean(reg.isMalicious) : false,
@@ -4087,10 +4166,14 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
 
   function fetchSignedAccessForId(fileId, isShared, forceRefresh) {
     var k = String(fileId || '');
+    var flightKey = k + ':' + (isShared ? '1' : '0');
     if (!forceRefresh) {
       var cachedSigned = getCachedSignedAccess(k);
       if (cachedSigned && cachedSigned.rawPayload) {
         return Promise.resolve(cachedSigned.rawPayload);
+      }
+      if (inFlightSignedAccessFetches.has(flightKey)) {
+        return inFlightSignedAccessFetches.get(flightKey);
       }
     } else {
       signedUrlMemCache.delete(k);
@@ -4100,16 +4183,22 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     var accessEndpoint = isShared
       ? (lastApiOrigin + '/api/shares/file/' + encodeURIComponent(k) + '/access')
       : (lastApiOrigin + '/api/files/' + encodeURIComponent(k) + '/access');
-    return fetchFn.call(window, accessEndpoint, {
+    var reqPromise = fetchFn.call(window, accessEndpoint, {
       credentials: 'include',
       headers: authHeader ? { Authorization: authHeader } : {}
     }).then(function(resp) {
       if (!resp || !resp.ok) throw new Error('HTTP ' + (resp ? resp.status : 'ERR'));
       return resp.json();
     }).then(function(data) {
+      inFlightSignedAccessFetches.delete(flightKey);
       saveSignedAccessCache(k, data, isShared);
       return data;
+    }, function(err) {
+      inFlightSignedAccessFetches.delete(flightKey);
+      throw err;
     });
+    inFlightSignedAccessFetches.set(flightKey, reqPromise);
+    return reqPromise;
   }
 
   window.__cgLoadAndCacheFullImage = function(item, forceRefresh) {
@@ -4140,7 +4229,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           return vidEntry;
         }
 
-        var nativeImgKey = 'img_' + fileId;
+        var nativeImgKey = fileId;
 
         return fetchSignedMediaResponse(signedUrl, fetchFn, 15000).then(function(mediaResp) {
           var contentType = (mediaResp.headers && mediaResp.headers.get && mediaResp.headers.get('content-type')) || '';
@@ -4691,7 +4780,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           isVideo: Boolean(it.isVideo),
           mimeType: String(it.mimeType || ''),
           size: Number(it.size || 0) || 0,
-          thumbnailUrl: String(it.thumbnailUrl || ''),
+          thumbnailUrl: String(getFreshThumbnailUrl(it) || ''),
+          thumbnailExpiresAt: Number(it.thumbnailExpiresAt || 0) || 0,
           accessUrl: String(it.accessUrl || ''),
           isShared: Boolean(it.isShared)
         });
@@ -5209,7 +5299,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         var resolvedDlUrl = (data && (data.downloadUrl || '')) || '';
         var resolvedThumb = (data && (data.thumbnailUrl || (data.file && data.file.thumbnailUrl))) || (reg && reg.thumbnailUrl) || '';
         var needsFallback = !resolvedUrl || !/^https?:\/\//i.test(resolvedUrl);
-        var dlPromise = (needsFallback || !resolvedDlUrl) ? resolveDownloadFallbackUrl() : Promise.resolve(resolvedDlUrl);
+        var dlPromise = needsFallback ? resolveDownloadFallbackUrl() : Promise.resolve(resolvedDlUrl);
         return dlPromise.then(function(fallbackUrl) {
           var finalDownloadUrl = resolvedDlUrl || fallbackUrl || '';
           var finalAccessUrl = (!needsFallback ? resolvedUrl : '') || finalDownloadUrl || resolvedUrl || '';
@@ -5480,19 +5570,16 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
 
     function fmtBytes(bytes) {
       var n = Number(bytes || 0);
-      if (!n || n <= 0) return '0 B';
-      var units = ['B', 'KB', 'MB', 'GB'];
+      if (!n || n === 0) return '0 B';
+      var units = ['B', 'KB', 'MB', 'GB', 'TB'];
       var i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
-      return (n / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
+      return parseFloat((n / Math.pow(1024, i)).toFixed(1)) + ' ' + units[i];
     }
 
     function fmtSpeed(bps) {
       var n = Number(bps || 0);
       if (!n || n <= 0) return '';
-      if (n < 1024) return Math.round(n) + ' B/s';
-      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB/s';
-      var mb = n / (1024 * 1024);
-      return (mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)) + ' MB/s';
+      return fmtBytes(n) + '/s';
     }
 
     function ensureStyleTag() {
@@ -5526,16 +5613,19 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
             '    <polyline points="7 10 12 15 17 10"></polyline>',
             '    <line x1="12" y1="15" x2="12" y2="3"></line>',
             '  </svg>',
-            '  <span id="cg-hdr-dl-badge" class="hidden absolute -top-1.5 -right-1.5 px-1.5 min-w-[20px] h-5 flex items-center justify-center rounded-full bg-blue-600 text-white text-[10px] font-bold shadow-sm"></span>',
+            '  <span id="cg-hdr-dl-badge" class="hidden"></span>',
             '</button>',
-            '<div id="cg-hdr-dl-tray" class="hidden fixed top-16 left-3 right-3 sm:left-auto sm:right-4 sm:w-88 md:w-96 p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-2xl z-50">',
-            '  <div class="flex items-center justify-between mb-3 pb-2 border-b border-neutral-100 dark:border-neutral-800">',
-            '    <span id="cg-hdr-dl-title" class="text-sm font-semibold text-neutral-900 dark:text-neutral-100 flex items-center gap-2">Downloads</span>',
-            '    <button id="cg-hdr-dl-close" type="button" class="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 p-1 rounded-md" aria-label="Close downloads tray">',
-            '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="w-4 h-4"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>',
+            '<div id="cg-hdr-dl-tray" class="hidden fixed left-3 right-3 top-16 sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-2.5 sm:w-88 md:w-96 p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-2xl z-50 select-none max-h-[85vh] flex flex-col">',
+            '  <div class="flex items-center justify-between pb-3 border-b border-neutral-100 dark:border-neutral-800 shrink-0">',
+            '    <div class="flex items-center gap-2">',
+            '      <h3 class="text-xs font-bold uppercase tracking-wider text-neutral-800 dark:text-neutral-200">Downloads</h3>',
+            '      <span id="cg-hdr-dl-active-pill" class="hidden px-1.5 py-0.5 text-[10px] font-semibold bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 rounded-full border border-blue-200 dark:border-blue-800/60"></span>',
+            '    </div>',
+            '    <button id="cg-hdr-dl-close" type="button" class="p-1 rounded-md text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors" title="Close" aria-label="Close">',
+            '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>',
             '    </button>',
             '  </div>',
-            '  <div id="cg-hdr-dl-body" class="space-y-2.5 max-h-72 overflow-y-auto pr-1"></div>',
+            '  <div id="cg-hdr-dl-body" class="overflow-y-auto overflow-x-hidden flex-1 py-2 divide-y divide-neutral-100 dark:divide-neutral-800/60"></div>',
             '</div>'
           ].join('');
 
@@ -5543,6 +5633,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
 
           var btn = wrap.querySelector('#cg-hdr-dl-btn');
           var closeBtn = wrap.querySelector('#cg-hdr-dl-close');
+          var trayNode = wrap.querySelector('#cg-hdr-dl-tray');
+          trayNode.addEventListener('click', function(e) { e.stopPropagation(); });
           btn.addEventListener('click', function(e) {
             e.stopPropagation();
             dlState.isOpen = !dlState.isOpen;
@@ -5615,7 +5707,6 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       }
       wrap.style.display = 'inline-block';
 
-      // Suppress duplicate React HeaderDownloadButton while native tracker is active
       var reactDlBtns = document.querySelectorAll('header button[title="View downloads"]:not(#cg-hdr-dl-btn)');
       for (var r = 0; r < reactDlBtns.length; r++) {
         if (reactDlBtns[r].parentNode) {
@@ -5626,23 +5717,22 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       var iconEl = wrap.querySelector('#cg-hdr-dl-icon');
       var badgeEl = wrap.querySelector('#cg-hdr-dl-badge');
       var trayEl = wrap.querySelector('#cg-hdr-dl-tray');
-      var titleEl = wrap.querySelector('#cg-hdr-dl-title');
+      var activePillEl = wrap.querySelector('#cg-hdr-dl-active-pill');
       var bodyEl = wrap.querySelector('#cg-hdr-dl-body');
       var btnEl = wrap.querySelector('#cg-hdr-dl-btn');
 
       if (hasActive) {
         iconEl.classList.add('animate-bounce');
-        var totalPct = 0;
-        for (var a = 0; a < activeList.length; a++) {
-          totalPct += Number(activeList[a].percent || 0);
-        }
-        var avgPct = Math.round(totalPct / activeList.length);
-        badgeEl.className = 'absolute -top-1.5 -right-1.5 px-1.5 min-w-[20px] h-5 flex items-center justify-center rounded-full bg-blue-600 text-white text-[10px] font-bold shadow-sm';
-        badgeEl.textContent = activeList.length > 1 ? String(activeList.length) : (avgPct + '%');
+        var leadPct = Math.max(0, Math.min(100, Math.round(Number(activeList[0].percent || 0))));
+        badgeEl.className = 'absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-blue-600 text-[10px] font-bold text-white shadow-sm';
+        badgeEl.textContent = activeList.length > 1 ? String(activeList.length) : (leadPct + '%');
+        activePillEl.className = 'px-1.5 py-0.5 text-[10px] font-semibold bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 rounded-full border border-blue-200 dark:border-blue-800/60';
+        activePillEl.textContent = activeList.length + ' active';
       } else {
         iconEl.classList.remove('animate-bounce');
-        badgeEl.className = 'absolute -top-1.5 -right-1.5 w-4 h-4 flex items-center justify-center rounded-full bg-emerald-600 text-white text-[9px] font-bold shadow-sm';
+        badgeEl.className = 'absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-600 text-[10px] font-bold text-white shadow-sm';
         badgeEl.textContent = '✓';
+        activePillEl.className = 'hidden';
       }
 
       if (Date.now() < dlState.pulseUntil) {
@@ -5657,8 +5747,6 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         trayEl.classList.add('hidden');
         return;
       }
-
-      titleEl.textContent = hasActive ? ('Downloading (' + activeList.length + ')') : 'Downloads';
 
       var html = '';
       var activeCtrls = window.__cgActiveDownloadControllers = window.__cgActiveDownloadControllers || {};
@@ -5688,66 +5776,68 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         } catch (e) {}
       };
 
-      for (var i = 0; i < activeList.length; i++) {
-        var dl = activeList[i];
-        var pct = Math.max(0, Math.min(100, Math.round(Number(dl.percent || 0))));
-        var speedText = fmtSpeed(dl.speedBps || 0);
-        var metaText;
-        if (dl.total && dl.total > 0) {
-          metaText = fmtBytes(dl.loaded) + ' / ' + fmtBytes(dl.total) + (speedText ? (' • ' + speedText) : '');
-        } else {
-          metaText = speedText || (dl.size && dl.size > 0 ? fmtBytes(dl.size) : 'Saving to CloudGuard...');
+      if (hasActive) {
+        html += '<div class="space-y-3 pb-2">';
+        for (var i = 0; i < activeList.length; i++) {
+          var dl = activeList[i];
+          var pct = Math.max(0, Math.min(100, Math.round(Number(dl.percent || 0))));
+          var speedText = fmtSpeed(dl.speedBps || 0);
+          var loadedStr = fmtBytes(dl.loaded || 0);
+          var totalStr = fmtBytes(dl.total || dl.size || 0);
+          var progressSummary = (dl.total && dl.total > 0)
+            ? (loadedStr + ' / ' + totalStr + ' (' + pct + '%)')
+            : 'Downloading...';
+
+          html += '<div class="p-2.5 rounded-xl bg-neutral-50/80 dark:bg-neutral-800/50 border border-neutral-100 dark:border-neutral-800 transition-all">' +
+            '  <div class="flex items-start justify-between gap-2.5 mb-1.5">' +
+            '    <div class="min-w-0 flex-1">' +
+            '      <p class="text-xs font-semibold text-neutral-900 dark:text-white truncate" title="' + escapeHtmlText(dl.name) + '">' + escapeHtmlText(dl.name) + '</p>' +
+            '      <p class="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 flex items-center gap-1.5">' +
+            (speedText ? ('<span class="font-mono text-blue-600 dark:text-blue-400 font-medium">' + escapeHtmlText(speedText) + '</span><span class="opacity-40">•</span>') : '') +
+            '        <span>' + escapeHtmlText(progressSummary) + '</span>' +
+            '      </p>' +
+            '    </div>' +
+            '    <button type="button" data-cg-dl-cancel="' + escapeHtmlText(dl.id) + '" class="p-1 rounded-md text-neutral-400 hover:text-rose-500 hover:bg-neutral-200/60 dark:hover:bg-neutral-700/60 transition-colors cursor-pointer shrink-0" title="Cancel download">' +
+            '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>' +
+            '    </button>' +
+            '  </div>' +
+            '  <div class="w-full bg-neutral-200 dark:bg-neutral-700 rounded-full h-1.5 overflow-hidden">' +
+            '    <div class="bg-blue-600 dark:bg-blue-500 h-full transition-all duration-150 rounded-full" style="width: ' + pct + '%"></div>' +
+            '  </div>' +
+            '</div>';
         }
-        var rightStatusHtml = speedText
-          ? ('  <span class="px-1.5 py-0.5 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20 font-semibold tabular-nums text-[10px]">' + escapeHtmlText(speedText) + '</span>')
-          : '  <span class="text-blue-600 dark:text-blue-400 font-medium">Downloading</span>';
-        html += '<div class="text-xs">' +
-          '<div class="flex items-center justify-between gap-2 mb-1">' +
-          '  <span class="truncate font-medium text-neutral-800 dark:text-neutral-200">' + escapeHtmlText(dl.name) + '</span>' +
-          '  <div class="flex items-center gap-1.5 shrink-0">' +
-          '    <span class="font-semibold text-blue-600 dark:text-blue-400 tabular-nums">' + pct + '%</span>' +
-          '    <button type="button" data-cg-dl-cancel="' + escapeHtmlText(dl.id) + '" aria-label="Cancel download" title="Cancel download" style="min-width:28px;min-height:28px;" class="inline-flex items-center justify-center rounded-md text-neutral-400 hover:text-red-500 hover:bg-neutral-100 dark:hover:bg-neutral-800 active:scale-95 transition-colors cursor-pointer">' +
-          '      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="w-3.5 h-3.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>' +
-          '    </button>' +
-          '  </div>' +
-          '</div>' +
-          '<div class="w-full h-1.5 bg-neutral-200 dark:bg-neutral-800 rounded-full overflow-hidden mb-1">' +
-          '  <div class="h-full bg-blue-600 transition-all duration-200 ease-out" style="width:' + pct + '%"></div>' +
-          '</div>' +
-          '<div class="flex items-center justify-between text-[11px] text-neutral-500 dark:text-neutral-400 gap-2">' +
-          '  <span class="truncate">' + escapeHtmlText(metaText) + '</span>' +
-          rightStatusHtml +
-          '</div>' +
-          '</div>';
+        html += '</div>';
       }
 
       if (hasHistory) {
-        if (hasActive) {
-          html += '<div class="pt-2 border-t border-neutral-100 dark:border-neutral-800"></div>';
-        }
-        html += '<div class="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-neutral-400 dark:text-neutral-500 mb-1">' +
-          '<span>Completed</span>' +
-          '<button id="cg-hdr-dl-clear" type="button" class="text-[11px] font-medium text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200 capitalize">Clear</button>' +
-          '</div>';
+        html += '<div class="pt-2">' +
+          '  <div class="flex items-center justify-between py-1 mb-1.5">' +
+          '    <span class="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">Recent</span>' +
+          '    <button id="cg-hdr-dl-clear" type="button" class="text-[11px] text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 transition-colors cursor-pointer">Clear</button>' +
+          '  </div>' +
+          '  <div class="space-y-1.5">';
         for (var h = 0; h < historyList.length; h++) {
           var item = historyList[h];
           var isErr = item.status === 'failed';
           var isCancelled = item.status === 'cancelled';
-          var badgeHtml = isCancelled
-            ? 'bg-neutral-500/15 text-neutral-500 dark:text-neutral-400 border border-neutral-500/20">Cancelled'
+          var statusDotClass = isCancelled
+            ? 'bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
             : (isErr
-                ? 'bg-red-500/10 text-red-500 border border-red-500/20">Failed'
-                : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">Saved');
-          html += '<div class="flex items-center justify-between gap-2 py-1 text-xs">' +
-            '<div class="min-w-0 flex-1">' +
-            '  <div class="truncate font-medium text-neutral-800 dark:text-neutral-200">' + escapeHtmlText(item.name) + '</div>' +
-            '  <div class="text-[11px] text-neutral-400">' + escapeHtmlText(item.size > 0 ? fmtBytes(item.size) : (isCancelled ? 'Cancelled' : 'Saved')) + '</div>' +
-            '</div>' +
-            '<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ' +
-            badgeHtml +
-            '</span>' +
+                ? 'bg-red-100 dark:bg-red-950 text-red-600 dark:text-red-400'
+                : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400');
+          var statusSymbol = isCancelled || isErr ? '✕' : '✓';
+          var rightLabel = isCancelled
+            ? 'Cancelled'
+            : (isErr ? 'Failed' : (item.size > 0 ? fmtBytes(item.size) : 'Completed'));
+          html += '<div class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors">' +
+            '  <div class="flex items-center gap-2 min-w-0 flex-1">' +
+            '    <span class="flex h-4 w-4 items-center justify-center rounded-full ' + statusDotClass + ' text-[10px] shrink-0 font-bold">' + statusSymbol + '</span>' +
+            '    <span class="truncate text-neutral-700 dark:text-neutral-300 text-[11px]" title="' + escapeHtmlText(item.name) + '">' + escapeHtmlText(item.name) + '</span>' +
+            '  </div>' +
+            '  <span class="text-[10px] text-neutral-400 dark:text-neutral-500 shrink-0">' + escapeHtmlText(rightLabel) + '</span>' +
             '</div>';
         }
+        html += '  </div></div>';
       }
 
       bodyEl.innerHTML = html;
@@ -5759,6 +5849,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           if (targetId && typeof window.__cgCancelHeaderDownload === 'function') {
             window.__cgCancelHeaderDownload(targetId);
           }
+          dlState.isOpen = false;
+          renderHeaderDownload();
         });
       }
       var clearBtn = bodyEl.querySelector('#cg-hdr-dl-clear');
@@ -5832,7 +5924,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           var nextHist = [
             { id: id, name: fallbackName, size: fallbackSize, status: status, completedAt: now }
           ];
-          for (var i = 0; i < dlState.history.length && nextHist.length < 20; i++) {
+          for (var i = 0; i < dlState.history.length && nextHist.length < 10; i++) {
             if (dlState.history[i].id !== id) nextHist.push(dlState.history[i]);
           }
           dlState.history = nextHist;
@@ -5852,6 +5944,467 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       });
       if (document.body) {
         hdrObserver.observe(document.body, { childList: true, subtree: true });
+      }
+    } catch (e) {}
+  })();
+
+  // --- 3b-ii. Exact 1:1 Mirror of HeaderUploadButton from UploadContext.jsx ---
+  (function installHeaderUploadTracker() {
+    if (window.__cgHeaderUploadInstalled) return;
+    window.__cgHeaderUploadInstalled = true;
+
+    var upState = window.__cgHeaderUploadState = {
+      itemsById: Object.create(null),
+      order: [],
+      isOpen: false,
+      outsideBound: false
+    };
+
+    function fmtBytes(bytes) {
+      var n = Number(bytes || 0);
+      if (!n || n <= 0) return '0 B';
+      var k = 1024;
+      var sizes = ['B', 'KB', 'MB', 'GB'];
+      var i = Math.min(Math.floor(Math.log(n) / Math.log(k)), sizes.length - 1);
+      return (n / Math.pow(k, i)).toFixed(i === 0 ? 0 : 1) + ' ' + sizes[i];
+    }
+
+    function fmtSpeed(bps) {
+      var n = Number(bps || 0);
+      if (!n || n < 1024) return '';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB/s';
+      var mb = n / (1024 * 1024);
+      return (mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)) + ' MB/s';
+    }
+
+    function fmtEta(seconds) {
+      if (typeof seconds !== 'number' || seconds <= 0 || !isFinite(seconds)) {
+        return 'Estimating time...';
+      }
+      var s = Math.round(seconds);
+      if (s < 60) return '~' + s + 's left';
+      if (s < 3600) {
+        var mins = Math.floor(s / 60);
+        var remSec = s % 60;
+        return remSec > 0 ? ('~' + mins + 'm ' + remSec + 's left') : ('~' + mins + 'm left');
+      }
+      var hours = Math.floor(s / 3600);
+      var remMins = Math.floor((s % 3600) / 60);
+      return remMins > 0 ? ('~' + hours + 'h ' + remMins + 'm left') : ('~' + hours + 'h left');
+    }
+
+    function escHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, function(ch) {
+        return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+      });
+    }
+
+    function isTerminalUploadStatus(st) {
+      return st === 'completed' || st === 'clean' || st === 'unverified' ||
+        st === 'malicious' || st === 'threat_purged' || st === 'error' ||
+        st === 'failed' || st === 'canceled' || st === 'cancelled';
+    }
+
+    function ensureUpWrapMounted() {
+      try {
+        var dlWrap = document.getElementById('cg-header-download-wrap');
+        var themeBtn = document.querySelector('header button[aria-label="Toggle theme"], button[aria-label="Toggle theme"]');
+        var anchorEl = (dlWrap && dlWrap.parentNode) ? dlWrap : themeBtn;
+        if (!anchorEl || !anchorEl.parentNode) return null;
+
+        var wrap = document.getElementById('cg-header-upload-wrap');
+        if (!wrap) {
+          wrap = document.createElement('div');
+          wrap.id = 'cg-header-upload-wrap';
+          wrap.className = 'relative inline-block';
+          wrap.style.display = 'none';
+          wrap.innerHTML = [
+            '<button id="cg-hdr-up-btn" type="button" title="View upload queue" class="relative p-2 rounded-lg bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer">',
+            '  <svg id="cg-hdr-up-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-5 h-5">',
+            '    <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path>',
+            '    <path d="M12 12v9"></path>',
+            '    <path d="m16 16-4-4-4 4"></path>',
+            '  </svg>',
+            '  <span id="cg-hdr-up-badge" class="hidden"></span>',
+            '</button>',
+            '<div id="cg-hdr-up-tray" class="hidden fixed left-4 right-4 sm:left-auto sm:right-0 top-16 sm:top-full sm:mt-2.5 w-[calc(100vw-2rem)] sm:w-96 max-h-[75vh] flex flex-col rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-neutral-900 dark:text-white shadow-2xl z-50 select-none overflow-hidden">',
+            '  <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/40">',
+            '    <div class="min-w-0 truncate">',
+            '      <span id="cg-hdr-up-title" class="font-semibold text-sm"></span>',
+            '      <span id="cg-hdr-up-speed" class="hidden ml-2 text-neutral-500 dark:text-neutral-400 text-xs"></span>',
+            '    </div>',
+            '    <div class="flex items-center gap-2 shrink-0">',
+            '      <button id="cg-hdr-up-action" type="button" class="hidden"></button>',
+            '      <button id="cg-hdr-up-close" type="button" title="Close" class="p-1 rounded-md text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 transition-colors cursor-pointer">',
+            '        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>',
+            '      </button>',
+            '    </div>',
+            '  </div>',
+            '  <div id="cg-hdr-up-batch" class="hidden px-4 py-2.5 bg-neutral-50/70 dark:bg-neutral-800/40 border-b border-neutral-100 dark:border-neutral-800"></div>',
+            '  <div id="cg-hdr-up-body" class="overflow-y-auto p-2 space-y-1.5 divide-y divide-neutral-100 dark:divide-neutral-800/60 max-h-80"></div>',
+            '  <div id="cg-hdr-up-limit-banner" class="hidden px-4 py-2 text-center text-[11px] text-neutral-400 dark:text-neutral-500 border-t border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/50"></div>',
+            '</div>'
+          ].join('');
+
+          anchorEl.parentNode.insertBefore(wrap, anchorEl);
+
+          wrap.querySelector('#cg-hdr-up-tray').addEventListener('click', function(e) { e.stopPropagation(); });
+          wrap.querySelector('#cg-hdr-up-btn').addEventListener('click', function(e) {
+            e.stopPropagation();
+            upState.isOpen = !upState.isOpen;
+            if (upState.isOpen) {
+              window.dispatchEvent(new CustomEvent('cloudguard:upload-tray-opened'));
+            }
+            renderHeaderUpload();
+          });
+          wrap.querySelector('#cg-hdr-up-close').addEventListener('click', function(e) {
+            e.stopPropagation();
+            upState.isOpen = false;
+            renderHeaderUpload();
+          });
+          wrap.querySelector('#cg-hdr-up-action').addEventListener('click', function(e) {
+            e.stopPropagation();
+            var mode = this.getAttribute('data-action-mode');
+            if (mode === 'cancel-all') {
+              for (var k = 0; k < upState.order.length; k++) {
+                var id = upState.order[k];
+                var it = upState.itemsById[id];
+                if (it && !isTerminalUploadStatus(it.status)) {
+                  if (window.CloudGuardUploadCancel) {
+                    window.CloudGuardUploadCancel.postMessage(JSON.stringify({ jobId: id }));
+                  }
+                  it.status = 'canceled';
+                }
+              }
+            } else {
+              upState.order = [];
+              upState.itemsById = Object.create(null);
+            }
+            renderHeaderUpload();
+          });
+        } else if (wrap.nextSibling !== anchorEl || wrap.parentNode !== anchorEl.parentNode) {
+          anchorEl.parentNode.insertBefore(wrap, anchorEl);
+        }
+
+        if (!upState.outsideBound) {
+          upState.outsideBound = true;
+          document.addEventListener('pointerdown', function(ev) {
+            if (!upState.isOpen) return;
+            var curWrap = document.getElementById('cg-header-upload-wrap');
+            if (curWrap && !curWrap.contains(ev.target)) {
+              upState.isOpen = false;
+              renderHeaderUpload();
+            }
+          });
+          window.addEventListener('cloudguard:download-tray-opened', function() {
+            if (upState.isOpen) {
+              upState.isOpen = false;
+              renderHeaderUpload();
+            }
+          });
+          window.addEventListener('cloudguard:close-all-trays', function() {
+            if (upState.isOpen) {
+              upState.isOpen = false;
+              renderHeaderUpload();
+            }
+          });
+        }
+        return wrap;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function renderHeaderUpload() {
+      var wrap = ensureUpWrapMounted();
+      if (!wrap) return;
+
+      var allItems = [];
+      for (var i = 0; i < upState.order.length; i++) {
+        var item = upState.itemsById[upState.order[i]];
+        if (item) allItems.push(item);
+      }
+
+      var totalCount = allItems.length;
+      if (totalCount === 0) {
+        wrap.style.display = 'none';
+        upState.isOpen = false;
+        return;
+      }
+      wrap.style.display = 'inline-block';
+
+      var reactUpBtns = document.querySelectorAll('header button[title="View upload queue"]:not(#cg-hdr-up-btn)');
+      for (var r = 0; r < reactUpBtns.length; r++) {
+        if (reactUpBtns[r].parentNode && !reactUpBtns[r].closest('#cg-header-upload-wrap')) {
+          reactUpBtns[r].parentNode.style.display = 'none';
+        }
+      }
+
+      var totalBytes = 0;
+      var uploadedBytes = 0;
+      var completedCount = 0;
+      var purgedCount = 0;
+      var errorCount = 0;
+      var activeCount = 0;
+      var leadSpeedBps = 0;
+
+      for (var j = 0; j < totalCount; j++) {
+        var it = allItems[j];
+        var sz = it.total > 0 ? it.total : (it.size || 0);
+        totalBytes += sz;
+        if (isTerminalUploadStatus(it.status)) {
+          uploadedBytes += sz;
+          if (it.status === 'completed' || it.status === 'clean' || it.status === 'unverified') {
+            completedCount++;
+          } else if (it.status === 'malicious' || it.status === 'threat_purged') {
+            purgedCount++;
+          } else if (it.status !== 'canceled' && it.status !== 'cancelled') {
+            errorCount++;
+          }
+        } else {
+          activeCount++;
+          uploadedBytes += Math.min(sz, Math.max(0, it.loaded || 0));
+          if (!leadSpeedBps && it.speedBps > 0) {
+            leadSpeedBps = it.speedBps;
+          }
+        }
+      }
+
+      var finishedCount = completedCount + purgedCount + errorCount;
+      var rawPct = totalBytes > 0
+        ? (uploadedBytes / totalBytes) * 100
+        : (totalCount > 0 ? (finishedCount / totalCount) * 100 : 0);
+      var pctDisplay = (rawPct > 0 && rawPct < 10) ? rawPct.toFixed(1) : Math.min(100, Math.round(rawPct));
+      var isWorking = activeCount > 0;
+
+      var iconEl = wrap.querySelector('#cg-hdr-up-icon');
+      var badgeEl = wrap.querySelector('#cg-hdr-up-badge');
+      var trayEl = wrap.querySelector('#cg-hdr-up-tray');
+      var titleEl = wrap.querySelector('#cg-hdr-up-title');
+      var speedEl = wrap.querySelector('#cg-hdr-up-speed');
+      var actionBtnEl = wrap.querySelector('#cg-hdr-up-action');
+      var batchEl = wrap.querySelector('#cg-hdr-up-batch');
+      var bodyEl = wrap.querySelector('#cg-hdr-up-body');
+      var limitEl = wrap.querySelector('#cg-hdr-up-limit-banner');
+
+      if (isWorking) {
+        iconEl.setAttribute('class', 'w-5 h-5 animate-pulse text-blue-500');
+        badgeEl.className = 'absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-blue-600 text-[10px] font-bold text-white shadow-sm';
+        badgeEl.textContent = String(activeCount);
+      } else {
+        iconEl.setAttribute('class', 'w-5 h-5');
+        badgeEl.className = 'hidden';
+      }
+
+      if (upState.isOpen) {
+        trayEl.classList.remove('hidden');
+      } else {
+        trayEl.classList.add('hidden');
+        return;
+      }
+
+      if (isWorking) {
+        titleEl.textContent = 'Uploading (' + activeCount.toLocaleString() + ' left)';
+      } else if (errorCount > 0 && completedCount === 0) {
+        titleEl.textContent = errorCount === 1 ? 'Upload Failed' : (errorCount.toLocaleString() + ' Uploads Failed');
+      } else if (errorCount > 0 && completedCount > 0) {
+        titleEl.textContent = completedCount.toLocaleString() + ' Uploaded, ' + errorCount.toLocaleString() + ' Failed';
+      } else {
+        titleEl.textContent = 'Uploads Complete';
+      }
+
+      var speedStr = fmtSpeed(leadSpeedBps);
+      if (isWorking && speedStr) {
+        speedEl.textContent = speedStr;
+        speedEl.classList.remove('hidden');
+      } else {
+        speedEl.classList.add('hidden');
+      }
+
+      if (isWorking) {
+        actionBtnEl.setAttribute('data-action-mode', 'cancel-all');
+        actionBtnEl.className = 'px-2.5 py-1 rounded-lg text-[11px] font-semibold text-red-600 dark:text-red-400 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 transition-colors cursor-pointer';
+        actionBtnEl.textContent = 'Cancel all';
+      } else {
+        actionBtnEl.setAttribute('data-action-mode', 'clear-all');
+        actionBtnEl.className = 'text-[11px] font-medium text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300 transition-colors cursor-pointer';
+        actionBtnEl.textContent = 'Clear all';
+      }
+
+      if (totalCount > 1) {
+        var remainingBytes = Math.max(0, totalBytes - uploadedBytes);
+        var etaText = (isWorking && leadSpeedBps > 1024 && remainingBytes > 0)
+          ? fmtEta(remainingBytes / leadSpeedBps)
+          : '';
+        batchEl.classList.remove('hidden');
+        batchEl.innerHTML =
+          '<div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] tabular-nums mb-1.5 font-medium">' +
+          '  <span class="text-neutral-700 dark:text-neutral-300">' + finishedCount.toLocaleString() + ' / ' + totalCount.toLocaleString() + ' files (' + pctDisplay + '%)</span>' +
+          (etaText ? ('<span class="text-neutral-500 dark:text-neutral-400 font-medium whitespace-nowrap">' + escHtml(etaText) + '</span>') : '') +
+          '</div>' +
+          '<div class="w-full bg-neutral-200 dark:bg-neutral-700 h-1.5 rounded-full overflow-hidden">' +
+          '  <div class="h-full bg-blue-600 dark:bg-blue-500 transition-all duration-200" style="width: ' + Math.min(100, Math.max(0, rawPct)) + '%"></div>' +
+          '</div>';
+      } else {
+        batchEl.classList.add('hidden');
+      }
+
+      var MAX_VISIBLE_ROWS = 50;
+      var visibleItems = allItems;
+      if (allItems.length > MAX_VISIBLE_ROWS) {
+        var actArr = [];
+        var finArr = [];
+        for (var v = 0; v < allItems.length; v++) {
+          if (!isTerminalUploadStatus(allItems[v].status)) actArr.push(allItems[v]);
+          else finArr.push(allItems[v]);
+        }
+        if (actArr.length >= MAX_VISIBLE_ROWS) {
+          visibleItems = actArr.slice(0, MAX_VISIBLE_ROWS);
+        } else {
+          var rem = MAX_VISIBLE_ROWS - actArr.length;
+          visibleItems = actArr.concat(finArr.slice(-rem));
+        }
+      }
+
+      var html = '';
+      for (var rowIdx = 0; rowIdx < visibleItems.length; rowIdx++) {
+        var up = visibleItems[rowIdx];
+        var st = String(up.status || 'uploading').toLowerCase();
+        var stg = String(up.stage || st).toLowerCase();
+        var pct = Math.max(0, Math.min(100, Math.round(Number(up.percent || 0))));
+        var itemSz = up.total > 0 ? up.total : (up.size || 0);
+
+        var subLabel;
+        if (st === 'completed' || st === 'clean') {
+          subLabel = fmtBytes(itemSz) + ' • Safe';
+        } else if (st === 'malicious' || st === 'threat_purged') {
+          subLabel = fmtBytes(itemSz) + ' • Deleted';
+        } else if (st === 'error' || st === 'failed') {
+          subLabel = fmtBytes(itemSz) + ' • ' + (up.error || 'Failed');
+        } else if (st === 'canceled' || st === 'cancelled') {
+          subLabel = fmtBytes(itemSz) + ' • Canceled';
+        } else if (stg === 'finalizing' || stg === 'analyzing') {
+          subLabel = fmtBytes(itemSz) + ' • Inspecting security';
+        } else if (stg === 'preparing' || stg === 'hashing' || stg === 'queued') {
+          subLabel = fmtBytes(itemSz) + ' • Preparing';
+        } else if (up.loaded > 0) {
+          subLabel = fmtBytes(up.loaded) + ' of ' + fmtBytes(itemSz);
+        } else {
+          subLabel = fmtBytes(itemSz) + ' • Starting...';
+        }
+
+        var rightStatusHtml;
+        if (st === 'completed' || st === 'clean') {
+          rightStatusHtml = 'Done';
+        } else if (st === 'malicious' || st === 'threat_purged') {
+          rightStatusHtml = 'Deleted';
+        } else if (st === 'error' || st === 'failed') {
+          rightStatusHtml = '<span class="text-red-500 font-medium">Failed</span>';
+        } else if (st === 'canceled' || st === 'cancelled') {
+          rightStatusHtml = 'Canceled';
+        } else {
+          rightStatusHtml = pct + '%';
+        }
+
+        var showBar = !isTerminalUploadStatus(st);
+        var barColorClass = (stg === 'finalizing' || stg === 'analyzing') ? 'bg-amber-500' : 'bg-blue-600';
+
+        html += '<div class="pt-1.5 first:pt-0">' +
+          '  <div class="flex items-start justify-between gap-2 mb-1.5">' +
+          '    <div class="flex flex-col min-w-0 flex-1">' +
+          '      <span class="font-medium truncate text-neutral-800 dark:text-neutral-200 text-xs" title="' + escHtml(up.name) + '">' + escHtml(up.name) + '</span>' +
+          '      <span class="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 tabular-nums">' + escHtml(subLabel) + '</span>' +
+          '    </div>' +
+          '    <div class="flex items-center gap-1.5 shrink-0 pt-0.5">' +
+          '      <span class="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium tabular-nums">' + rightStatusHtml + '</span>' +
+          '      <button type="button" data-cg-up-cancel="' + escHtml(up.id) + '" class="p-0.5 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 rounded transition-colors cursor-pointer">' +
+          '        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>' +
+          '      </button>' +
+          '    </div>' +
+          '  </div>' +
+          (showBar ? (
+            '<div class="w-full bg-neutral-200 dark:bg-neutral-800 h-1 rounded-full overflow-hidden mt-1">' +
+            '  <div class="h-full transition-all duration-150 ' + barColorClass + '" style="width: ' + pct + '%"></div>' +
+            '</div>'
+          ) : '') +
+          '</div>';
+      }
+
+      bodyEl.innerHTML = html;
+
+      if (totalCount > MAX_VISIBLE_ROWS) {
+        limitEl.textContent = 'Showing ' + MAX_VISIBLE_ROWS + ' of ' + totalCount.toLocaleString() + ' files • Remaining files processing automatically';
+        limitEl.classList.remove('hidden');
+      } else {
+        limitEl.classList.add('hidden');
+      }
+
+      var cancelBtns = bodyEl.querySelectorAll('[data-cg-up-cancel]');
+      for (var c = 0; c < cancelBtns.length; c++) {
+        cancelBtns[c].addEventListener('click', function(ev) {
+          ev.stopPropagation();
+          var targetId = this.getAttribute('data-cg-up-cancel');
+          if (!targetId) return;
+          var existing = upState.itemsById[targetId];
+          if (existing && !isTerminalUploadStatus(existing.status)) {
+            if (window.CloudGuardUploadCancel) {
+              window.CloudGuardUploadCancel.postMessage(JSON.stringify({ jobId: targetId }));
+            }
+          }
+          delete upState.itemsById[targetId];
+          var nextOrder = [];
+          for (var o = 0; o < upState.order.length; o++) {
+            if (upState.order[o] !== targetId) nextOrder.push(upState.order[o]);
+          }
+          upState.order = nextOrder;
+          renderHeaderUpload();
+        });
+      }
+    }
+
+    window.__cgNotifyHeaderUpload = function(payload) {
+      try {
+        if (!payload || !payload.id) return;
+        var id = String(payload.id);
+        var status = String(payload.status || 'uploading').toLowerCase();
+        var stage = String(payload.stage || status).toLowerCase();
+        var name = String(payload.name || 'file');
+        var size = Number(payload.size || 0) || 0;
+        var total = Number(payload.total || size || 0) || 0;
+        var loaded = Number(payload.loaded || 0) || 0;
+        var pct = Math.max(0, Math.min(100, Number(payload.progress || 0) || 0));
+        var speedBps = Number(payload.speedBps || 0) || 0;
+        var errMsg = payload.error ? String(payload.error) : '';
+        var isMalicious = Boolean(payload.isMalicious);
+
+        var prev = upState.itemsById[id];
+        if (!prev) {
+          upState.order.push(id);
+        }
+        upState.itemsById[id] = {
+          id: id,
+          name: (name === 'file' && prev && prev.name) ? prev.name : name,
+          size: size > 0 ? size : (prev ? prev.size : 0),
+          total: total > 0 ? total : (prev ? prev.total : 0),
+          loaded: loaded,
+          percent: pct,
+          speedBps: speedBps,
+          status: isMalicious ? 'malicious' : status,
+          stage: stage,
+          error: errMsg
+        };
+        renderHeaderUpload();
+      } catch (e) {}
+    };
+
+    try {
+      var upHdrObserver = new MutationObserver(function() {
+        if (upState.order.length > 0 && !document.getElementById('cg-header-upload-wrap')) {
+          renderHeaderUpload();
+        }
+      });
+      if (document.body) {
+        upHdrObserver.observe(document.body, { childList: true, subtree: true });
       }
     } catch (e) {}
   })();
@@ -6553,6 +7106,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
   };
 
   function drainThumbRecoveryQueue() {
+    if (window.__cgFastScrubbing) return;
     while (thumbRecoveryActiveCount < MAX_THUMB_RECOVERY_CONCURRENCY && thumbRecoveryQueue.length > 0) {
       var task = thumbRecoveryQueue.shift();
       if (!task || !task.fileId) continue;
@@ -6588,8 +7142,25 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
             return;
           }
 
-          // Step 2: Fetch signed access URL (reusing 25-min cache) and decode 360px thumb natively
+          // Step 1b: Reuse a fresh backend thumbnailUrl (<= 240s TTL) before falling back to full-res native extraction
+          var regEntry = window.__cgFileRegistry.byId.get(job.fileId);
+          var knownThumb = getFreshThumbnailUrl(regEntry);
+          var existingFailedImg = job.cardEl ? job.cardEl.querySelector('img[data-cg-thumb-failed="1"]') : null;
+          var failedThumbUrl = (existingFailedImg && (existingFailedImg.getAttribute('src') || existingFailedImg.src)) || '';
+          if (knownThumb && knownThumb !== failedThumbUrl && !job.isVideo) {
+            paintRecoveredThumbOnCard(job.cardEl, job.fileId, knownThumb);
+            finishWorker();
+            return;
+          }
+
+          // Step 2: Fetch signed access URL (reusing cached access/thumbnail URLs) and prefer thumbnailUrl if fresh
           return fetchSignedAccessForId(job.fileId, job.isShared, false).then(function(data) {
+            var accessThumb = (data && (data.thumbnailUrl || (data.file && data.file.thumbnailUrl))) || '';
+            if (accessThumb && accessThumb !== failedThumbUrl && !job.isVideo) {
+              paintRecoveredThumbOnCard(job.cardEl, job.fileId, accessThumb);
+              finishWorker();
+              return;
+            }
             if (!window.CloudGuardMediaCache) {
               finishWorker();
               return;
@@ -6702,6 +7273,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
   var cardMetaWeakMap = new WeakMap();
   var thumbIntersectionObserver = typeof IntersectionObserver === 'function'
     ? new IntersectionObserver(function(entries) {
+        if (window.__cgFastScrubbing) return;
         for (var i = 0; i < entries.length; i++) {
           var ent = entries[i];
           if (!ent.isIntersecting) continue;
@@ -7221,6 +7793,695 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       handleAnchorNavigationOrDownload(anchor, event);
     }
   }, true);
+
+  // --- Android WebView File & Directory Chooser Helpers ---
+  (function setupWebViewPickerHooks() {
+    window.__cgPendingPickerIsDirectory = false;
+    window.__cgPendingPickerFlagAt = 0;
+
+    function recordFileInputIntent(inputEl) {
+      if (!inputEl || inputEl.tagName !== 'INPUT') return;
+      var typeAttr = (inputEl.getAttribute('type') || inputEl.type || '').toLowerCase();
+      if (typeAttr !== 'file') return;
+      var isDir = Boolean(
+        inputEl.webkitdirectory ||
+        inputEl.hasAttribute('webkitdirectory') ||
+        inputEl.hasAttribute('directory')
+      );
+      window.__cgPendingPickerIsDirectory = isDir;
+      window.__cgPendingPickerFlagAt = Date.now();
+    }
+
+    if (window.HTMLInputElement && HTMLInputElement.prototype) {
+      var origInputClick = HTMLInputElement.prototype.click;
+      HTMLInputElement.prototype.click = function() {
+        recordFileInputIntent(this);
+        return origInputClick.apply(this, arguments);
+      };
+    }
+
+    document.addEventListener('click', function(event) {
+      var el = event && event.target && event.target.closest
+        ? event.target.closest('input[type="file"]')
+        : null;
+      if (el) {
+        recordFileInputIntent(el);
+      }
+    }, true);
+
+    window.__cgConsumeDirectoryPickerFlag = function() {
+      var flag = Boolean(
+        window.__cgPendingPickerIsDirectory &&
+        (Date.now() - (window.__cgPendingPickerFlagAt || 0) < 4000)
+      );
+      window.__cgPendingPickerIsDirectory = false;
+      window.__cgPendingPickerFlagAt = 0;
+      return flag;
+    };
+
+    var folderRelByNameSize = new Map();
+    var folderRelByName = new Map();
+    var folderRelAssigned = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+    window.__cgSetLastFolderRelativePaths = function(entries) {
+      folderRelByNameSize.clear();
+      folderRelByName.clear();
+      if (!Array.isArray(entries)) return;
+      for (var i = 0; i < entries.length; i++) {
+        var entry = entries[i];
+        if (!entry || !entry.relativePath || !entry.name) continue;
+        var keyNS = String(entry.name) + '|' + String(Number(entry.size || 0));
+        if (!folderRelByNameSize.has(keyNS)) folderRelByNameSize.set(keyNS, []);
+        folderRelByNameSize.get(keyNS).push(String(entry.relativePath));
+        var keyN = String(entry.name);
+        if (!folderRelByName.has(keyN)) folderRelByName.set(keyN, []);
+        folderRelByName.get(keyN).push(String(entry.relativePath));
+      }
+    };
+
+    try {
+      if (typeof File !== 'undefined' && File.prototype) {
+        var desc = Object.getOwnPropertyDescriptor(File.prototype, 'webkitRelativePath');
+        if (desc && desc.configurable && typeof desc.get === 'function') {
+          var origRelGet = desc.get;
+          Object.defineProperty(File.prototype, 'webkitRelativePath', {
+            configurable: true,
+            enumerable: desc.enumerable,
+            get: function() {
+              var nativeVal = '';
+              try {
+                nativeVal = origRelGet.call(this) || '';
+              } catch (_) {}
+              if (nativeVal) return nativeVal;
+              if (folderRelAssigned && folderRelAssigned.has(this)) {
+                return folderRelAssigned.get(this) || '';
+              }
+              var fname = String(this.name || '');
+              var fsize = Number(this.size || 0);
+              var keyNS = fname + '|' + String(fsize);
+              var resolved = '';
+              var nsQueue = folderRelByNameSize.get(keyNS);
+              if (nsQueue && nsQueue.length > 0) {
+                resolved = nsQueue.shift() || '';
+              } else {
+                var nQueue = folderRelByName.get(fname);
+                if (nQueue && nQueue.length > 0) {
+                  resolved = nQueue.shift() || '';
+                }
+              }
+              if (resolved && folderRelAssigned) {
+                folderRelAssigned.set(this, resolved);
+              }
+              return resolved;
+            }
+          });
+        }
+      }
+    } catch (_) {}
+  })();
+
+  // --- Google Photos-Style Fast Scrollbar & Date Section Observer ---
+  (function setupGooglePhotosFastScrollObserver() {
+    window.__cgFastScrubbing = false;
+    var fastScrollTargetFrac = null;
+    var fastScrollRafId = 0;
+    var fastScrollEmitTimer = 0;
+    var lastEmittedSignature = '';
+    var pendingUserScrollFlag = false;
+
+    function getScrollMetrics() {
+      var se = document.scrollingElement || document.documentElement || document.body;
+      var viewportH = window.innerHeight || document.documentElement.clientHeight || 700;
+      var scrollH = (se && se.scrollHeight) || 0;
+      var scrollY = window.scrollY || (se && se.scrollTop) || 0;
+      var maxScroll = Math.max(0, scrollH - viewportH);
+      return { se: se, viewportH: viewportH, scrollH: scrollH, scrollY: scrollY, maxScroll: maxScroll };
+    }
+
+    function extractMarkerLabel(rawLabel) {
+      var text = String(rawLabel || '').trim();
+      if (!text) return '';
+      if (text === 'Today' || text === 'Yesterday') {
+        try {
+          return new Date().toLocaleDateString('en-US', { month: 'short' });
+        } catch (_) {
+          return 'Now';
+        }
+      }
+      var yearMatch = text.match(/\b(19|20)\d{2}\b/);
+      var monthMatch = text.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/i);
+      if (yearMatch) {
+        return yearMatch[0];
+      }
+      if (monthMatch) {
+        return monthMatch[1].charAt(0).toUpperCase() + monthMatch[1].slice(1, 3).toLowerCase();
+      }
+      return text.length > 8 ? text.slice(0, 8) : text;
+    }
+
+    function collectSections(metrics) {
+      var path = window.location.pathname || '';
+      var isPhotosRoute = path === '/dashboard/photos' || path.indexOf('/photos') !== -1;
+      var mainEl = document.querySelector('main') || document;
+      var headings = mainEl.querySelectorAll('section h2, [data-cg-date-section]');
+      var rawSections = [];
+      var maxScroll = metrics.maxScroll;
+      var scrollY = metrics.scrollY;
+
+      for (var i = 0; i < headings.length; i++) {
+        var h = headings[i];
+        var label = (h.textContent || '').trim();
+        if (!label || label.length > 48) continue;
+        var rectAnchor = h.closest ? (h.closest('section') || h) : h;
+        if (!rectAnchor || typeof rectAnchor.getBoundingClientRect !== 'function') continue;
+        var rect = rectAnchor.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) continue;
+        var docTop = Math.max(0, rect.top + scrollY);
+        var frac = maxScroll > 0 ? Math.max(0, Math.min(1, (docTop - 56) / maxScroll)) : 0;
+        rawSections.push({
+          docTop: docTop,
+          frac: Number(frac.toFixed(4)),
+          label: label,
+          marker: extractMarkerLabel(label)
+        });
+      }
+
+      rawSections.sort(function(a, b) { return a.docTop - b.docTop; });
+
+      var sections = [];
+      var markers = [];
+      var lastMarkerText = '';
+      var lastMarkerFrac = -1;
+      var currentLabel = rawSections.length > 0 ? rawSections[0].label : '';
+      var probeTop = scrollY + Math.min(180, metrics.viewportH * 0.25);
+
+      for (var s = 0; s < rawSections.length; s++) {
+        var sec = rawSections[s];
+        if (sec.docTop <= probeTop) {
+          currentLabel = sec.label;
+        }
+        sections.push({ frac: sec.frac, label: sec.label });
+        if (sec.marker && (sec.marker !== lastMarkerText) && (lastMarkerFrac < 0 || (sec.frac - lastMarkerFrac) >= 0.10)) {
+          if (markers.length < 6) {
+            markers.push({ frac: sec.frac, label: sec.marker });
+            lastMarkerText = sec.marker;
+            lastMarkerFrac = sec.frac;
+          }
+        }
+      }
+
+      var hasBlockingOverlay = Boolean(
+        document.getElementById('cg-fullscreen-media-lightbox') ||
+        document.getElementById('cg-video-launching-backdrop') ||
+        document.querySelector('.fixed.inset-0.z-50')
+      );
+      var eligible = !hasBlockingOverlay &&
+        metrics.maxScroll > 60 &&
+        (isPhotosRoute || metrics.scrollH > metrics.viewportH * 1.5);
+
+      return {
+        eligible: eligible,
+        isPhotosRoute: isPhotosRoute,
+        frac: maxScroll > 0 ? Math.max(0, Math.min(1, scrollY / maxScroll)) : 0,
+        label: currentLabel,
+        sections: sections,
+        markers: markers.length > 1 ? markers : []
+      };
+    }
+
+    function emitFastScrollState(scrollActive) {
+      try {
+        if (!window.CloudGuardFastScroll) return;
+        var metrics = getScrollMetrics();
+        var data = collectSections(metrics);
+        var activeFlag = Boolean(scrollActive || pendingUserScrollFlag);
+        pendingUserScrollFlag = false;
+        var roundedFrac = Math.round(data.frac * 1000) / 1000;
+        var sig = [
+          data.eligible ? 1 : 0,
+          data.isPhotosRoute ? 1 : 0,
+          activeFlag ? 1 : 0,
+          roundedFrac,
+          data.label,
+          data.sections.length,
+          data.markers.length
+        ].join('|');
+        if (!activeFlag && sig === lastEmittedSignature) return;
+        lastEmittedSignature = sig;
+        window.CloudGuardFastScroll.postMessage(JSON.stringify({
+          eligible: data.eligible,
+          isPhotosRoute: data.isPhotosRoute,
+          scrollActive: activeFlag,
+          frac: data.frac,
+          label: data.label,
+          sections: data.sections,
+          markers: data.markers
+        }));
+      } catch (_) {}
+    }
+
+    function scheduleFastScrollEmit(scrollActive, delayMs) {
+      if (scrollActive) pendingUserScrollFlag = true;
+      if (fastScrollEmitTimer) return;
+      fastScrollEmitTimer = setTimeout(function() {
+        fastScrollEmitTimer = 0;
+        emitFastScrollState(pendingUserScrollFlag);
+      }, delayMs || 32);
+    }
+
+    window.__cgFastScrollToFraction = function(frac) {
+      fastScrollTargetFrac = Math.max(0, Math.min(1, Number(frac) || 0));
+      if (fastScrollRafId) return;
+      fastScrollRafId = requestAnimationFrame(function() {
+        fastScrollRafId = 0;
+        if (fastScrollTargetFrac === null) return;
+        var metrics = getScrollMetrics();
+        if (metrics.maxScroll <= 0) return;
+        var targetY = Math.round(fastScrollTargetFrac * metrics.maxScroll);
+        window.scrollTo(0, targetY);
+      });
+    };
+
+    window.__cgTriggerVisibleThumbScan = function() {
+      try {
+        if (typeof drainThumbRecoveryQueue === 'function') drainThumbRecoveryQueue();
+        if (typeof window.__cgScheduleThumbScan === 'function') window.__cgScheduleThumbScan();
+        var mainEl = document.querySelector('main');
+        if (mainEl) {
+          var vh = window.innerHeight || 700;
+          var photosGridList = mainEl.querySelectorAll('div.group.relative.aspect-square');
+          var photosListRows = mainEl.querySelectorAll('div.divide-y > div');
+          var cards = mainEl.querySelectorAll('div.group.relative.aspect-square, div.group.relative.rounded-xl, div.divide-y > div, tbody tr');
+          for (var i = 0; i < cards.length; i++) {
+            var c = cards[i];
+            if (!c || typeof c.getBoundingClientRect !== 'function') continue;
+            var r = c.getBoundingClientRect();
+            if (r.bottom >= -150 && r.top <= vh + 150) {
+              if (typeof inspectThumbCardNeed === 'function') {
+                inspectThumbCardNeed(c, photosGridList, photosListRows);
+              }
+              if (typeof queueThumbRecoveryForCard === 'function' && !c.querySelector('img:not([data-cg-thumb-failed="1"])')) {
+                queueThumbRecoveryForCard(c, photosGridList, photosListRows);
+              }
+            }
+          }
+        }
+        if (typeof drainIdlePrewarmQueue === 'function') drainIdlePrewarmQueue();
+        if (typeof enqueueVisibleAndUpcomingPrewarm === 'function') enqueueVisibleAndUpcomingPrewarm();
+      } catch (_) {}
+    };
+
+    window.__cgSetFastScrubbing = function(active) {
+      window.__cgFastScrubbing = Boolean(active);
+      if (window.__cgFastScrubbing) {
+        if (typeof window.__cgPauseIdlePrewarm === 'function') {
+          window.__cgPauseIdlePrewarm(1200);
+        }
+      } else {
+        window.__cgTriggerVisibleThumbScan();
+        scheduleFastScrollEmit(false, 40);
+      }
+    };
+
+    window.addEventListener('scroll', function() {
+      if (!window.__cgFastScrubbing) {
+        scheduleFastScrollEmit(true, 32);
+      }
+    }, { passive: true });
+
+    window.addEventListener('resize', function() {
+      scheduleFastScrollEmit(false, 120);
+    }, { passive: true });
+
+    if (typeof MutationObserver === 'function') {
+      var obsRoot = document.body || document.documentElement;
+      if (obsRoot) {
+        var fastScrollDomObserver = new MutationObserver(function() {
+          scheduleFastScrollEmit(false, 220);
+        });
+        fastScrollDomObserver.observe(obsRoot, { childList: true, subtree: true });
+      }
+    }
+
+    setTimeout(function() {
+      emitFastScrollState(false);
+    }, 350);
+  })();
+
+  // --- Native Android Google Account Picker & Sign-Out Bridge ---
+  (function setupNativeGoogleAuthInterceptor() {
+    var attachScheduled = false;
+
+    function notifyNativeSignIn() {
+      if (window.CloudGuardGoogleAuth) {
+        window.CloudGuardGoogleAuth.postMessage(JSON.stringify({
+          action: 'signIn',
+          href: String(window.location.href || '')
+        }));
+      }
+    }
+
+    function notifyNativeSignOut() {
+      if (window.CloudGuardGoogleAuth) {
+        window.CloudGuardGoogleAuth.postMessage(JSON.stringify({
+          action: 'signOut'
+        }));
+      }
+    }
+
+    function attachGoogleButtonOverlays() {
+      try {
+        var path = (window.location.pathname || '').toLowerCase();
+        var isAuthRoute = path.indexOf('/login') === 0 ||
+          path.indexOf('/register') === 0 ||
+          path.indexOf('/signup') === 0 ||
+          path.indexOf('/auth') === 0;
+        if (!isAuthRoute || !window.CloudGuardGoogleAuth) return;
+
+        var gsiTargets = document.querySelectorAll(
+          'iframe[src*="accounts.google.com/gsi"], iframe[title*="Google"], .S9gUrf-YoZ4jf, [data-client_id]'
+        );
+        for (var i = 0; i < gsiTargets.length; i++) {
+          var node = gsiTargets[i];
+          if (node.closest && node.closest('.cf-turnstile')) continue;
+          var nodeSrc = String((node.getAttribute && node.getAttribute('src')) || '');
+          if (nodeSrc.indexOf('challenges.cloudflare.com') !== -1) continue;
+          var host = node.parentElement || node;
+          if (!host || host.querySelector('[data-cg-google-overlay="1"]')) continue;
+          var computedPos = window.getComputedStyle ? window.getComputedStyle(host).position : '';
+          if (!computedPos || computedPos === 'static') {
+            host.style.position = 'relative';
+          }
+          var overlay = document.createElement('button');
+          overlay.type = 'button';
+          overlay.setAttribute('data-cg-google-overlay', '1');
+          overlay.setAttribute('aria-label', 'Sign in with Google');
+          overlay.style.cssText =
+            'position:absolute;inset:0;width:100%;height:100%;' +
+            'opacity:0;background:transparent;border:0;padding:0;margin:0;' +
+            'z-index:30;cursor:pointer;-webkit-tap-highlight-color:transparent;';
+          overlay.addEventListener('click', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            notifyNativeSignIn();
+          }, true);
+          host.appendChild(overlay);
+        }
+      } catch (_) {}
+    }
+
+    function scheduleAttach() {
+      if (attachScheduled) return;
+      attachScheduled = true;
+      setTimeout(function() {
+        attachScheduled = false;
+        attachGoogleButtonOverlays();
+      }, 120);
+    }
+
+    document.addEventListener('click', function(e) {
+      try {
+        var tgt = e && e.target;
+        if (!tgt) return;
+        var anchor = tgt.closest ? tgt.closest('a[href*="accounts.google.com"]') : null;
+        if (anchor) {
+          var href = String(anchor.getAttribute('href') || '');
+          if (href.indexOf('/o/oauth2') !== -1 || href.indexOf('/gsi/') !== -1) {
+            e.preventDefault();
+            e.stopPropagation();
+            notifyNativeSignIn();
+            return;
+          }
+        }
+      } catch (_) {}
+    }, true);
+
+    if (typeof window.open === 'function') {
+      var origWindowOpen = window.open;
+      window.open = function(url) {
+        var urlStr = String(url || '');
+        if (urlStr.indexOf('accounts.google.com/o/oauth2') !== -1 ||
+            urlStr.indexOf('accounts.google.com/gsi/') !== -1) {
+          notifyNativeSignIn();
+          return null;
+        }
+        return origWindowOpen.apply(window, arguments);
+      };
+    }
+
+    if (typeof window.fetch === 'function') {
+      var origFetchAuthObs = window.fetch;
+      window.fetch = function(input) {
+        var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+        if (url && (url.indexOf('/api/auth/logout') !== -1 || url.indexOf('/api/auth/account') !== -1)) {
+          setTimeout(notifyNativeSignOut, 150);
+        }
+        return origFetchAuthObs.apply(this, arguments);
+      };
+    }
+
+    if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+      var origXhrOpenAuth = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        try {
+          var u = String(url || '');
+          var m = String(method || '').toUpperCase();
+          if (u.indexOf('/api/auth/logout') !== -1 || (m === 'DELETE' && u.indexOf('/api/auth/account') !== -1)) {
+            this.addEventListener('loadend', function() {
+              setTimeout(notifyNativeSignOut, 150);
+            });
+          }
+        } catch (_) {}
+        return origXhrOpenAuth.apply(this, arguments);
+      };
+    }
+
+    if (typeof MutationObserver === 'function') {
+      var authObsRoot = document.body || document.documentElement;
+      if (authObsRoot) {
+        var authObserver = new MutationObserver(scheduleAttach);
+        authObserver.observe(authObsRoot, { childList: true, subtree: true });
+      }
+    }
+
+    attachGoogleButtonOverlays();
+    setTimeout(attachGoogleButtonOverlays, 500);
+    setTimeout(attachGoogleButtonOverlays, 1200);
+  })();
+
+  // --- Cashfree Checkout Chrome Custom Tabs Bridge ---
+  (function installCashfreeCustomTabBridge() {
+    if (window.__cgCashfreeBridgeInstalled) return;
+    window.__cgCashfreeBridgeInstalled = true;
+
+    function notifyPaymentChannel(payload) {
+      try {
+        if (window.CloudGuardPayment && typeof window.CloudGuardPayment.postMessage === 'function') {
+          window.CloudGuardPayment.postMessage(JSON.stringify(payload));
+        }
+      } catch (_) {}
+    }
+
+    function captureOrderId(rawId) {
+      try {
+        var orderId = typeof rawId === 'string' ? rawId.trim() : '';
+        if (!orderId) return;
+        window.__cgLastCashfreeOrderId = orderId;
+        notifyPaymentChannel({ type: 'orderCreated', orderId: orderId });
+      } catch (_) {}
+    }
+
+    function maybeExtractOrderFromJson(url, data) {
+      try {
+        var u = String(url || '');
+        if (!data || typeof data !== 'object') return;
+        if (u.indexOf('/payments/create-order') !== -1 && data.orderId) {
+          captureOrderId(data.orderId);
+        }
+      } catch (_) {}
+    }
+
+    if (typeof window.fetch === 'function') {
+      var origFetchCashfree = window.fetch;
+      window.fetch = function(input) {
+        var reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+        var p = origFetchCashfree.apply(this, arguments);
+        if (reqUrl && reqUrl.indexOf('/payments/create-order') !== -1 && p && typeof p.then === 'function') {
+          p.then(function(res) {
+            try {
+              if (res && typeof res.clone === 'function') {
+                res.clone().json().then(function(json) {
+                  maybeExtractOrderFromJson(reqUrl, json);
+                }).catch(function() {});
+              }
+            } catch (_) {}
+            return res;
+          }).catch(function() {});
+        }
+        return p;
+      };
+    }
+
+    if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+      var origXhrOpenCf = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        try {
+          var reqUrl = String(url || '');
+          if (reqUrl.indexOf('/payments/create-order') !== -1) {
+            this.addEventListener('load', function() {
+              try {
+                if (this.status >= 200 && this.status < 300 && this.responseText) {
+                  var parsed = JSON.parse(this.responseText);
+                  maybeExtractOrderFromJson(reqUrl, parsed);
+                }
+              } catch (_) {}
+            });
+          }
+        } catch (_) {}
+        return origXhrOpenCf.apply(this, arguments);
+      };
+    }
+
+    function wrapCashfreeInstance(instance) {
+      if (!instance || typeof instance !== 'object') return instance;
+      if (instance.__cgCheckoutWrapped) return instance;
+      var origCheckout = instance.checkout;
+      if (typeof origCheckout !== 'function') return instance;
+      try {
+        Object.defineProperty(instance, '__cgCheckoutWrapped', { value: true, configurable: true });
+      } catch (_) {
+        instance.__cgCheckoutWrapped = true;
+      }
+      instance.checkout = function(options) {
+        var patched = {};
+        if (options && typeof options === 'object') {
+          for (var k in options) {
+            if (Object.prototype.hasOwnProperty.call(options, k)) {
+              patched[k] = options[k];
+            }
+          }
+        }
+        patched.redirectTarget = '_self';
+        if (window.__cgLastCashfreeOrderId) {
+          notifyPaymentChannel({ type: 'orderCreated', orderId: window.__cgLastCashfreeOrderId });
+        }
+        return origCheckout.call(this, patched);
+      };
+      return instance;
+    }
+
+    function wrapCashfreeFactory(factoryFn) {
+      if (typeof factoryFn !== 'function') return factoryFn;
+      if (factoryFn.__cgWrappedFactory) return factoryFn;
+      var wrapped = function() {
+        var inst = factoryFn.apply(this, arguments);
+        return wrapCashfreeInstance((inst && typeof inst === 'object') ? inst : this);
+      };
+      try {
+        wrapped.prototype = factoryFn.prototype;
+        Object.keys(factoryFn).forEach(function(key) {
+          try { wrapped[key] = factoryFn[key]; } catch (_) {}
+        });
+        Object.defineProperty(wrapped, '__cgWrappedFactory', { value: true, configurable: true });
+      } catch (_) {
+        wrapped.__cgWrappedFactory = true;
+      }
+      return wrapped;
+    }
+
+    try {
+      var currentCashfree = typeof window.Cashfree === 'function'
+        ? wrapCashfreeFactory(window.Cashfree)
+        : window.Cashfree;
+      Object.defineProperty(window, 'Cashfree', {
+        configurable: true,
+        enumerable: true,
+        get: function() {
+          return currentCashfree;
+        },
+        set: function(nextFn) {
+          currentCashfree = typeof nextFn === 'function' ? wrapCashfreeFactory(nextFn) : nextFn;
+        }
+      });
+    } catch (_) {
+      if (typeof window.Cashfree === 'function') {
+        window.Cashfree = wrapCashfreeFactory(window.Cashfree);
+      }
+    }
+
+    window.__cgVerifyCashfreeOrder = function(rawOrderId, attempt) {
+      var orderId = String(rawOrderId || window.__cgLastCashfreeOrderId || '').trim();
+      var tryNum = typeof attempt === 'number' ? attempt : 1;
+      if (!orderId) {
+        notifyPaymentChannel({ type: 'verifyResult', orderId: '', paid: false, status: 'MISSING_ORDER' });
+        return;
+      }
+      var token = '';
+      try {
+        token = localStorage.getItem('token') ||
+          localStorage.getItem('accessToken') ||
+          localStorage.getItem('authToken') ||
+          '';
+      } catch (_) {}
+      var headers = {};
+      if (token && token !== 'null' && token !== 'undefined' && token !== 'cookie-session') {
+        headers['Authorization'] = 'Bearer ' + token;
+      }
+      fetch('https://api.cloudguard.site/api/payments/verify/' + encodeURIComponent(orderId), {
+        method: 'GET',
+        credentials: 'include',
+        headers: headers
+      }).then(function(res) {
+        return res.json().then(function(data) {
+          return { ok: res.ok, data: data || {} };
+        }).catch(function() {
+          return { ok: res.ok, data: {} };
+        });
+      }).then(function(result) {
+        var data = result.data || {};
+        if (data.status === 'PAID' || data.success === true) {
+          try {
+            window.dispatchEvent(new CustomEvent('cloudguard:subscription-updated'));
+            window.dispatchEvent(new Event('cloudguard:storage-updated'));
+          } catch (_) {}
+          notifyPaymentChannel({ type: 'verifyResult', orderId: orderId, paid: true, status: 'PAID' });
+          window.location.href = '/dashboard?payment=success';
+          return;
+        }
+        if (tryNum < 2) {
+          setTimeout(function() {
+            window.__cgVerifyCashfreeOrder(orderId, tryNum + 1);
+          }, 1500);
+          return;
+        }
+        notifyPaymentChannel({
+          type: 'verifyResult',
+          orderId: orderId,
+          paid: false,
+          status: String(data.status || 'PENDING')
+        });
+        try {
+          if (window.location.pathname && window.location.pathname.indexOf('/pricing') === 0) {
+            var btns = document.querySelectorAll('button[disabled]');
+            for (var i = 0; i < btns.length; i++) {
+              if ((btns[i].textContent || '').indexOf('Initializing') !== -1) {
+                window.location.reload();
+                break;
+              }
+            }
+          }
+        } catch (_) {}
+      }).catch(function() {
+        if (tryNum < 2) {
+          setTimeout(function() {
+            window.__cgVerifyCashfreeOrder(orderId, tryNum + 1);
+          }, 1500);
+          return;
+        }
+        notifyPaymentChannel({ type: 'verifyResult', orderId: orderId, paid: false, status: 'ERROR' });
+      });
+    };
+  })();
 })();
 ''';
 
@@ -7252,6 +8513,12 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       <String, Completer<bool>>{};
   final Map<String, Completer<Map<String, dynamic>?>> _galleryImageBytesCompleters =
       <String, Completer<Map<String, dynamic>?>>{};
+  final Map<String, _CachedGalleryAccess> _galleryAccessCache =
+      <String, _CachedGalleryAccess>{};
+  final Map<String, Future<Map<String, dynamic>?>> _inFlightAccessFetches =
+      <String, Future<Map<String, dynamic>?>>{};
+  final Map<String, Future<String?>> _inFlightImageFileJobs =
+      <String, Future<String?>>{};
   final Map<String, HttpClient> _activeDownloadClients =
       <String, HttpClient>{};
   final Set<String> _cancelledDownloadIds = <String>{};
@@ -7259,12 +8526,70 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       ValueNotifier<NativeVideoSource?>(null);
   DateTime? _lastBackPressedAt;
 
+  // --- Google Photos-Style Fast Scrollbar State ---
+  bool _fastScrollEligible = false;
+  bool _fastScrollVisible = false;
+  bool _isFastScrubbing = false;
+  double _fastScrollFraction = 0.0;
+  double _fastScrollDragY = 0.0;
+  String _fastScrollLabel = '';
+  List<_FastScrollSection> _fastScrollSections = const <_FastScrollSection>[];
+  List<_FastScrollSection> _fastScrollMarkers = const <_FastScrollSection>[];
+  Timer? _fastScrollHideTimer;
+  bool _fastScrollJsInFlight = false;
+  double? _pendingFastScrollFrac;
+
+  // --- Android System Share, Background Transfer & Native Google Auth State ---
+  late final BackgroundTransferService _backgroundTransferService;
+  late final ShareUploadService _shareUploadService;
+  late final GoogleAuthService _googleAuthService;
+  StreamSubscription<BackgroundTransferEvent>? _transferEventSub;
+  final Set<String> _webBgUploadIds = <String>{};
+  final Map<String, bool> _bgDownloadActiveIds = <String, bool>{};
+  bool _nativeGoogleAuthInFlight = false;
+  List<SharedUploadItem> _stagedShareItems = <SharedUploadItem>[];
+  bool _showShareUploadSheet = false;
+  bool _awaitingShareSignIn = false;
+  Timer? _shareAuthPollTimer;
+  bool _checkingShareAuthNow = false;
+  String? _lastCapturedCashfreeOrderId;
+  bool _cashfreeVerifyInFlight = false;
+
   @override
   void initState() {
     super.initState();
+    _backgroundTransferService = BackgroundTransferService(
+      transfersChannel: _transfersChannel,
+      transferEventsChannel: _transferEventsChannel,
+      shareChannel: _shareChannel,
+      googleChannel: _googleAuthChannel,
+      readLocalToken: _readWebViewLocalToken,
+    );
+    _shareUploadService = ShareUploadService(
+      shareChannel: _shareChannel,
+      thumbChannel: _nativeThumbChannel,
+      googleChannel: _googleAuthChannel,
+      readLocalToken: _readWebViewLocalToken,
+      clearLocalSession: _clearWebViewLocalSession,
+      backgroundTransferService: _backgroundTransferService,
+    );
+    _googleAuthService = GoogleAuthService(
+      googleChannel: _googleAuthChannel,
+      shareChannel: _shareChannel,
+      persistWebSession: _persistAuthSessionToWebView,
+      clearWebSession: _clearWebViewLocalSession,
+    );
+    if (Platform.isAndroid) {
+      _transferEventSub = _backgroundTransferService.events.listen(
+        _onBackgroundTransferEvent,
+      );
+    }
+    _shareChannel.setMethodCallHandler(_handleShareChannelCall);
+    _downloadsChannel.setMethodCallHandler(_handleDownloadsChannelCall);
     _enableHighRefreshRate();
     unawaited(_initAppCacheDirPath());
     _initWebView();
+    unawaited(_checkPendingSharedFiles());
   }
 
   Future<void> _initAppCacheDirPath() async {
@@ -7300,6 +8625,9 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       if (!completer.isCompleted) completer.complete(null);
     }
     _galleryImageBytesCompleters.clear();
+    _galleryAccessCache.clear();
+    _inFlightAccessFetches.clear();
+    _inFlightImageFileJobs.clear();
     for (final client in _activeDownloadClients.values) {
       try {
         client.close(force: true);
@@ -7307,6 +8635,14 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     }
     _activeDownloadClients.clear();
     _cancelledDownloadIds.clear();
+    _fastScrollHideTimer?.cancel();
+    _fastScrollHideTimer = null;
+    _shareAuthPollTimer?.cancel();
+    _shareAuthPollTimer = null;
+    _transferEventSub?.cancel();
+    _transferEventSub = null;
+    _shareChannel.setMethodCallHandler(null);
+    _downloadsChannel.setMethodCallHandler(null);
     _videoSourceNotifier.dispose();
     super.dispose();
   }
@@ -7324,11 +8660,45 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
 
   Future<void> _heicSerialQueue = Future<void>.value();
 
+  static String _sanitizeChromeMobileUserAgent(String ua) {
+    final cleaned = ua
+        .replaceAll(RegExp(r';\s*wv\b', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\bVersion/\d+(?:\.\d+)*\s*', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .trim();
+    return cleaned.isNotEmpty ? cleaned : _chromeMobileUserAgent;
+  }
+
+  static bool _isUpiOrIntentUrl(String url) {
+    final lower = url.trim().toLowerCase();
+    return lower.startsWith('upi://') ||
+        lower.startsWith('tez://') ||
+        lower.startsWith('gpay://') ||
+        lower.startsWith('phonepe://') ||
+        lower.startsWith('paytmmp://') ||
+        lower.startsWith('bhim://') ||
+        lower.startsWith('credpay://') ||
+        lower.startsWith('navi://') ||
+        lower.startsWith('intent://');
+  }
+
+  Future<void> _launchUpiIntent(String url) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _downloadsChannel.invokeMethod<bool>(
+        'launchUpiIntent',
+        <String, dynamic>{'url': url},
+      );
+    } catch (err) {
+      debugPrint('Failed to launch UPI intent ($url): $err');
+    }
+  }
+
   Future<void> _initWebView() async {
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(_bgDark)
-      ..setUserAgent(_chromeMobileUserAgent)
+      ..setUserAgent(_sanitizeChromeMobileUserAgent(_chromeMobileUserAgent))
       ..addJavaScriptChannel(
         'CloudGuardDownload',
         onMessageReceived: _handleDownloadChannelMessage,
@@ -7336,6 +8706,10 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       ..addJavaScriptChannel(
         'CloudGuardDownloadCancel',
         onMessageReceived: _handleDownloadCancelChannelMessage,
+      )
+      ..addJavaScriptChannel(
+        'CloudGuardUploadCancel',
+        onMessageReceived: _handleUploadCancelChannelMessage,
       )
       ..addJavaScriptChannel(
         'CloudGuardThumb',
@@ -7368,6 +8742,18 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       ..addJavaScriptChannel(
         'CloudGuardPrint',
         onMessageReceived: _handlePrintChannelMessage,
+      )
+      ..addJavaScriptChannel(
+        'CloudGuardFastScroll',
+        onMessageReceived: _handleFastScrollChannelMessage,
+      )
+      ..addJavaScriptChannel(
+        'CloudGuardGoogleAuth',
+        onMessageReceived: _handleGoogleAuthChannelMessage,
+      )
+      ..addJavaScriptChannel(
+        'CloudGuardPayment',
+        onMessageReceived: _handlePaymentChannelMessage,
       )
       ..setNavigationDelegate(
         NavigationDelegate(
@@ -7409,14 +8795,54 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
                   ? uaStr.substring(1, uaStr.length - 1)
                   : uaStr;
               if (cleanedUa.isNotEmpty && cleanedUa != 'null') {
-                _liveBrowserUserAgent = cleanedUa;
+                _liveBrowserUserAgent =
+                    _sanitizeChromeMobileUserAgent(cleanedUa);
               }
             } catch (_) {
               // Ignore transient navigation execution errors.
             }
+            if (_awaitingShareSignIn && _stagedShareItems.isNotEmpty) {
+              unawaited(_verifyAndResumeShareAfterSignIn());
+            }
+            if (Platform.isAndroid) {
+              unawaited(_syncActiveTransfersToHeader());
+            }
           },
           onNavigationRequest: (request) {
             final url = request.url;
+            if (_isUpiOrIntentUrl(url)) {
+              unawaited(_launchUpiIntent(url));
+              return NavigationDecision.prevent;
+            }
+            final uri = Uri.tryParse(url);
+            final host = (uri?.host ?? '').toLowerCase();
+            final isCashfreeCheckout =
+                host == 'payments.cashfree.com' ||
+                host == 'sandbox.cashfree.com' ||
+                (host.endsWith('.cashfree.com') &&
+                    host != 'sdk.cashfree.com' &&
+                    request.isMainFrame);
+            if (isCashfreeCheckout) {
+              final capturedOrderId = (_lastCapturedCashfreeOrderId != null &&
+                      _lastCapturedCashfreeOrderId!.isNotEmpty)
+                  ? _lastCapturedCashfreeOrderId
+                  : uri?.queryParameters['order_id'];
+              unawaited(_openCashfreeCustomTab(url, capturedOrderId));
+              return NavigationDecision.prevent;
+            }
+            if (host == 'challenges.cloudflare.com' ||
+                host.endsWith('.cloudflare.com')) {
+              return NavigationDecision.navigate;
+            }
+            if (url.contains('accounts.google.com/o/oauth2') ||
+                url.contains('accounts.google.com/gsi/select') ||
+                url.contains('accounts.google.com/v3/signin')) {
+              unawaited(_triggerNativeGoogleSignInFromWebView());
+              return NavigationDecision.prevent;
+            }
+            if (!request.isMainFrame) {
+              return NavigationDecision.navigate;
+            }
             final isInvoice = url.contains('/api/payments/invoice/');
             final isAttachment =
                 url.contains('response-content-disposition=attachment') ||
@@ -7454,36 +8880,146 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       await platformController.setAllowContentAccess(true);
       await platformController.setMixedContentMode(MixedContentMode.alwaysAllow);
       await platformController.setMediaPlaybackRequiresUserGesture(false);
+      final cookieManager = WebViewCookieManager().platform;
+      if (cookieManager is AndroidWebViewCookieManager) {
+        await cookieManager.setAcceptThirdPartyCookies(platformController, true);
+      }
       await _downloadsChannel.invokeMethod<bool>('configureWebView');
       await platformController.setOnShowFileSelector(
         (FileSelectorParams params) async {
           try {
-            final pickedFiles = params.mode == FileSelectorMode.openMultiple
-                ? await FilePicker.pickFiles()
-                : <PlatformFile>[?await FilePicker.pickFile()];
+            var isDirectory = false;
+            try {
+              final rawDirFlag = await _controller.runJavaScriptReturningResult(
+                'Boolean(window.__cgConsumeDirectoryPickerFlag && window.__cgConsumeDirectoryPickerFlag())',
+              );
+              isDirectory = rawDirFlag == true ||
+                  rawDirFlag.toString().toLowerCase() == 'true';
+            } catch (_) {}
+
+            final rawPicked = await _downloadsChannel.invokeMethod<List<dynamic>>(
+              'pickWebViewFiles',
+              <String, dynamic>{
+                'allowMultiple':
+                    isDirectory || params.mode == FileSelectorMode.openMultiple,
+                'isDirectory': isDirectory,
+                'isCaptureEnabled': params.isCaptureEnabled,
+                'acceptTypes': params.acceptTypes,
+              },
+            );
+            if (rawPicked == null || rawPicked.isEmpty) {
+              return <String>[];
+            }
+
             final uris = <String>[];
-            for (final picked in pickedFiles) {
-              final path = picked.path;
-              final uriStr = (path != null && path.isNotEmpty)
-                  ? File(path).uri.toString()
-                  : picked.uri.toString();
-              if (uriStr.isNotEmpty) {
-                uris.add(uriStr);
-                final pathOrUri =
-                    (path != null && path.isNotEmpty) ? path : uriStr;
-                _pickedFilesByName[picked.name] = _PickedFileEntry(
-                  name: picked.name,
-                  pathOrUri: pathOrUri,
-                  mimeType: _inferMediaMime(picked.name),
-                );
-                unawaited(
-                  _resolveNativeThumbnail(
-                    picked.name,
-                    _inferMediaMime(picked.name),
-                  ),
-                );
+            final relEntries = <Map<String, dynamic>>[];
+            final bgUploadJobs = <Map<String, dynamic>>[];
+            for (final rawItem in rawPicked) {
+              if (rawItem is! Map) continue;
+              final uriStr = (rawItem['uri'] ?? '').toString().trim();
+              final name = (rawItem['name'] ?? '').toString().trim();
+              final rawMime = (rawItem['mimeType'] ?? '').toString().trim();
+              final relPath = (rawItem['relativePath'] ?? '').toString().trim();
+              final sizeVal = rawItem['size'] is num
+                  ? (rawItem['size'] as num).toInt()
+                  : 0;
+              if (uriStr.isEmpty) continue;
+
+              uris.add(uriStr);
+              final effectiveName =
+                  name.isNotEmpty ? name : 'file_${uris.length}';
+              final effectiveMime =
+                  rawMime.isNotEmpty ? rawMime : _inferMediaMime(effectiveName);
+              _pickedFilesByName[effectiveName] = _PickedFileEntry(
+                name: effectiveName,
+                pathOrUri: uriStr,
+                mimeType: effectiveMime,
+              );
+              unawaited(
+                _resolveNativeThumbnail(effectiveName, effectiveMime),
+              );
+              bgUploadJobs.add(<String, dynamic>{
+                'id': 'web_${DateTime.now().microsecondsSinceEpoch}_${uris.length}',
+                'uriOrPath': uriStr,
+                'name': effectiveName,
+                'mimeType': effectiveMime ?? 'application/octet-stream',
+                'size': sizeVal,
+              });
+              if (relPath.isNotEmpty) {
+                relEntries.add(<String, dynamic>{
+                  'name': effectiveName,
+                  'size': sizeVal,
+                  'relativePath': relPath,
+                });
               }
             }
+
+            if (relEntries.isNotEmpty && mounted) {
+              try {
+                await _controller.runJavaScript(
+                  'window.__cgSetLastFolderRelativePaths && '
+                  'window.__cgSetLastFolderRelativePaths(${jsonEncode(relEntries)});',
+                );
+              } catch (_) {}
+            }
+
+            if (Platform.isAndroid &&
+                !isDirectory &&
+                bgUploadJobs.isNotEmpty &&
+                await _shouldRouteWebPickToBackgroundService()) {
+              String? activeFolderId;
+              try {
+                final curUrlStr = await _controller.currentUrl();
+                final curUri = curUrlStr != null ? Uri.tryParse(curUrlStr) : null;
+                final f = curUri?.queryParameters['folder']?.trim() ?? '';
+                if (f.isNotEmpty) activeFolderId = f;
+              } catch (_) {}
+
+              final enqueuedIds =
+                  await _backgroundTransferService.enqueueBackgroundUpload(
+                jobs: bgUploadJobs,
+                folderId: activeFolderId,
+              );
+              if (enqueuedIds.isNotEmpty) {
+                _webBgUploadIds.addAll(enqueuedIds);
+                for (var idx = 0; idx < enqueuedIds.length && idx < bgUploadJobs.length; idx++) {
+                  final job = bgUploadJobs[idx];
+                  final jSize = (job['size'] is num) ? (job['size'] as num).toInt() : 0;
+                  unawaited(
+                    _emitHeaderUploadEvent(
+                      id: enqueuedIds[idx],
+                      name: _sanitizeFileName((job['name'] ?? 'file').toString()),
+                      size: jSize,
+                      progress: 1,
+                      loaded: 0,
+                      total: jSize,
+                      status: 'uploading',
+                      stage: 'preparing',
+                    ),
+                  );
+                }
+                if (mounted) {
+                  final label = bgUploadJobs.length == 1
+                      ? 'Uploading ${bgUploadJobs.first['name']} in background'
+                      : 'Uploading ${bgUploadJobs.length} files in background';
+                  ScaffoldMessenger.of(context)
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          '$label (notification & header tray show live progress)',
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                        backgroundColor: const Color(0xFF065F46),
+                        duration: const Duration(seconds: 3),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                }
+                return <String>[];
+              }
+            }
+
             return uris;
           } catch (_) {
             return <String>[];
@@ -8091,26 +9627,71 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
   Future<Map<String, dynamic>?> _resolveGalleryItemAccess(
     NativeMediaItem item, {
     bool forceFresh = false,
+    String variant = 'full',
   }) async {
     if (item.id.isEmpty) return null;
-    final reqId = 'gacc_${++_galleryReqSeq}_${DateTime.now().millisecondsSinceEpoch}';
-    final completer = Completer<Map<String, dynamic>?>();
-    _galleryAccessCompleters[reqId] = completer;
+    final cacheKey = '${item.id}:$variant';
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (!forceFresh) {
+      final cached = _galleryAccessCache[cacheKey];
+      if (cached != null && cached.expiresAtMs - 60000 > nowMs) {
+        return cached.payload;
+      }
+      _galleryAccessCache.remove(cacheKey);
+      final inFlight = _inFlightAccessFetches[cacheKey];
+      if (inFlight != null) return inFlight;
+    } else {
+      _galleryAccessCache.remove(cacheKey);
+    }
+
+    final future = () async {
+      final reqId = 'gacc_${++_galleryReqSeq}_${DateTime.now().millisecondsSinceEpoch}';
+      final completer = Completer<Map<String, dynamic>?>();
+      _galleryAccessCompleters[reqId] = completer;
+      try {
+        await _controller.runJavaScript(
+          'window.__cgResolveItemAccessForNative && '
+          'window.__cgResolveItemAccessForNative('
+          '${jsonEncode(reqId)}, ${jsonEncode(item.id)}, '
+          '${item.isShared ? 'true' : 'false'}, ${forceFresh ? 'true' : 'false'});',
+        );
+        final res = await completer.future.timeout(
+          const Duration(seconds: 10),
+          onTimeout: () => null,
+        );
+        if (res != null) {
+          final urlStr = res['accessUrl']?.toString().trim() ??
+              res['url']?.toString().trim() ??
+              '';
+          final dlStr = res['downloadUrl']?.toString().trim() ?? '';
+          if (urlStr.isNotEmpty || dlStr.isNotEmpty) {
+            final expMs = DateTime.now().millisecondsSinceEpoch + 24 * 60 * 1000;
+            _galleryAccessCache[cacheKey] = _CachedGalleryAccess(
+              payload: res,
+              expiresAtMs: expMs,
+            );
+            if (_galleryAccessCache.length > 250) {
+              _galleryAccessCache.remove(_galleryAccessCache.keys.first);
+            }
+          }
+        }
+        return res;
+      } catch (_) {
+        return null;
+      } finally {
+        _galleryAccessCompleters.remove(reqId);
+      }
+    }();
+
+    if (!forceFresh) {
+      _inFlightAccessFetches[cacheKey] = future;
+    }
     try {
-      await _controller.runJavaScript(
-        'window.__cgResolveItemAccessForNative && '
-        'window.__cgResolveItemAccessForNative('
-        '${jsonEncode(reqId)}, ${jsonEncode(item.id)}, '
-        '${item.isShared ? 'true' : 'false'}, ${forceFresh ? 'true' : 'false'});',
-      );
-      return await completer.future.timeout(
-        const Duration(seconds: 10),
-        onTimeout: () => null,
-      );
-    } catch (_) {
-      return null;
+      return await future;
     } finally {
-      _galleryAccessCompleters.remove(reqId);
+      if (identical(_inFlightAccessFetches[cacheKey], future)) {
+        _inFlightAccessFetches.remove(cacheKey);
+      }
     }
   }
 
@@ -8168,73 +9749,101 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
 
   Future<String?> _resolveGalleryImageFile(NativeMediaItem item) async {
     if (!Platform.isAndroid || item.id.isEmpty) return null;
+    final existingJob = _inFlightImageFileJobs[item.id];
+    if (existingJob != null) return existingJob;
 
-    // 0. Check fast disk cache hit without waiting on WebView round-trips
-    final diskHit = await _nativeThumbChannel.invokeMethod<String>(
-      'resolveCachedImageFile',
-      <String, dynamic>{
-        'fileId': item.id,
-        'signedUrl': _isHttpUrl(item.accessUrl) ? item.accessUrl : '',
-        'headers': _isHttpUrl(item.accessUrl)
-            ? await _buildCloudGuardHeaders(item.accessUrl)
-            : const <String, String>{},
-      },
-    );
-    if (diskHit != null && diskHit.isNotEmpty) {
-      return diskHit;
-    }
-
-    // 1. Resolve accessUrl + downloadUrl + JWT authHeader from JS bridge
-    final resolved = await _resolveGalleryItemAccess(item, forceFresh: false);
-    final authHeader = resolved?['authHeader']?.toString().trim();
-    final primaryUrl = resolved?['accessUrl']?.toString().trim() ??
-        resolved?['url']?.toString().trim() ??
-        '';
-    final downloadUrl = resolved?['downloadUrl']?.toString().trim() ?? '';
-
-    final tried = <String>{};
-    for (final candidate in <String>[primaryUrl, downloadUrl]) {
-      if (!_isHttpUrl(candidate) || !tried.add(candidate)) continue;
-      final path = await _tryResolveViaKotlinCache(
-        item.id,
-        candidate,
-        authHeader: authHeader,
+    final job = () async {
+      // 0. Check fast disk cache hit without waiting on WebView round-trips
+      final cachedAccess = _galleryAccessCache['${item.id}:full']?.payload;
+      final hintUrl = _isHttpUrl(item.accessUrl)
+          ? item.accessUrl
+          : (cachedAccess?['accessUrl']?.toString().trim() ?? '');
+      final diskHit = await _nativeThumbChannel.invokeMethod<String>(
+        'resolveCachedImageFile',
+        <String, dynamic>{
+          'fileId': item.id,
+          'signedUrl': _isHttpUrl(hintUrl) ? hintUrl : '',
+          'headers': _isHttpUrl(hintUrl)
+              ? await _buildCloudGuardHeaders(
+                  hintUrl,
+                  authHeader: cachedAccess?['authHeader']?.toString().trim(),
+                )
+              : const <String, String>{},
+        },
       );
-      if (path != null && path.isNotEmpty) return path;
-    }
+      if (diskHit != null && diskHit.isNotEmpty) {
+        return diskHit;
+      }
 
-    // 2. Retry once with forceFresh + download-url endpoint
-    final fresh = await _resolveGalleryItemAccess(item, forceFresh: true);
-    final freshAuth = fresh?['authHeader']?.toString().trim() ?? authHeader;
-    final freshAccess = fresh?['accessUrl']?.toString().trim() ??
-        fresh?['url']?.toString().trim() ??
-        '';
-    final freshDl = fresh?['downloadUrl']?.toString().trim() ?? '';
-
-    for (final candidate in <String>[freshAccess, freshDl]) {
-      if (!_isHttpUrl(candidate) || !tried.add(candidate)) continue;
-      final path = await _tryResolveViaKotlinCache(
-        item.id,
-        candidate,
-        authHeader: freshAuth,
+      // 1. Resolve accessUrl + downloadUrl + JWT authHeader (hits Dart/JS URL cache when warm)
+      final resolved = await _resolveGalleryItemAccess(
+        item,
+        forceFresh: false,
+        variant: 'full',
       );
-      if (path != null && path.isNotEmpty) return path;
-    }
+      final authHeader = resolved?['authHeader']?.toString().trim();
+      final primaryUrl = resolved?['accessUrl']?.toString().trim() ??
+          resolved?['url']?.toString().trim() ??
+          '';
+      final downloadUrl = resolved?['downloadUrl']?.toString().trim() ?? '';
 
-    // 3. Fallback explicitly to __cgResolveDownloadUrlForNative
-    final dlMap = await _resolveGalleryDownloadMap(item);
-    final directDlUrl = dlMap?['url']?.toString().trim() ?? '';
-    final dlAuth = dlMap?['authHeader']?.toString().trim() ?? freshAuth;
-    if (_isHttpUrl(directDlUrl) && tried.add(directDlUrl)) {
-      final path = await _tryResolveViaKotlinCache(
-        item.id,
-        directDlUrl,
-        authHeader: dlAuth,
+      final tried = <String>{};
+      for (final candidate in <String>[primaryUrl, downloadUrl]) {
+        if (!_isHttpUrl(candidate) || !tried.add(candidate)) continue;
+        final path = await _tryResolveViaKotlinCache(
+          item.id,
+          candidate,
+          authHeader: authHeader,
+        );
+        if (path != null && path.isNotEmpty) return path;
+      }
+
+      // 2. Retry once with forceFresh + download-url endpoint
+      final fresh = await _resolveGalleryItemAccess(
+        item,
+        forceFresh: true,
+        variant: 'full',
       );
-      if (path != null && path.isNotEmpty) return path;
-    }
+      final freshAuth = fresh?['authHeader']?.toString().trim() ?? authHeader;
+      final freshAccess = fresh?['accessUrl']?.toString().trim() ??
+          fresh?['url']?.toString().trim() ??
+          '';
+      final freshDl = fresh?['downloadUrl']?.toString().trim() ?? '';
 
-    return null;
+      for (final candidate in <String>[freshAccess, freshDl]) {
+        if (!_isHttpUrl(candidate) || !tried.add(candidate)) continue;
+        final path = await _tryResolveViaKotlinCache(
+          item.id,
+          candidate,
+          authHeader: freshAuth,
+        );
+        if (path != null && path.isNotEmpty) return path;
+      }
+
+      // 3. Fallback explicitly to __cgResolveDownloadUrlForNative
+      final dlMap = await _resolveGalleryDownloadMap(item);
+      final directDlUrl = dlMap?['url']?.toString().trim() ?? '';
+      final dlAuth = dlMap?['authHeader']?.toString().trim() ?? freshAuth;
+      if (_isHttpUrl(directDlUrl) && tried.add(directDlUrl)) {
+        final path = await _tryResolveViaKotlinCache(
+          item.id,
+          directDlUrl,
+          authHeader: dlAuth,
+        );
+        if (path != null && path.isNotEmpty) return path;
+      }
+
+      return null;
+    }();
+
+    _inFlightImageFileJobs[item.id] = job;
+    try {
+      return await job;
+    } finally {
+      if (identical(_inFlightImageFileJobs[item.id], job)) {
+        _inFlightImageFileJobs.remove(item.id);
+      }
+    }
   }
 
   Future<NativeResolvedPhoto> _resolveGalleryPhotoFallback(
@@ -8402,6 +10011,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       authHeader: authHeader,
       mimeType: mimeType,
       totalSizeHint: item.size,
+      fileId: item.id,
+      isShared: item.isShared,
     );
   }
 
@@ -8768,6 +10379,9 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       final nativeIdRaw = decoded['nativeDownloadId'];
       if (dlId.isNotEmpty) {
         _cancelledDownloadIds.add(dlId);
+        if (Platform.isAndroid && _bgDownloadActiveIds.containsKey(dlId)) {
+          unawaited(_backgroundTransferService.cancelTransfer(dlId));
+        }
         final client = _activeDownloadClients.remove(dlId);
         if (client != null) {
           try {
@@ -8784,16 +10398,309 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     } catch (_) {}
   }
 
+  Future<bool> _shouldRouteWebPickToBackgroundService() async {
+    try {
+      final urlStr = await _controller.currentUrl();
+      if (urlStr == null) return false;
+      final uri = Uri.tryParse(urlStr);
+      if (uri == null) return false;
+      final path = uri.path;
+      final isVaultRoute =
+          path == '/dashboard' || path.startsWith('/dashboard/photos');
+      if (!isVaultRoute) return false;
+      if ((uri.queryParameters['view'] ?? '') == 'settings') return false;
+      final creds = await _backgroundTransferService.resolveAuthCredentials();
+      return (creds['authCookie']?.isNotEmpty == true) ||
+          (creds['authToken']?.isNotEmpty == true);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _emitHeaderUploadEvent({
+    required String id,
+    required String name,
+    required int size,
+    required double progress,
+    required int loaded,
+    required int total,
+    required String status,
+    String stage = '',
+    double speedBps = 0,
+    String? error,
+    bool isMalicious = false,
+  }) async {
+    if (!mounted) return;
+    try {
+      final payload = jsonEncode(<String, dynamic>{
+        'id': id,
+        'name': name,
+        'size': size,
+        'progress': progress,
+        'loaded': loaded,
+        'total': total,
+        'status': status,
+        'stage': stage.isNotEmpty ? stage : status,
+        'speedBps': speedBps,
+        'error': ?error,
+        'isMalicious': isMalicious,
+      });
+      await _controller.runJavaScript(
+        'window.__cgNotifyHeaderUpload && window.__cgNotifyHeaderUpload($payload);',
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _handleUploadCancelChannelMessage(
+    JavaScriptMessage message,
+  ) async {
+    try {
+      final decoded = jsonDecode(message.message);
+      if (decoded is! Map) return;
+      final jobId = decoded['jobId']?.toString().trim() ?? '';
+      if (jobId.isNotEmpty && Platform.isAndroid) {
+        _webBgUploadIds.remove(jobId);
+        await _backgroundTransferService.cancelTransfer(jobId);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _syncActiveTransfersToHeader() async {
+    try {
+      final snapshot = await _backgroundTransferService.getActiveTransfers();
+      for (final ev in snapshot) {
+        if (ev.kind == 'upload') {
+          await _emitHeaderUploadEvent(
+            id: ev.jobId,
+            name: _sanitizeFileName(ev.name),
+            size: ev.totalBytes,
+            progress: ev.progress,
+            loaded: ev.bytesTransferred,
+            total: ev.totalBytes,
+            status: ev.status,
+            stage: ev.stage,
+            speedBps: ev.speedBps,
+            error: ev.error,
+            isMalicious: ev.isMalicious,
+          );
+        } else if (ev.kind == 'download') {
+          await _emitHeaderDownloadEvent(
+            id: ev.jobId,
+            name: _sanitizeFileName(ev.name),
+            size: ev.totalBytes,
+            progress: ev.progress,
+            loaded: ev.bytesTransferred,
+            total: ev.totalBytes,
+            status: ev.status == 'active'
+                ? 'progress'
+                : (ev.status == 'queued'
+                    ? 'started'
+                    : (ev.status == 'error' ? 'failed' : ev.status)),
+            speedBps: ev.speedBps,
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _onBackgroundTransferEvent(BackgroundTransferEvent ev) {
+    if (!mounted) return;
+    if (ev.kind == 'download') {
+      if (ev.status == 'queued' || ev.status == 'active') {
+        _bgDownloadActiveIds[ev.jobId] = true;
+        unawaited(
+          _emitHeaderDownloadEvent(
+            id: ev.jobId,
+            name: _sanitizeFileName(ev.name),
+            size: ev.totalBytes > 0 ? ev.totalBytes : ev.bytesTransferred,
+            progress: ev.progress.clamp(1.0, 99.0),
+            loaded: ev.bytesTransferred,
+            total: ev.totalBytes,
+            status: ev.status == 'queued' ? 'started' : 'progress',
+            speedBps: ev.speedBps,
+          ),
+        );
+      } else if (ev.status == 'completed') {
+        _bgDownloadActiveIds.remove(ev.jobId);
+        final safeName = _sanitizeFileName(ev.name);
+        final finalSize =
+            ev.totalBytes > 0 ? ev.totalBytes : ev.bytesTransferred;
+        unawaited(
+          _emitHeaderDownloadEvent(
+            id: ev.jobId,
+            name: safeName,
+            size: finalSize,
+            progress: 100,
+            loaded: finalSize,
+            total: finalSize,
+            status: 'completed',
+          ),
+        );
+        final savedUri = ev.savedUri;
+        final label = ev.displayPath?.isNotEmpty == true
+            ? 'Saved to ${ev.displayPath}'
+            : 'Saved to Downloads/CloudGuard/$safeName';
+        _showSavedSnackBar(
+          label: label,
+          onOpen: (savedUri == null || savedUri.isEmpty)
+              ? null
+              : () async {
+                  final opened = await _downloadsChannel.invokeMethod<bool>(
+                    'openSavedFile',
+                    <String, dynamic>{
+                      'uri': savedUri,
+                      'mimeType': ev.mimeType,
+                    },
+                  );
+                  if (opened != true) {
+                    await SharePlus.instance.share(
+                      ShareParams(text: 'Downloads/CloudGuard/$safeName'),
+                    );
+                  }
+                },
+        );
+      } else if (ev.status == 'cancelled') {
+        _bgDownloadActiveIds.remove(ev.jobId);
+        unawaited(
+          _emitHeaderDownloadEvent(
+            id: ev.jobId,
+            name: _sanitizeFileName(ev.name),
+            size: ev.totalBytes,
+            progress: 0,
+            loaded: ev.bytesTransferred,
+            total: ev.totalBytes,
+            status: 'cancelled',
+          ),
+        );
+      } else if (ev.status == 'error' || ev.status == 'paused') {
+        _bgDownloadActiveIds.remove(ev.jobId);
+        unawaited(
+          _emitHeaderDownloadEvent(
+            id: ev.jobId,
+            name: _sanitizeFileName(ev.name),
+            size: ev.totalBytes,
+            progress: 0,
+            loaded: ev.bytesTransferred,
+            total: ev.totalBytes,
+            status: 'failed',
+          ),
+        );
+        if (ev.error != null && ev.error!.isNotEmpty) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(ev.error!, style: const TextStyle(color: Colors.white)),
+                backgroundColor: const Color(0xFFB91C1C),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+        }
+      }
+      return;
+    }
+
+    if (ev.kind == 'upload') {
+      final safeName = _sanitizeFileName(ev.name);
+      final totalSz = ev.totalBytes > 0 ? ev.totalBytes : ev.bytesTransferred;
+      final uiStatus = ev.status == 'cancelled'
+          ? 'canceled'
+          : (ev.status == 'queued' ? 'uploading' : ev.status);
+      final uiStage = ev.stage.isNotEmpty
+          ? ev.stage
+          : (ev.status == 'queued' ? 'preparing' : 'uploading');
+
+      unawaited(
+        _emitHeaderUploadEvent(
+          id: ev.jobId,
+          name: safeName,
+          size: totalSz,
+          progress: ev.isTerminal
+              ? (ev.status == 'completed' ? 100 : 0)
+              : ev.progress.clamp(1.0, 99.0),
+          loaded: ev.bytesTransferred,
+          total: totalSz,
+          status: uiStatus,
+          stage: uiStage,
+          speedBps: ev.speedBps,
+          error: ev.error,
+          isMalicious: ev.isMalicious,
+        ),
+      );
+
+      if (!ev.isTerminal) return;
+
+      final wasWebPick = _webBgUploadIds.remove(ev.jobId);
+      if (ev.status == 'completed') {
+        final folderJson = jsonEncode(ev.folderId);
+        unawaited(
+          _controller.runJavaScript(
+            'try {'
+            '  window.dispatchEvent(new CustomEvent("cloudguard:storage-updated"));'
+            '  window.dispatchEvent(new CustomEvent("cloudguard:files-updated", { detail: { folderId: $folderJson } }));'
+            '  window.dispatchEvent(new CustomEvent("cloudguard:refresh-files"));'
+            '} catch(_) {}',
+          ),
+        );
+        if (wasWebPick && _webBgUploadIds.isEmpty) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Uploaded $safeName to CloudGuard',
+                  style: const TextStyle(color: Colors.white),
+                ),
+                backgroundColor: const Color(0xFF065F46),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+        }
+      } else if (wasWebPick && ev.status == 'error') {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                ev.error ?? 'Upload failed for $safeName',
+                style: const TextStyle(color: Colors.white),
+              ),
+              backgroundColor: const Color(0xFF991B1B),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+      }
+    }
+  }
+
   Future<void> _downloadUrlAndSave(
     String url,
     String rawFileName, {
     String? authHeader,
     String? mimeType,
     int totalSizeHint = 0,
+    String? fileId,
+    bool isShared = false,
   }) async {
     final dlId = 'dl_${DateTime.now().microsecondsSinceEpoch}';
     var effectiveName = _sanitizeFileName(rawFileName);
     var totalBytes = totalSizeHint > 0 ? totalSizeHint : 0;
+
+    if (Platform.isAndroid) {
+      _bgDownloadActiveIds[dlId] = true;
+      await _backgroundTransferService.enqueueBackgroundDownload(
+        id: dlId,
+        url: url,
+        fileId: fileId,
+        isShared: isShared,
+        name: effectiveName,
+        mimeType: mimeType,
+        totalSizeHint: totalBytes,
+        authHeaderOverride: authHeader,
+      );
+      return;
+    }
+
     var receivedBytes = 0;
 
     final httpClient = HttpClient();
@@ -9168,7 +11075,495 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     }
   }
 
+  void _handleFastScrollChannelMessage(JavaScriptMessage message) {
+    if (!mounted) return;
+    try {
+      final decoded = jsonDecode(message.message);
+      if (decoded is! Map) return;
+      final eligible = decoded['eligible'] == true;
+      final scrollActive = decoded['scrollActive'] == true;
+      final frac = (decoded['frac'] is num)
+          ? (decoded['frac'] as num).toDouble().clamp(0.0, 1.0)
+          : _fastScrollFraction;
+      final label = (decoded['label'] ?? '').toString().trim();
+
+      final nextSections = <_FastScrollSection>[];
+      final rawSections = decoded['sections'];
+      if (rawSections is List) {
+        for (final entry in rawSections) {
+          if (entry is Map) {
+            final sFrac = (entry['frac'] is num)
+                ? (entry['frac'] as num).toDouble().clamp(0.0, 1.0)
+                : 0.0;
+            final sLabel = (entry['label'] ?? '').toString().trim();
+            if (sLabel.isNotEmpty) {
+              nextSections.add(_FastScrollSection(frac: sFrac, label: sLabel));
+            }
+          }
+        }
+      }
+
+      final nextMarkers = <_FastScrollSection>[];
+      final rawMarkers = decoded['markers'];
+      if (rawMarkers is List) {
+        for (final entry in rawMarkers) {
+          if (entry is Map) {
+            final mFrac = (entry['frac'] is num)
+                ? (entry['frac'] as num).toDouble().clamp(0.0, 1.0)
+                : 0.0;
+            final mLabel = (entry['label'] ?? '').toString().trim();
+            if (mLabel.isNotEmpty) {
+              nextMarkers.add(_FastScrollSection(frac: mFrac, label: mLabel));
+            }
+          }
+        }
+      }
+
+      if (!eligible) {
+        _fastScrollHideTimer?.cancel();
+        if (_fastScrollEligible || _fastScrollVisible) {
+          setState(() {
+            _fastScrollEligible = false;
+            _fastScrollVisible = false;
+            _isFastScrubbing = false;
+            _fastScrollSections = const <_FastScrollSection>[];
+            _fastScrollMarkers = const <_FastScrollSection>[];
+          });
+        }
+        return;
+      }
+
+      setState(() {
+        _fastScrollEligible = true;
+        if (!_isFastScrubbing) {
+          _fastScrollFraction = frac;
+          if (label.isNotEmpty) {
+            _fastScrollLabel = label;
+          } else if (nextSections.isNotEmpty) {
+            _fastScrollLabel = _resolveLabelForFraction(frac, nextSections);
+          } else {
+            _fastScrollLabel = '';
+          }
+        }
+        _fastScrollSections = nextSections;
+        _fastScrollMarkers = nextMarkers;
+        if (scrollActive) {
+          _fastScrollVisible = true;
+        }
+      });
+
+      if (scrollActive && !_isFastScrubbing) {
+        _scheduleFastScrollAutoHide();
+      }
+    } catch (_) {}
+  }
+
+  String _resolveLabelForFraction(
+    double frac,
+    List<_FastScrollSection> sections,
+  ) {
+    if (sections.isEmpty) return '';
+    var resolved = sections.first.label;
+    for (final s in sections) {
+      if (s.frac <= frac + 0.008) {
+        resolved = s.label;
+      } else {
+        break;
+      }
+    }
+    return resolved;
+  }
+
+  void _scheduleFastScrollAutoHide() {
+    _fastScrollHideTimer?.cancel();
+    _fastScrollHideTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (!mounted || _isFastScrubbing) return;
+      setState(() {
+        _fastScrollVisible = false;
+      });
+    });
+  }
+
+  void _dispatchWebFastScroll(double frac) {
+    final clamped = frac.clamp(0.0, 1.0);
+    if (_fastScrollJsInFlight) {
+      _pendingFastScrollFrac = clamped;
+      return;
+    }
+    _fastScrollJsInFlight = true;
+    _controller
+        .runJavaScript(
+          'window.__cgFastScrollToFraction && '
+          'window.__cgFastScrollToFraction(${clamped.toStringAsFixed(5)});',
+        )
+        .whenComplete(() {
+      _fastScrollJsInFlight = false;
+      final queued = _pendingFastScrollFrac;
+      _pendingFastScrollFrac = null;
+      if (queued != null && mounted) {
+        _dispatchWebFastScroll(queued);
+      }
+    });
+  }
+
+  void _setWebFastScrubbing(bool active) {
+    unawaited(
+      _controller.runJavaScript(
+        'window.__cgSetFastScrubbing && '
+        'window.__cgSetFastScrubbing(${active ? 'true' : 'false'});',
+      ),
+    );
+  }
+
+  Future<String?> _readWebViewLocalToken() async {
+    try {
+      final raw = await _controller.runJavaScriptReturningResult(
+        '(function(){ try { return localStorage.getItem("token") || ""; } catch(_) { return ""; } })()',
+      );
+      final str = raw.toString().trim();
+      final cleaned =
+          (str.startsWith('"') && str.endsWith('"') && str.length >= 2)
+              ? str.substring(1, str.length - 1)
+              : str;
+      if (cleaned.isEmpty ||
+          cleaned == 'null' ||
+          cleaned == 'undefined' ||
+          cleaned == 'cookie-session') {
+        return null;
+      }
+      return cleaned;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _persistAuthSessionToWebView(
+    String? token,
+    Map<String, dynamic> userMap,
+  ) async {
+    try {
+      final tokenJs = (token != null && token.isNotEmpty)
+          ? 'localStorage.setItem("token", ${jsonEncode(token)});'
+          : 'localStorage.removeItem("token");';
+      final userJs = jsonEncode(jsonEncode(userMap));
+      await _controller.runJavaScript(
+        'try {'
+        '  localStorage.setItem("cg_session_active", "1");'
+        '  $tokenJs'
+        '  sessionStorage.removeItem("token");'
+        '  localStorage.setItem("user", $userJs);'
+        '  window.dispatchEvent(new Event("cloudguard:auth-changed"));'
+        '  window.dispatchEvent(new Event("auth-change"));'
+        '  window.dispatchEvent(new Event("storage"));'
+        '} catch(_) {}',
+      );
+    } catch (_) {}
+  }
+
+  void _handleGoogleAuthChannelMessage(JavaScriptMessage message) {
+    if (!mounted) return;
+    try {
+      final decoded = jsonDecode(message.message);
+      if (decoded is! Map) return;
+      final action = (decoded['action'] ?? '').toString();
+      if (action == 'signIn') {
+        unawaited(
+          _triggerNativeGoogleSignInFromWebView(
+            sourceHref: (decoded['href'] ?? '').toString(),
+          ),
+        );
+      } else if (action == 'signOut') {
+        unawaited(_googleAuthService.signOutGoogleOnly());
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _triggerNativeGoogleSignInFromWebView({
+    String sourceHref = '',
+  }) async {
+    if (!mounted || _nativeGoogleAuthInFlight) return;
+    _nativeGoogleAuthInFlight = true;
+    try {
+      final res = await _googleAuthService.pickAccountAndSignIn(
+        context: context,
+        switchAccount: false,
+      );
+      if (!mounted) return;
+
+      if (res.cancelled) return;
+      if (!res.succeeded) {
+        final msg = res.errorMessage ?? 'Google Sign-In failed.';
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(msg, style: const TextStyle(color: Colors.white)),
+              backgroundColor: const Color(0xFF991B1B),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        return;
+      }
+
+      if (_awaitingShareSignIn && _stagedShareItems.isNotEmpty) {
+        _shareAuthPollTimer?.cancel();
+        _shareAuthPollTimer = null;
+        setState(() {
+          _awaitingShareSignIn = false;
+          _showShareUploadSheet = true;
+        });
+      }
+
+      String destPath = '/dashboard';
+      try {
+        final uri = sourceHref.isNotEmpty
+            ? Uri.tryParse(sourceHref)
+            : Uri.tryParse((await _controller.currentUrl()) ?? '');
+        final redirect = uri?.queryParameters['redirect']?.trim() ?? '';
+        if (redirect.startsWith('/') && !redirect.startsWith('//')) {
+          destPath = redirect;
+        }
+      } catch (_) {}
+
+      final targetUri = Uri.parse('https://cloudguard.site$destPath');
+      await _controller.loadRequest(targetUri);
+    } finally {
+      _nativeGoogleAuthInFlight = false;
+    }
+  }
+
+  Future<GoogleAuthResult> _handleShareNativeGoogleSignIn(
+    BuildContext sheetContext, {
+    bool switchAccount = false,
+  }) async {
+    return _googleAuthService.pickAccountAndSignIn(
+      context: sheetContext,
+      switchAccount: switchAccount,
+    );
+  }
+
+  Future<void> _clearWebViewLocalSession() async {
+    try {
+      await _controller.runJavaScript(
+        'try { localStorage.removeItem("token"); '
+        'localStorage.removeItem("user"); '
+        'localStorage.removeItem("cg_session_active"); } catch(_) {}',
+      );
+    } catch (_) {}
+  }
+
+  Future<dynamic> _handleShareChannelCall(MethodCall call) async {
+    if (call.method == 'onSharedFilesReceived') {
+      _applyIncomingSharedPayload(call.arguments);
+    }
+    return null;
+  }
+
+  Future<dynamic> _handleDownloadsChannelCall(MethodCall call) async {
+    if (call.method == 'onCashfreeCheckoutReturned') {
+      final args = call.arguments;
+      String? orderId;
+      if (args is Map) {
+        orderId = args['orderId']?.toString().trim();
+      } else if (args != null) {
+        orderId = args.toString().trim();
+      }
+      orderId = (orderId != null && orderId.isNotEmpty)
+          ? orderId
+          : _lastCapturedCashfreeOrderId;
+      if (orderId != null && orderId.isNotEmpty && !_cashfreeVerifyInFlight) {
+        _cashfreeVerifyInFlight = true;
+        try {
+          await _controller.runJavaScript(
+            'window.__cgVerifyCashfreeOrder && window.__cgVerifyCashfreeOrder(${jsonEncode(orderId)});',
+          );
+        } catch (err) {
+          _cashfreeVerifyInFlight = false;
+          debugPrint('Cashfree return verification call failed: $err');
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<void> _openCashfreeCustomTab(String url, String? orderId) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _downloadsChannel.invokeMethod<bool>(
+        'openCashfreeCustomTab',
+        <String, dynamic>{
+          'url': url,
+          'orderId': orderId ?? '',
+        },
+      );
+    } catch (err) {
+      debugPrint('Failed to open Cashfree Custom Tab: $err');
+    }
+  }
+
+  void _handlePaymentChannelMessage(JavaScriptMessage message) {
+    try {
+      final decoded = jsonDecode(message.message);
+      if (decoded is! Map<String, dynamic>) return;
+      final type = decoded['type']?.toString() ?? '';
+      final orderId = decoded['orderId']?.toString().trim() ?? '';
+      if (type == 'orderCreated' && orderId.isNotEmpty) {
+        _lastCapturedCashfreeOrderId = orderId;
+      } else if (type == 'verifyResult') {
+        _cashfreeVerifyInFlight = false;
+        final paid = decoded['paid'] == true;
+        if (paid) {
+          _lastCapturedCashfreeOrderId = null;
+        }
+        if (Platform.isAndroid) {
+          unawaited(
+            _downloadsChannel.invokeMethod<bool>('clearPendingCashfreeOrder'),
+          );
+        }
+      }
+    } catch (_) {
+      _cashfreeVerifyInFlight = false;
+    }
+  }
+
+  Future<void> _checkPendingSharedFiles() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final raw = await _shareChannel.invokeMethod<dynamic>('getPendingSharedFiles');
+      _applyIncomingSharedPayload(raw);
+    } catch (_) {}
+  }
+
+  void _applyIncomingSharedPayload(dynamic raw) {
+    if (!mounted || raw is! List || raw.isEmpty) return;
+    final parsed = raw
+        .whereType<Map>()
+        .map((m) => SharedUploadItem.fromMap(m))
+        .where((item) => item.path.isNotEmpty && item.size > 0)
+        .toList();
+    if (parsed.isEmpty) return;
+
+    _shareAuthPollTimer?.cancel();
+    setState(() {
+      _stagedShareItems = parsed;
+      _awaitingShareSignIn = false;
+      _showShareUploadSheet = true;
+    });
+  }
+
+  Future<void> _handleShareRequestSignIn() async {
+    if (!mounted) return;
+    setState(() {
+      _showShareUploadSheet = false;
+      _awaitingShareSignIn = true;
+    });
+    try {
+      await _controller.loadRequest(Uri.parse('https://cloudguard.site/login'));
+    } catch (_) {}
+
+    _shareAuthPollTimer?.cancel();
+    _shareAuthPollTimer = Timer.periodic(
+      const Duration(milliseconds: 1500),
+      (_) => unawaited(_verifyAndResumeShareAfterSignIn()),
+    );
+  }
+
+  Future<void> _verifyAndResumeShareAfterSignIn() async {
+    if (!mounted || !_awaitingShareSignIn || _stagedShareItems.isEmpty) {
+      _shareAuthPollTimer?.cancel();
+      return;
+    }
+    if (_checkingShareAuthNow) return;
+    _checkingShareAuthNow = true;
+    try {
+      final user = await _shareUploadService.fetchCurrentUser();
+      if (user != null && mounted && _awaitingShareSignIn) {
+        _shareAuthPollTimer?.cancel();
+        _shareAuthPollTimer = null;
+        setState(() {
+          _awaitingShareSignIn = false;
+          _showShareUploadSheet = true;
+        });
+      }
+    } catch (_) {
+    } finally {
+      _checkingShareAuthNow = false;
+    }
+  }
+
+  Future<void> _handleShareDismissed() async {
+    _shareAuthPollTimer?.cancel();
+    _shareAuthPollTimer = null;
+    await _shareUploadService.clearStaging();
+    if (mounted) {
+      setState(() {
+        _showShareUploadSheet = false;
+        _awaitingShareSignIn = false;
+        _stagedShareItems = <SharedUploadItem>[];
+      });
+    }
+    try {
+      await _shareChannel.invokeMethod<bool>('closeShareHost');
+    } catch (_) {}
+  }
+
+  Future<void> _handleShareUploadCompleted(ShareUploadBatchResult result) async {
+    _shareAuthPollTimer?.cancel();
+    _shareAuthPollTimer = null;
+    if (mounted) {
+      setState(() {
+        _showShareUploadSheet = false;
+        _awaitingShareSignIn = false;
+        _stagedShareItems = <SharedUploadItem>[];
+      });
+
+      final String message;
+      final Color bgColor;
+      if (result.malwareBlocked.isNotEmpty) {
+        message = result.uploadedCount > 0
+            ? 'Uploaded ${result.uploadedCount} file(s). Blocked threat: ${result.malwareBlocked.first}'
+            : result.malwareBlocked.first;
+        bgColor = const Color(0xFF991B1B);
+      } else if (result.errors.isNotEmpty) {
+        message =
+            'Uploaded ${result.uploadedCount} file(s), ${result.errors.length} failed.';
+        bgColor = const Color(0xFFB45309);
+      } else {
+        message = result.uploadedCount == 1
+            ? 'Uploaded 1 file to CloudGuard'
+            : 'Uploaded ${result.uploadedCount} files to CloudGuard';
+        bgColor = const Color(0xFF065F46);
+      }
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(message, style: const TextStyle(color: Colors.white)),
+            backgroundColor: bgColor,
+            duration: const Duration(seconds: 4),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    }
+
+    try {
+      await _controller.runJavaScript(
+        'try {'
+        '  window.dispatchEvent(new CustomEvent("cloudguard:refresh-files"));'
+        '  if (window.location.pathname.indexOf("/dashboard") === 0) {'
+        '    setTimeout(function() { window.location.reload(); }, 350);'
+        '  }'
+        '} catch(_) {}',
+      );
+    } catch (_) {}
+  }
+
   Future<void> _handleSystemBack() async {
+    if (_showShareUploadSheet) {
+      await _handleShareDismissed();
+      return;
+    }
     if (await _tryCloseWebOverlayOrDrawer()) {
       return;
     }
@@ -9215,6 +11610,85 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
                 _buildOfflineView()
               else
                 _buildWebView(),
+              if (!_hasNetworkError &&
+                  !_isVideoOverlayOpen &&
+                  !_isGalleryOverlayOpen &&
+                  !_showShareUploadSheet &&
+                  _fastScrollEligible)
+                _buildFastScrollOverlay(),
+              if (_awaitingShareSignIn &&
+                  !_showShareUploadSheet &&
+                  _stagedShareItems.isNotEmpty)
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 14,
+                  child: Material(
+                    color: const Color(0xF2191C24),
+                    borderRadius: BorderRadius.circular(14),
+                    elevation: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: _emerald.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.cloud_upload_outlined,
+                            color: _emerald,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Sign in to upload ${_stagedShareItems.length} '
+                              'shared ${_stagedShareItems.length == 1 ? 'file' : 'files'}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              setState(() {
+                                _awaitingShareSignIn = false;
+                                _showShareUploadSheet = true;
+                              });
+                            },
+                            child: const Text('Back'),
+                          ),
+                          TextButton(
+                            onPressed: _handleShareDismissed,
+                            style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xFFFCA5A5),
+                            ),
+                            child: const Text('Cancel'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              if (_showShareUploadSheet && _stagedShareItems.isNotEmpty)
+                Positioned.fill(
+                  child: ShareUploadSheet(
+                    items: _stagedShareItems,
+                    service: _shareUploadService,
+                    onNativeGoogleSignIn: _handleShareNativeGoogleSignIn,
+                    onRequestSignIn: _handleShareRequestSignIn,
+                    onDismissed: _handleShareDismissed,
+                    onUploadCompleted: _handleShareUploadCompleted,
+                  ),
+                ),
               if (_isLoading && !_hasNetworkError)
                 Positioned(
                   top: 0,
@@ -9230,6 +11704,227 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildFastScrollOverlay() {
+    const double thumbHitSize = 48.0;
+    const double thumbVisualSize = 40.0;
+    final bool showRail = _fastScrollVisible || _isFastScrubbing;
+
+    return Positioned(
+      top: 66,
+      bottom: 24,
+      right: 0,
+      width: 240,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final double maxH = constraints.maxHeight;
+          if (maxH <= thumbHitSize) {
+            return const SizedBox.shrink();
+          }
+          final double usableH = maxH - thumbHitSize;
+          final double thumbTop =
+              (_fastScrollFraction.clamp(0.0, 1.0) * usableH).clamp(0.0, usableH);
+          final double thumbCenterY = thumbTop + thumbHitSize / 2;
+          final String activeLabel = _fastScrollLabel.isNotEmpty
+              ? _fastScrollLabel
+              : _resolveLabelForFraction(
+                  _fastScrollFraction,
+                  _fastScrollSections,
+                );
+
+          void applyDragTop(double nextTop) {
+            final double clampedTop = nextTop.clamp(0.0, usableH);
+            final double nextFrac = (clampedTop / usableH).clamp(0.0, 1.0);
+            final String nextLabel = _fastScrollSections.isNotEmpty
+                ? _resolveLabelForFraction(nextFrac, _fastScrollSections)
+                : _fastScrollLabel;
+            setState(() {
+              _fastScrollVisible = true;
+              _fastScrollDragY = clampedTop;
+              _fastScrollFraction = nextFrac;
+              _fastScrollLabel = nextLabel;
+            });
+            _dispatchWebFastScroll(nextFrac);
+          }
+
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              // Non-interactive rail track, section markers, and active date bubble
+              Positioned.fill(
+                child: IgnorePointer(
+                  ignoring: true,
+                  child: AnimatedOpacity(
+                    opacity: showRail ? 1.0 : 0.0,
+                    duration: Duration(milliseconds: showRail ? 160 : 240),
+                    curve: Curves.easeOut,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        if (_isFastScrubbing)
+                          Positioned(
+                            top: thumbHitSize / 2,
+                            bottom: thumbHitSize / 2,
+                            right: 21,
+                            width: 2,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(1),
+                              ),
+                            ),
+                          ),
+                        if (_fastScrollMarkers.isNotEmpty && _isFastScrubbing)
+                          for (final marker in _fastScrollMarkers)
+                            if (((marker.frac * usableH + thumbHitSize / 2) -
+                                        thumbCenterY)
+                                    .abs() >
+                                28)
+                              Positioned(
+                                top: (marker.frac * usableH +
+                                        thumbHitSize / 2 -
+                                        9)
+                                    .clamp(0.0, maxH - 18),
+                                right: 48,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xCC18181B),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: Colors.white.withValues(alpha: 0.10),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    marker.label,
+                                    style: const TextStyle(
+                                      color: Color(0xFFD4D4D8),
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.2,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                        if (_isFastScrubbing && activeLabel.isNotEmpty)
+                          Positioned(
+                            top: (thumbCenterY - 18).clamp(0.0, maxH - 36),
+                            right: 54,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xF218181B),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.16),
+                                ),
+                                boxShadow: const [
+                                  BoxShadow(
+                                    color: Color(0x73000000),
+                                    blurRadius: 12,
+                                    offset: Offset(0, 4),
+                                  ),
+                                ],
+                              ),
+                              child: Text(
+                                activeLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: 0.1,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              // Strictly isolated 48x48 draggable thumb target (only active when visible)
+              if (showRail)
+                Positioned(
+                  top: thumbTop,
+                  right: 2,
+                  width: thumbHitSize,
+                  height: thumbHitSize,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onVerticalDragStart: (_) {
+                      _fastScrollHideTimer?.cancel();
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _isFastScrubbing = true;
+                        _fastScrollVisible = true;
+                        _fastScrollDragY = thumbTop;
+                      });
+                      _setWebFastScrubbing(true);
+                    },
+                    onVerticalDragUpdate: (details) {
+                      applyDragTop(_fastScrollDragY + details.delta.dy);
+                    },
+                    onVerticalDragEnd: (_) {
+                      setState(() {
+                        _isFastScrubbing = false;
+                      });
+                      _setWebFastScrubbing(false);
+                      _scheduleFastScrollAutoHide();
+                    },
+                    onVerticalDragCancel: () {
+                      setState(() {
+                        _isFastScrubbing = false;
+                      });
+                      _setWebFastScrubbing(false);
+                      _scheduleFastScrollAutoHide();
+                    },
+                    child: Center(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        width: thumbVisualSize,
+                        height: thumbVisualSize,
+                        decoration: BoxDecoration(
+                          color: _isFastScrubbing
+                              ? const Color(0xFF1F2937)
+                              : const Color(0xEB27272A),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: _isFastScrubbing
+                                ? _emerald.withValues(alpha: 0.85)
+                                : Colors.white.withValues(alpha: 0.18),
+                            width: _isFastScrubbing ? 1.5 : 1.0,
+                          ),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0x80000000),
+                              blurRadius: 10,
+                              offset: Offset(0, 3),
+                            ),
+                          ],
+                        ),
+                        child: Icon(
+                          Icons.unfold_more_rounded,
+                          size: 21,
+                          color: _isFastScrubbing ? _emerald : Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
   }

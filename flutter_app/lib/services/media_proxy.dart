@@ -52,6 +52,47 @@ class MediaProxy {
   int? get port => _server?.port;
   bool get isRunning => _server != null;
 
+  static const int _maxProxyDiskCacheBytes = 120 * 1024 * 1024;
+  static const Duration _staleTempAge = Duration(hours: 24);
+
+  Future<void> _evictImgCacheIfNeeded() async {
+    final cacheDir = _imgCacheDir;
+    if (cacheDir == null) return;
+    try {
+      final now = DateTime.now();
+      final entries = <FileSystemEntity>[];
+      await for (final entity in cacheDir.list(followLinks: false)) {
+        entries.add(entity);
+      }
+      final files = <({File file, int size, DateTime modified})>[];
+      var totalBytes = 0;
+      for (final entity in entries) {
+        if (entity is! File) continue;
+        try {
+          final stat = await entity.stat();
+          final name = entity.path.split(Platform.pathSeparator).last;
+          if ((name.endsWith('.tmp') || name.endsWith('.part')) &&
+              now.difference(stat.modified) > _staleTempAge) {
+            await entity.delete();
+            continue;
+          }
+          files.add((file: entity, size: stat.size, modified: stat.modified));
+          totalBytes += stat.size;
+        } catch (_) {}
+      }
+      if (totalBytes <= _maxProxyDiskCacheBytes) return;
+      final targetCap = (_maxProxyDiskCacheBytes * 85) ~/ 100;
+      files.sort((a, b) => a.modified.compareTo(b.modified));
+      for (final item in files) {
+        if (totalBytes <= targetCap) break;
+        try {
+          await item.file.delete();
+          totalBytes -= item.size;
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   Future<void> start() async {
     if (_server != null) return;
 
@@ -62,6 +103,7 @@ class MediaProxy {
       await cacheDir.create(recursive: true);
     }
     _imgCacheDir = cacheDir;
+    unawaited(_evictImgCacheIfNeeded());
 
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     _server = server;
@@ -330,6 +372,7 @@ class MediaProxy {
               await jpgFile.exists() &&
               await jpgFile.length() > 0) {
             unawaited(tempFile.delete().catchError((_) => tempFile));
+            unawaited(_evictImgCacheIfNeeded());
             return jpgFile.path;
           }
         }
@@ -345,6 +388,7 @@ class MediaProxy {
           await File('${cacheDir.path}${Platform.pathSeparator}$key.raw.ct')
               .writeAsString(upstreamCt, flush: true);
         }
+        unawaited(_evictImgCacheIfNeeded());
         return fallbackRawFile.path;
       } catch (_) {
         unawaited(tempFile.delete().catchError((_) => tempFile));
