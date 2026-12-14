@@ -434,10 +434,14 @@ export default function AuthPage() {
       setIsLoading(true);
       setOtpError('');
       const targetEmail = pendingEmail || formData.email;
-      const res = await axios.post(`${API_BASE_URL}/api/auth/verify-activation-otp`, {
-        email: targetEmail,
-        otp: enteredOtp,
-      });
+      const res = await axios.post(
+        `${API_BASE_URL}/api/auth/verify-activation-otp`,
+        {
+          email: targetEmail,
+          otp: enteredOtp,
+        },
+        getNativeAuthConfig()
+      );
 
       // 1. Immediately persist authentication session
       if (res.data?.token || res.data?.user) {
@@ -474,10 +478,14 @@ export default function AuthPage() {
     try {
       setIsLoading(true);
       setTwoFactorError('');
-      const res = await axios.post(`${API_BASE_URL}/api/auth/2fa/verify-login`, {
-        tempToken: twoFactorTempToken,
-        code: enteredCode,
-      });
+      const res = await axios.post(
+        `${API_BASE_URL}/api/auth/2fa/verify-login`,
+        {
+          tempToken: twoFactorTempToken,
+          code: enteredCode,
+        },
+        getNativeAuthConfig()
+      );
 
       if (res.data?.token || res.data?.user) {
         persistAuthSession(res.data?.token, res.data?.user);
@@ -527,11 +535,15 @@ export default function AuthPage() {
         const targetEmail = pendingEmail || formData.email;
         const enteredOtp = otpValues.join('');
 
-        await axios.post(`${API_BASE_URL}/api/auth/reset-password`, {
-          email: targetEmail,
-          otp: enteredOtp,
-          newPassword: formData.password,
-        });
+        await axios.post(
+          `${API_BASE_URL}/api/auth/reset-password`,
+          {
+            email: targetEmail,
+            otp: enteredOtp,
+            newPassword: formData.password,
+          },
+          getNativeAuthConfig()
+        );
         toast.success('Password reset successfully. Please log in.');
         setIsNewPasswordMode(false);
         setIsForgotPassword(false);
@@ -558,11 +570,15 @@ export default function AuthPage() {
 
         if (isForgotPassword) {
           try {
-            await axios.post(`${API_BASE_URL}/api/auth/verify-otp`, {
-              email: targetEmail,
-              otp: enteredOtp,
-              type: 'reset',
-            });
+            await axios.post(
+              `${API_BASE_URL}/api/auth/verify-otp`,
+              {
+                email: targetEmail,
+                otp: enteredOtp,
+                type: 'reset',
+              },
+              getNativeAuthConfig()
+            );
             setIsOtpMode(false);
             setIsNewPasswordMode(true);
           } catch (err) {

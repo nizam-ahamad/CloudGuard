@@ -82,9 +82,15 @@ const NATIVE_OTP_MAX_PER_HOUR = 3;
 const nativeOtpCooldownMap = new Map();
 
 function isNativeAndroidAppRequest(req) {
-  const ua = String(req?.headers?.['user-agent'] || '');
-  const platform = String(req?.headers?.['x-cloudguard-platform'] || '').toLowerCase().trim();
-  return /CloudGuardApp\//i.test(ua) && platform === 'android';
+  const ua = String(req?.get?.('user-agent') || req?.headers?.['user-agent'] || '');
+  const rawPlatform = Array.isArray(req?.headers?.['x-cloudguard-platform'])
+    ? req.headers['x-cloudguard-platform'].join(',')
+    : req?.headers?.['x-cloudguard-platform'];
+  const platformTokens = String(rawPlatform || '')
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+  return /CloudGuardApp\//i.test(ua) && platformTokens.includes('android');
 }
 
 function checkAndRecordNativeOtpCooldown(normalizedEmail) {
@@ -432,6 +438,12 @@ router.post('/register', authLimiter, async (req, res) => {
     if (!isNativeApp) {
       const turnstileCheck = await verifyTurnstileToken(req.body?.turnstileToken, req.ip);
       if (!turnstileCheck.success) {
+        console.warn('[Turnstile Reject]', {
+          path: req.path,
+          ua: req.get('user-agent'),
+          platform: req.headers['x-cloudguard-platform'],
+          origin: req.headers.origin,
+        });
         return res.status(400).json({ error: turnstileCheck.error, message: turnstileCheck.error });
       }
     }
@@ -870,6 +882,12 @@ router.post('/login', authLimiter, async (req, res) => {
     if (!isNativeAndroidAppRequest(req)) {
       const turnstileCheck = await verifyTurnstileToken(req.body?.turnstileToken, req.ip);
       if (!turnstileCheck.success) {
+        console.warn('[Turnstile Reject]', {
+          path: req.path,
+          ua: req.get('user-agent'),
+          platform: req.headers['x-cloudguard-platform'],
+          origin: req.headers.origin,
+        });
         return res.status(400).json({ error: turnstileCheck.error, message: turnstileCheck.error });
       }
     }
@@ -1049,6 +1067,12 @@ router.post('/forgot-password', otpLimiter, async (req, res) => {
     if (!isNativeApp) {
       const turnstileCheck = await verifyTurnstileToken(req.body?.turnstileToken, req.ip);
       if (!turnstileCheck.success) {
+        console.warn('[Turnstile Reject]', {
+          path: req.path,
+          ua: req.get('user-agent'),
+          platform: req.headers['x-cloudguard-platform'],
+          origin: req.headers.origin,
+        });
         return res.status(400).json({ error: turnstileCheck.error, message: turnstileCheck.error });
       }
     }
