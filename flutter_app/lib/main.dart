@@ -17,8 +17,62 @@ import 'services/share_upload_service.dart';
 import 'widgets/native_video_overlay.dart';
 import 'widgets/share_upload_sheet.dart';
 
+/// Fallback circular CloudGuard Shark logo matching the native Android launcher badge.
+final Uint8List _cloudGuardSplashLogoBytes = base64Decode(
+  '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',
+);
+Uint8List _resolvedSplashLogoBytes = _cloudGuardSplashLogoBytes;
+
+Future<void> _predecodeMemoryImage(Uint8List bytes) async {
+  final completer = Completer<void>();
+  try {
+    final stream = MemoryImage(bytes).resolve(ImageConfiguration.empty);
+    late ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (image, synchronousCall) {
+        try {
+          stream.removeListener(listener);
+        } catch (_) {}
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      },
+      onError: (_, _) {
+        try {
+          stream.removeListener(listener);
+        } catch (_) {}
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      },
+    );
+    stream.addListener(listener);
+    await completer.future.timeout(
+      const Duration(milliseconds: 250),
+      onTimeout: () {},
+    );
+  } catch (_) {}
+}
+
+Future<void> _prewarmLauncherSplashLogo() async {
+  if (Platform.isAndroid) {
+    try {
+      final nativeBytes = await const MethodChannel('site.cloudguard/downloads')
+          .invokeMethod<Uint8List>('getLauncherIconBytes')
+          .timeout(const Duration(milliseconds: 250));
+      if (nativeBytes != null && nativeBytes.length > 64) {
+        _resolvedSplashLogoBytes = nativeBytes;
+      }
+    } catch (_) {
+      // Fallback to embedded CloudGuard Shark PNG.
+    }
+  }
+  await _predecodeMemoryImage(_resolvedSplashLogoBytes);
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await _prewarmLauncherSplashLogo();
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Color(0xFF0A0A0A),
@@ -93,7 +147,8 @@ class CloudGuardWebShell extends StatefulWidget {
   State<CloudGuardWebShell> createState() => _CloudGuardWebShellState();
 }
 
-class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
+class _CloudGuardWebShellState extends State<CloudGuardWebShell>
+    with WidgetsBindingObserver {
   static const Color _bgDark = Color(0xFF0A0A0A);
   static const Color _emerald = Color(0xFF10B981);
   static final Uri _initialUri = Uri.parse('https://cloudguard.site');
@@ -217,6 +272,72 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           'main div.group, main div.group *, main tbody tr, main tbody tr *, main div.divide-y > div, main div.divide-y > div * { -webkit-touch-callout: none !important; }'
         ].join('\n');
         targetHead.appendChild(msStyle);
+      }
+      if (!document.getElementById('cg-mobile-ui-polish')) {
+        var polishStyle = document.createElement('style');
+        polishStyle.id = 'cg-mobile-ui-polish';
+        polishStyle.textContent = [
+          '[data-cg-pwa-hidden="1"] { display: none !important; }',
+          'body:not(.cg-multiselect-active) main div[title="Select item"],',
+          'body:not(.cg-multiselect-active) main div[title="Select file"],',
+          'body:not(.cg-multiselect-active) main div[title="Select folder"],',
+          'body:not(.cg-multiselect-active) main div[title="Select all files"],',
+          'body:not(.cg-multiselect-active) main button[title="Select"],',
+          'body:not(.cg-multiselect-active) main div[title="Select"],',
+          'body:not(.cg-multiselect-active) main button[aria-label^="Select "],',
+          'body:not(.cg-multiselect-active) main div[aria-label^="Select "],',
+          'body:not(.cg-multiselect-active) main div.divide-y div.flex.items-center.gap-3 > div.w-5.h-5.rounded {',
+          '  display: none !important;',
+          '  opacity: 0 !important;',
+          '  pointer-events: none !important;',
+          '}',
+          'body:not(.cg-multiselect-active) main table thead th:first-child:has(div[title="Select all files"]),',
+          'body:not(.cg-multiselect-active) main table tbody td:first-child:has(div[title="Select file"]) {',
+          '  display: none !important;',
+          '}',
+          'body.cg-multiselect-active main div[title="Select item"],',
+          'body.cg-multiselect-active main div[title="Select file"],',
+          'body.cg-multiselect-active main div[title="Select folder"],',
+          'body.cg-multiselect-active main button[title="Select"],',
+          'body.cg-multiselect-active main div[title="Select"],',
+          'body.cg-multiselect-active main button[aria-label^="Select "],',
+          'body.cg-multiselect-active main div[aria-label^="Select "],',
+          'body.cg-multiselect-active main div.divide-y div.flex.items-center.gap-3 > div.w-5.h-5.rounded {',
+          '  opacity: 1 !important;',
+          '  pointer-events: auto !important;',
+          '}',
+          'main button[title="More options"],',
+          'main button[aria-label="More options"] {',
+          '  background: transparent !important;',
+          '  background-color: transparent !important;',
+          '  border: none !important;',
+          '  border-color: transparent !important;',
+          '  box-shadow: none !important;',
+          '  backdrop-filter: none !important;',
+          '  -webkit-backdrop-filter: none !important;',
+          '  width: auto !important;',
+          '  height: auto !important;',
+          '  min-width: 28px !important;',
+          '  min-height: 28px !important;',
+          '  padding: 4px !important;',
+          '  border-radius: 9999px !important;',
+          '  color: rgba(23, 23, 23, 0.75) !important;',
+          '}',
+          'html.dark main button[title="More options"],',
+          'html.dark main button[aria-label="More options"] {',
+          '  color: rgba(255, 255, 255, 0.75) !important;',
+          '}',
+          'main button[title="More options"] svg,',
+          'main button[aria-label="More options"] svg {',
+          '  color: currentColor !important;',
+          '  stroke: currentColor !important;',
+          '}',
+          'main button[title="More options"]:active,',
+          'main button[aria-label="More options"]:active {',
+          '  background: rgba(115, 115, 115, 0.14) !important;',
+          '}'
+        ].join('\n');
+        targetHead.appendChild(polishStyle);
       }
       if (!document.getElementById('cg-unified-lightbox-style')) {
         var lbStyle = document.createElement('style');
@@ -6416,6 +6537,10 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
 
     var pending = null;
     var dragSelectActive = false;
+    var activeTouchDragged = false;
+    var lastScrollAt = 0;
+    var activeTouchStartX = 0;
+    var activeTouchStartY = 0;
     var anchorIndex = -1;
     var targetState = true;
     var lastHoverIndex = -1;
@@ -6428,6 +6553,10 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     var cachedCards = [];
     var initialSelectionSet = new Set();
     var assumedStateMap = new Map();
+
+    var HOLD_DURATION_MS = 500;
+    var TOUCH_SLOP_PX = 8;
+    var SCROLL_ARREST_COOLDOWN_MS = 280;
 
     var CHECKBOX_SELECTOR = [
       'div[title="Select item"]',
@@ -6585,6 +6714,9 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           assumedStateMap.set(card, desired);
         }
       }
+      if (typeof window.__cgSyncMultiSelectUi === 'function') {
+        setTimeout(window.__cgSyncMultiSelectUi, 0);
+      }
     }
 
     function resolveHoveredCardIndex(x, y, cards) {
@@ -6643,6 +6775,28 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       return null;
     }
 
+    function getCurrentScrollTop() {
+      try {
+        var container = findScrollTarget();
+        var rootY = window.scrollY || window.pageYOffset ||
+          (document.documentElement ? document.documentElement.scrollTop : 0) ||
+          (document.body ? document.body.scrollTop : 0) || 0;
+        return rootY + (container ? container.scrollTop : 0);
+      } catch (e) {
+        return 0;
+      }
+    }
+
+    function markScrollActivity() {
+      lastScrollAt = Date.now();
+      if (pending) {
+        cancelPendingHold();
+      }
+    }
+
+    window.addEventListener('scroll', markScrollActivity, { capture: true, passive: true });
+    document.addEventListener('scroll', markScrollActivity, { capture: true, passive: true });
+
     function stopAutoScroll() {
       if (autoScrollRaf) {
         cancelAnimationFrame(autoScrollRaf);
@@ -6698,6 +6852,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     function cancelPendingHold() {
       if (pending) {
         if (pending.timerId) clearTimeout(pending.timerId);
+        pending.invalidated = true;
         pending = null;
       }
     }
@@ -6705,7 +6860,10 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     function activateDragSelect() {
       var info = pending;
       pending = null;
-      if (!info || !info.card || !info.card.isConnected || !isMultiSelectContextAllowed()) return;
+      if (!info || info.invalidated || !info.card || !info.card.isConnected || !isMultiSelectContextAllowed()) return;
+      if (activeTouchDragged) return;
+      if (Date.now() - lastScrollAt < SCROLL_ARREST_COOLDOWN_MS) return;
+      if (Math.abs(getCurrentScrollTop() - info.startScrollTop) > 1) return;
 
       var cards = getActiveCardsList(true);
       var idx = cards.indexOf(info.card);
@@ -6764,42 +6922,54 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       try {
         if (dragSelectActive) return;
         cancelPendingHold();
-        if (!isMultiSelectContextAllowed()) return;
+        activeTouchDragged = false;
         if (!e.touches || e.touches.length !== 1) return;
+        var touch = e.touches[0];
+        activeTouchStartX = touch.clientX;
+        activeTouchStartY = touch.clientY;
+        lastTouchX = touch.clientX;
+        lastTouchY = touch.clientY;
+
+        // Block long-press timer when user touches down to catch/stop an active or momentum scroll
+        if (Date.now() - lastScrollAt < SCROLL_ARREST_COOLDOWN_MS) return;
+        if (!isMultiSelectContextAllowed()) return;
 
         var tgt = e.target;
         if (!tgt || !tgt.closest) return;
-        if (tgt.closest('button[title="More options"], button[aria-label="More options"], [data-shared-menu-trigger="true"], [role="menu"], a, input, textarea, button[title="Download"], div.fixed.bottom-6.left-1\\/2')) {
+        if (tgt.closest('button[title="More options"], button[aria-label="More options"], [data-shared-menu-trigger="true"], [role="menu"], a, input, textarea, button, header, nav, button[title="Download"], div.fixed.bottom-6.left-1\\/2')) {
           return;
         }
         var card = findSelectableCardFromTarget(tgt);
         if (!card) return;
 
-        var touch = e.touches[0];
-        lastTouchX = touch.clientX;
-        lastTouchY = touch.clientY;
         pending = {
           card: card,
           startX: touch.clientX,
           startY: touch.clientY,
-          timerId: setTimeout(activateDragSelect, 220)
+          startScrollTop: getCurrentScrollTop(),
+          invalidated: false,
+          timerId: setTimeout(activateDragSelect, HOLD_DURATION_MS)
         };
       } catch (err) {}
     }, { capture: true, passive: true });
 
     document.addEventListener('touchmove', function(e) {
       try {
-        if (pending) {
-          if (!e.touches || e.touches.length !== 1) {
+        if (e.touches && e.touches.length > 1) {
+          cancelPendingHold();
+        } else if (e.touches && e.touches.length === 1 && !dragSelectActive) {
+          var mv = e.touches[0];
+          lastTouchX = mv.clientX;
+          lastTouchY = mv.clientY;
+          if (Math.hypot(mv.clientX - activeTouchStartX, mv.clientY - activeTouchStartY) > TOUCH_SLOP_PX) {
+            activeTouchDragged = true;
+            lastScrollAt = Date.now();
             cancelPendingHold();
-          } else {
-            var t = e.touches[0];
-            lastTouchX = t.clientX;
-            lastTouchY = t.clientY;
-            if (Math.hypot(t.clientX - pending.startX, t.clientY - pending.startY) > 14) {
-              cancelPendingHold();
-            }
           }
+        }
+        if (pending && (!e.touches || e.touches.length !== 1 ||
+            Math.hypot(e.touches[0].clientX - pending.startX, e.touches[0].clientY - pending.startY) > TOUCH_SLOP_PX)) {
+          cancelPendingHold();
         }
         if (!dragSelectActive) return;
         if (!e.touches || e.touches.length === 0) {
@@ -6814,9 +6984,23 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       } catch (err) {}
     }, { capture: true, passive: false });
 
+    document.addEventListener('pointermove', function(e) {
+      try {
+        if (dragSelectActive || e.pointerType === 'mouse') return;
+        if (Math.hypot(e.clientX - activeTouchStartX, e.clientY - activeTouchStartY) > TOUCH_SLOP_PX) {
+          activeTouchDragged = true;
+          lastScrollAt = Date.now();
+          cancelPendingHold();
+        }
+      } catch (err) {}
+    }, { capture: true, passive: true });
+
     document.addEventListener('touchend', function(e) {
       try {
         cancelPendingHold();
+        if (!e.touches || e.touches.length === 0) {
+          activeTouchDragged = false;
+        }
         if (dragSelectActive && (!e.touches || e.touches.length === 0)) {
           e.preventDefault();
           e.stopPropagation();
@@ -6827,6 +7011,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
 
     document.addEventListener('touchcancel', function() {
       try {
+        activeTouchDragged = false;
         endDragSelect(true);
       } catch (err) {}
     }, { capture: true, passive: true });
@@ -8482,6 +8667,157 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       });
     };
   })();
+
+  // --- Phase 1 Mobile UI Polish: PWA Install Card Removal & Multi-Select Chrome State ---
+  (function installMobileUiPolishController() {
+    if (window.__cgMobileUiPolishInstalled) return;
+    window.__cgMobileUiPolishInstalled = true;
+
+    function hidePwaInstallCard() {
+      try {
+        var nodes = document.querySelectorAll('h4, button, span');
+        for (var i = 0; i < nodes.length; i++) {
+          var txt = (nodes[i].textContent || '').trim();
+          if (txt === 'Install CloudGuard App' || txt === 'Install on Device') {
+            var card = nodes[i].closest('div.rounded-2xl');
+            if (card && card.textContent && card.textContent.indexOf('Install CloudGuard App') !== -1) {
+              if (card.getAttribute('data-cg-pwa-hidden') !== '1') {
+                card.setAttribute('data-cg-pwa-hidden', '1');
+                card.style.setProperty('display', 'none', 'important');
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    function hasActiveSelectionInDom() {
+      try {
+        var mainEl = document.querySelector('main');
+        if (mainEl) {
+          if (mainEl.querySelector(
+            '[title="Deselect item"], ' +
+            '[title="Deselect file"], ' +
+            '[title="Deselect folder"], ' +
+            '[title="Deselect"], ' +
+            '[aria-label^="Deselect "], ' +
+            'div.divide-y div.flex.items-center.gap-3 > div.w-5.h-5.rounded.bg-emerald-500'
+          )) {
+            return true;
+          }
+        }
+        var pill = document.querySelector('div.fixed.bottom-6.left-1\\/2');
+        if (pill && /\bselected\b/i.test(pill.textContent || '')) {
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function syncMobileUiPolish() {
+      hidePwaInstallCard();
+      if (document.body) {
+        var active = hasActiveSelectionInDom();
+        if (active) {
+          document.body.classList.add('cg-multiselect-active');
+        } else {
+          document.body.classList.remove('cg-multiselect-active');
+        }
+      }
+    }
+
+    window.__cgSyncMultiSelectUi = syncMobileUiPolish;
+
+    var polishRaf = 0;
+    function scheduleSync() {
+      if (polishRaf) return;
+      polishRaf = requestAnimationFrame(function() {
+        polishRaf = 0;
+        syncMobileUiPolish();
+      });
+    }
+
+    if (typeof MutationObserver === 'function') {
+      var root = document.body || document.documentElement;
+      if (root) {
+        var obs = new MutationObserver(scheduleSync);
+        obs.observe(root, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['title', 'aria-label', 'class']
+        });
+      }
+    }
+
+    document.addEventListener('click', scheduleSync, true);
+    syncMobileUiPolish();
+    setTimeout(syncMobileUiPolish, 200);
+    setTimeout(syncMobileUiPolish, 800);
+  })();
+
+  // --- Initial Cold-Launch Mount & Paint Watcher ---
+  (function installLaunchReadyWatcher() {
+    if (window.__cgLaunchReadySent || window.__cgLaunchWatcherInstalled) return;
+    window.__cgLaunchWatcherInstalled = true;
+
+    var obs = null;
+    var pollId = 0;
+
+    function isReactRendered() {
+      try {
+        var root = document.getElementById('root') || document.querySelector('#root');
+        if (root && root.children && root.children.length > 0) {
+          var rect = root.getBoundingClientRect();
+          if (rect && rect.height > 40) return true;
+        }
+        if (document.body && document.body.innerText && document.body.innerText.trim().length > 0) {
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function notifyAfterPaint() {
+      if (window.__cgLaunchReadySent) return;
+      window.__cgLaunchReadySent = true;
+      if (obs) {
+        try { obs.disconnect(); } catch (_) {}
+        obs = null;
+      }
+      if (pollId) {
+        clearInterval(pollId);
+        pollId = 0;
+      }
+      requestAnimationFrame(function() {
+        requestAnimationFrame(function() {
+          try {
+            if (window.CloudGuardLaunch && typeof window.CloudGuardLaunch.postMessage === 'function') {
+              window.CloudGuardLaunch.postMessage('ready');
+            }
+          } catch (_) {}
+        });
+      });
+    }
+
+    if (isReactRendered()) {
+      notifyAfterPaint();
+      return;
+    }
+
+    if (typeof MutationObserver === 'function') {
+      var target = document.documentElement || document.body;
+      if (target) {
+        obs = new MutationObserver(function() {
+          if (isReactRendered()) notifyAfterPaint();
+        });
+        obs.observe(target, { childList: true, subtree: true });
+      }
+    }
+    pollId = setInterval(function() {
+      if (isReactRendered()) notifyAfterPaint();
+    }, 80);
+  })();
 })();
 ''';
 
@@ -8492,8 +8828,11 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
   final Map<String, Future<String?>> _inFlightThumbJobs =
       <String, Future<String?>>{};
 
-  double _progress = 0;
-  bool _isLoading = true;
+  bool _isInitialLaunchLoading = true;
+  bool _initialLaunchOverlaySettled = false;
+  bool _initialLaunchFadeComplete = false;
+  Timer? _initialLaunchFallbackTimer;
+  Timer? _initialLaunchSettleTimer;
   bool _hasNetworkError = false;
   String? _errorMessage;
   bool _isVideoOverlayOpen = false;
@@ -8554,10 +8893,13 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
   bool _checkingShareAuthNow = false;
   String? _lastCapturedCashfreeOrderId;
   bool _cashfreeVerifyInFlight = false;
+  Timer? _resumeWakeTimer;
+  int _resumeRepaintTick = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _backgroundTransferService = BackgroundTransferService(
       transfersChannel: _transfersChannel,
       transferEventsChannel: _transferEventsChannel,
@@ -8586,6 +8928,10 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     }
     _shareChannel.setMethodCallHandler(_handleShareChannelCall);
     _downloadsChannel.setMethodCallHandler(_handleDownloadsChannelCall);
+    _initialLaunchFallbackTimer = Timer(
+      const Duration(seconds: 15),
+      _dismissInitialLaunchOverlay,
+    );
     _enableHighRefreshRate();
     unawaited(_initAppCacheDirPath());
     _initWebView();
@@ -8603,6 +8949,13 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _initialLaunchFallbackTimer?.cancel();
+    _initialLaunchFallbackTimer = null;
+    _initialLaunchSettleTimer?.cancel();
+    _initialLaunchSettleTimer = null;
+    _resumeWakeTimer?.cancel();
+    _resumeWakeTimer = null;
     for (final completer in _videoRetryCompleters.values) {
       if (!completer.isCompleted) {
         completer.complete(null);
@@ -8645,6 +8998,94 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     _downloadsChannel.setMethodCallHandler(null);
     _videoSourceNotifier.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _handleAppResumed();
+    }
+  }
+
+  void _handleAppResumed() {
+    if (!mounted) return;
+    WidgetsBinding.instance.scheduleFrame();
+    setState(() {
+      _resumeRepaintTick = (_resumeRepaintTick + 1) & 0x3FFFFFFF;
+    });
+    if (Platform.isAndroid) {
+      unawaited(_downloadsChannel.invokeMethod<bool>('wakeWebViewSurface'));
+    }
+    unawaited(_nudgeWebViewCompositor());
+    _resumeWakeTimer?.cancel();
+    _resumeWakeTimer = Timer(const Duration(milliseconds: 90), () {
+      if (!mounted) return;
+      WidgetsBinding.instance.scheduleFrame();
+      if (Platform.isAndroid) {
+        unawaited(_downloadsChannel.invokeMethod<bool>('wakeWebViewSurface'));
+      }
+      unawaited(_nudgeWebViewCompositor());
+    });
+  }
+
+  Future<void> _nudgeWebViewCompositor() async {
+    try {
+      await _controller.runJavaScript('''
+(function() {
+  try {
+    var root = document.documentElement;
+    if (!root) return;
+    var prev = root.style.transform || '';
+    root.style.transform = 'translateZ(0)';
+    requestAnimationFrame(function() {
+      try {
+        root.style.transform = prev;
+      } catch (_) {}
+    });
+  } catch (_) {}
+})();
+''');
+    } catch (_) {
+      // Ignore if controller is not ready or page is navigating.
+    }
+  }
+
+  void _dismissInitialLaunchOverlay() {
+    _initialLaunchFallbackTimer?.cancel();
+    _initialLaunchFallbackTimer = null;
+    _initialLaunchSettleTimer?.cancel();
+    _initialLaunchSettleTimer = null;
+    if (_initialLaunchOverlaySettled && !_isInitialLaunchLoading) return;
+    _initialLaunchOverlaySettled = true;
+    if (!mounted) return;
+    setState(() {
+      _isInitialLaunchLoading = false;
+    });
+  }
+
+  Future<void> _scheduleInitialLaunchDismissAfterFirstPaint() async {
+    if (_initialLaunchOverlaySettled || !_isInitialLaunchLoading) return;
+    try {
+      final raw = await _controller.runJavaScriptReturningResult(
+        '(function(){try{var r=document.getElementById("root")||document.querySelector("#root");'
+        'if(r&&r.children&&r.children.length>0){var rect=r.getBoundingClientRect();if(rect&&rect.height>40)return true;}'
+        'if(document.body&&document.body.innerText&&document.body.innerText.trim().length>0)return true;'
+        '}catch(_){}return false;})()',
+      );
+      final isMounted = raw == true || raw.toString().toLowerCase() == 'true';
+      if (!isMounted || !mounted || _initialLaunchOverlaySettled) return;
+      await _controller.runJavaScript(
+        'requestAnimationFrame(function() { requestAnimationFrame(function() {}); });',
+      );
+    } catch (_) {
+      return;
+    }
+    if (!mounted || _initialLaunchOverlaySettled) return;
+    _initialLaunchSettleTimer?.cancel();
+    _initialLaunchSettleTimer = Timer(
+      const Duration(milliseconds: 120),
+      _dismissInitialLaunchOverlay,
+    );
   }
 
   Future<void> _enableHighRefreshRate() async {
@@ -8755,22 +9196,21 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
         'CloudGuardPayment',
         onMessageReceived: _handlePaymentChannelMessage,
       )
+      ..addJavaScriptChannel(
+        'CloudGuardLaunch',
+        onMessageReceived: (_) => _dismissInitialLaunchOverlay(),
+      )
       ..setNavigationDelegate(
         NavigationDelegate(
-          onProgress: (progress) {
-            if (!mounted) return;
-            setState(() {
-              _progress = (progress / 100).clamp(0.0, 1.0);
-              _isLoading = progress < 100;
-            });
-          },
+          onProgress: (_) {},
           onPageStarted: (_) async {
             if (!mounted) return;
-            setState(() {
-              _isLoading = true;
-              _hasNetworkError = false;
-              _errorMessage = null;
-            });
+            if (_hasNetworkError || _errorMessage != null) {
+              setState(() {
+                _hasNetworkError = false;
+                _errorMessage = null;
+              });
+            }
             try {
               if (Platform.isAndroid) {
                 unawaited(_downloadsChannel.invokeMethod<bool>('configureWebView'));
@@ -8782,10 +9222,6 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           },
           onPageFinished: (_) async {
             if (!mounted) return;
-            setState(() {
-              _isLoading = false;
-              _progress = 1;
-            });
             try {
               await _controller.runJavaScript(_buildWebBridgeScript());
               final uaRaw = await _controller
@@ -8800,6 +9236,9 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
               }
             } catch (_) {
               // Ignore transient navigation execution errors.
+            }
+            if (!_initialLaunchOverlaySettled) {
+              unawaited(_scheduleInitialLaunchDismissAfterFirstPaint());
             }
             if (_awaitingShareSignIn && _stagedShareItems.isNotEmpty) {
               unawaited(_verifyAndResumeShareAfterSignIn());
@@ -8862,8 +9301,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
           },
           onWebResourceError: (error) {
             if (error.isForMainFrame == true && mounted) {
+              _dismissInitialLaunchOverlay();
               setState(() {
-                _isLoading = false;
                 _hasNetworkError = true;
                 _errorMessage = error.description.isNotEmpty
                     ? error.description
@@ -10072,7 +10511,8 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       _isGalleryOverlayOpen = true;
       await Navigator.of(context).push<void>(
         PageRouteBuilder<void>(
-          opaque: true,
+          opaque: false,
+          barrierColor: Colors.transparent,
           transitionDuration: const Duration(milliseconds: 160),
           reverseTransitionDuration: const Duration(milliseconds: 140),
           pageBuilder: (routeContext, _, _) => NativeMediaGalleryOverlay(
@@ -11056,7 +11496,6 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
     setState(() {
       _hasNetworkError = false;
       _errorMessage = null;
-      _isLoading = true;
     });
     await _controller.reload();
   }
@@ -11603,106 +12042,127 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell> {
       },
       child: Scaffold(
         backgroundColor: _bgDark,
-        body: SafeArea(
-          child: Stack(
-            children: [
-              if (_hasNetworkError)
-                _buildOfflineView()
-              else
-                _buildWebView(),
-              if (!_hasNetworkError &&
-                  !_isVideoOverlayOpen &&
-                  !_isGalleryOverlayOpen &&
-                  !_showShareUploadSheet &&
-                  _fastScrollEligible)
-                _buildFastScrollOverlay(),
-              if (_awaitingShareSignIn &&
-                  !_showShareUploadSheet &&
-                  _stagedShareItems.isNotEmpty)
-                Positioned(
-                  left: 12,
-                  right: 12,
-                  bottom: 14,
-                  child: Material(
-                    color: const Color(0xF2191C24),
-                    borderRadius: BorderRadius.circular(14),
-                    elevation: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            SafeArea(
+              child: Stack(
+                children: [
+                  if (_hasNetworkError)
+                    _buildOfflineView()
+                  else
+                    _buildWebView(),
+                  if (!_hasNetworkError &&
+                      !_isVideoOverlayOpen &&
+                      !_isGalleryOverlayOpen &&
+                      !_showShareUploadSheet &&
+                      _fastScrollEligible)
+                    _buildFastScrollOverlay(),
+                  if (_awaitingShareSignIn &&
+                      !_showShareUploadSheet &&
+                      _stagedShareItems.isNotEmpty)
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 14,
+                      child: Material(
+                        color: const Color(0xF2191C24),
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: _emerald.withValues(alpha: 0.45),
+                        elevation: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: _emerald.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.cloud_upload_outlined,
+                                color: _emerald,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Sign in to upload ${_stagedShareItems.length} '
+                                  'shared ${_stagedShareItems.length == 1 ? 'file' : 'files'}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () {
+                                  setState(() {
+                                    _awaitingShareSignIn = false;
+                                    _showShareUploadSheet = true;
+                                  });
+                                },
+                                child: const Text('Back'),
+                              ),
+                              TextButton(
+                                onPressed: _handleShareDismissed,
+                                style: TextButton.styleFrom(
+                                  foregroundColor: const Color(0xFFFCA5A5),
+                                ),
+                                child: const Text('Cancel'),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.cloud_upload_outlined,
-                            color: _emerald,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              'Sign in to upload ${_stagedShareItems.length} '
-                              'shared ${_stagedShareItems.length == 1 ? 'file' : 'files'}',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () {
-                              setState(() {
-                                _awaitingShareSignIn = false;
-                                _showShareUploadSheet = true;
-                              });
-                            },
-                            child: const Text('Back'),
-                          ),
-                          TextButton(
-                            onPressed: _handleShareDismissed,
-                            style: TextButton.styleFrom(
-                              foregroundColor: const Color(0xFFFCA5A5),
-                            ),
-                            child: const Text('Cancel'),
-                          ),
-                        ],
+                    ),
+                  if (_showShareUploadSheet && _stagedShareItems.isNotEmpty)
+                    Positioned.fill(
+                      child: ShareUploadSheet(
+                        items: _stagedShareItems,
+                        service: _shareUploadService,
+                        onNativeGoogleSignIn: _handleShareNativeGoogleSignIn,
+                        onRequestSignIn: _handleShareRequestSignIn,
+                        onDismissed: _handleShareDismissed,
+                        onUploadCompleted: _handleShareUploadCompleted,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (!_hasNetworkError && !_initialLaunchFadeComplete)
+              Positioned.fill(
+                child: IgnorePointer(
+                  ignoring: !_isInitialLaunchLoading,
+                  child: AnimatedOpacity(
+                    opacity: _isInitialLaunchLoading ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOut,
+                    onEnd: () {
+                      if (!_isInitialLaunchLoading && mounted) {
+                        setState(() => _initialLaunchFadeComplete = true);
+                      }
+                    },
+                    child: ColoredBox(
+                      color: const Color(0xFF000000),
+                      child: Center(
+                        child: Image.memory(
+                          _resolvedSplashLogoBytes,
+                          width: 112,
+                          height: 112,
+                          fit: BoxFit.contain,
+                          gaplessPlayback: true,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              if (_showShareUploadSheet && _stagedShareItems.isNotEmpty)
-                Positioned.fill(
-                  child: ShareUploadSheet(
-                    items: _stagedShareItems,
-                    service: _shareUploadService,
-                    onNativeGoogleSignIn: _handleShareNativeGoogleSignIn,
-                    onRequestSignIn: _handleShareRequestSignIn,
-                    onDismissed: _handleShareDismissed,
-                    onUploadCompleted: _handleShareUploadCompleted,
-                  ),
-                ),
-              if (_isLoading && !_hasNetworkError)
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: LinearProgressIndicator(
-                    value: _progress > 0 && _progress < 1 ? _progress : null,
-                    minHeight: 2,
-                    backgroundColor: Colors.transparent,
-                    valueColor: const AlwaysStoppedAnimation<Color>(_emerald),
-                  ),
-                ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     );

@@ -809,17 +809,27 @@ class NativeMediaGalleryOverlay extends StatefulWidget {
       _NativeMediaGalleryOverlayState();
 }
 
-class _NativeMediaGalleryOverlayState extends State<NativeMediaGalleryOverlay> {
+class _NativeMediaGalleryOverlayState extends State<NativeMediaGalleryOverlay>
+    with SingleTickerProviderStateMixin {
   static const Color _bgDark = Color(0xFF06070A);
   static const Color _emerald = Color(0xFF10B981);
+  static const double _dismissDragThresholdPx = 110.0;
+  static const double _dismissVelocityThresholdPxPerSec = 700.0;
 
   late List<NativeMediaItem> _items;
   late int _currentIndex;
   late PageController _pageController;
+  late final AnimationController _dismissAnimCtrl;
   bool _isCurrentPageZoomed = false;
   bool _chromeHidden = false;
   bool _isDownloading = false;
   bool _isDeleting = false;
+  bool _isDraggingVertical = false;
+  bool _isDismissing = false;
+  bool _animatingDismissOut = false;
+  double _dragOffsetY = 0.0;
+  double _animStartOffsetY = 0.0;
+  double _animEndOffsetY = 0.0;
   final Set<String> _prewarmedIds = <String>{};
 
   @override
@@ -829,15 +839,44 @@ class _NativeMediaGalleryOverlayState extends State<NativeMediaGalleryOverlay> {
     final maxIdx = _items.isEmpty ? 0 : _items.length - 1;
     _currentIndex = widget.initialIndex.clamp(0, maxIdx);
     _pageController = PageController(initialPage: _currentIndex);
+    _dismissAnimCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 200),
+    )..addListener(_onDismissAnimTick)
+     ..addStatusListener(_onDismissAnimStatus);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _prewarmAdjacentImages(_currentIndex);
   }
 
   @override
   void dispose() {
+    _dismissAnimCtrl.removeListener(_onDismissAnimTick);
+    _dismissAnimCtrl.removeStatusListener(_onDismissAnimStatus);
+    _dismissAnimCtrl.dispose();
     _pageController.dispose();
     _restoreGallerySystemUi();
     super.dispose();
+  }
+
+  void _onDismissAnimTick() {
+    if (!mounted) return;
+    final t = Curves.easeOutCubic.transform(_dismissAnimCtrl.value);
+    setState(() {
+      _dragOffsetY =
+          _animStartOffsetY + ((_animEndOffsetY - _animStartOffsetY) * t);
+    });
+  }
+
+  void _onDismissAnimStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed || !mounted) return;
+    if (_animatingDismissOut) {
+      unawaited(_handleClose());
+    } else {
+      setState(() {
+        _isDraggingVertical = false;
+        _dragOffsetY = 0.0;
+      });
+    }
   }
 
   Future<void> _restoreGallerySystemUi() async {
@@ -995,8 +1034,64 @@ class _NativeMediaGalleryOverlayState extends State<NativeMediaGalleryOverlay> {
   }
 
   void _toggleChrome() {
-    if (!mounted) return;
+    if (!mounted || _isDraggingVertical || _isDismissing) return;
     setState(() => _chromeHidden = !_chromeHidden);
+  }
+
+  void _handleVerticalDragStart(DragStartDetails details) {
+    if (_isCurrentPageZoomed || _isDismissing || _isDeleting) return;
+    if (_dismissAnimCtrl.isAnimating) {
+      _dismissAnimCtrl.stop();
+    }
+    setState(() {
+      _isDraggingVertical = true;
+      _animatingDismissOut = false;
+    });
+  }
+
+  void _handleVerticalDragUpdate(DragUpdateDetails details) {
+    if (!_isDraggingVertical || _isCurrentPageZoomed || _isDismissing) return;
+    setState(() {
+      _dragOffsetY += details.delta.dy;
+    });
+  }
+
+  void _handleVerticalDragEnd(DragEndDetails details) {
+    if (!_isDraggingVertical || _isDismissing) return;
+    final vy = details.velocity.pixelsPerSecond.dy;
+    final absDrag = _dragOffsetY.abs();
+    final shouldDismiss = absDrag >= _dismissDragThresholdPx ||
+        vy > _dismissVelocityThresholdPxPerSec ||
+        (_dragOffsetY < -18.0 && vy < -_dismissVelocityThresholdPxPerSec);
+
+    if (shouldDismiss) {
+      final sign = _dragOffsetY != 0.0
+          ? (_dragOffsetY >= 0.0 ? 1.0 : -1.0)
+          : (vy >= 0.0 ? 1.0 : -1.0);
+      setState(() {
+        _isDismissing = true;
+        _animatingDismissOut = true;
+      });
+      _animStartOffsetY = _dragOffsetY;
+      _animEndOffsetY = _dragOffsetY + (sign * 160.0);
+      _dismissAnimCtrl.duration = const Duration(milliseconds: 140);
+      _dismissAnimCtrl.forward(from: 0.0);
+    } else {
+      _animatingDismissOut = false;
+      _animStartOffsetY = _dragOffsetY;
+      _animEndOffsetY = 0.0;
+      _dismissAnimCtrl.duration = const Duration(milliseconds: 200);
+      _dismissAnimCtrl.forward(from: 0.0);
+    }
+  }
+
+  void _handleVerticalDragCancel() {
+    if (!_isDraggingVertical || _isDismissing) return;
+    _animatingDismissOut = false;
+    _animStartOffsetY = _dragOffsetY;
+    _animEndOffsetY = 0.0;
+    _dismissAnimCtrl.duration = const Duration(milliseconds: 200);
+    _dismissAnimCtrl.forward(from: 0.0);
   }
 
   @override
@@ -1007,6 +1102,14 @@ class _NativeMediaGalleryOverlayState extends State<NativeMediaGalleryOverlay> {
     final safePadding = MediaQuery.paddingOf(context);
     final currentItem = _items[_currentIndex];
     final sizeText = _formatMediaSize(currentItem.size);
+    final dragFraction = (_dragOffsetY.abs() / 240.0).clamp(0.0, 1.0);
+    final mediaScale = (1.0 - (0.22 * dragFraction)).clamp(0.78, 1.0);
+    final dismissFade = _animatingDismissOut
+        ? (1.0 - Curves.easeOut.transform(_dismissAnimCtrl.value)).clamp(0.0, 1.0)
+        : 1.0;
+    final bgAlpha = ((1.0 - dragFraction) * dismissFade).clamp(0.0, 1.0);
+    final hideOverlayChrome =
+        _chromeHidden || _isDraggingVertical || _isDismissing;
 
     return PopScope(
       canPop: false,
@@ -1016,48 +1119,81 @@ class _NativeMediaGalleryOverlayState extends State<NativeMediaGalleryOverlay> {
         }
       },
       child: Material(
-        color: _bgDark,
+        type: MaterialType.transparency,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            PageView.builder(
-              controller: _pageController,
-              itemCount: _items.length,
-              onPageChanged: _onPageChanged,
-              physics: _isCurrentPageZoomed
-                  ? const NeverScrollableScrollPhysics()
-                  : const BouncingScrollPhysics(),
-              itemBuilder: (context, index) {
-                final item = _items[index];
-                if (item.isVideo) {
-                  return _GalleryVideoPage(
-                    key: ValueKey<String>('vid_${item.id}_$index'),
-                    item: item,
-                    isActive: index == _currentIndex,
-                    showControls: !_chromeHidden,
-                    appCacheDirPath: widget.appCacheDirPath,
-                    resolveVideoSource: widget.resolveVideoSource,
-                    resolveHeaders: widget.resolveHeaders,
-                    onToggleControls: _toggleChrome,
-                  );
-                }
-                return _GalleryPhotoPage(
-                  key: ValueKey<String>('img_${item.id}_$index'),
-                  item: item,
-                  appCacheDirPath: widget.appCacheDirPath,
-                  resolveImageFile: widget.resolveImageFile,
-                  resolvePhotoFallback: widget.resolvePhotoFallback,
-                  resolveHeaders: widget.resolveHeaders,
-                  onTapStage: _toggleChrome,
-                  onZoomChanged: (zoomed) {
-                    if (index == _currentIndex &&
-                        _isCurrentPageZoomed != zoomed &&
-                        mounted) {
-                      setState(() => _isCurrentPageZoomed = zoomed);
-                    }
-                  },
-                );
-              },
+            // Dynamic black backdrop that reveals underlying grid as user pulls to dismiss
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color: _bgDark.withValues(alpha: bgAlpha),
+                ),
+              ),
+            ),
+
+            // Draggable/scalable media stage
+            GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onVerticalDragStart:
+                  _isCurrentPageZoomed ? null : _handleVerticalDragStart,
+              onVerticalDragUpdate:
+                  _isCurrentPageZoomed ? null : _handleVerticalDragUpdate,
+              onVerticalDragEnd:
+                  _isCurrentPageZoomed ? null : _handleVerticalDragEnd,
+              onVerticalDragCancel:
+                  _isCurrentPageZoomed ? null : _handleVerticalDragCancel,
+              child: Opacity(
+                opacity: dismissFade,
+                child: Transform.translate(
+                  offset: Offset(0.0, _dragOffsetY),
+                  child: Transform.scale(
+                    scale: mediaScale,
+                    alignment: Alignment.center,
+                    child: PageView.builder(
+                      controller: _pageController,
+                      itemCount: _items.length,
+                      onPageChanged: _onPageChanged,
+                      physics: (_isCurrentPageZoomed ||
+                              _isDraggingVertical ||
+                              _isDismissing)
+                          ? const NeverScrollableScrollPhysics()
+                          : const BouncingScrollPhysics(),
+                      itemBuilder: (context, index) {
+                        final item = _items[index];
+                        if (item.isVideo) {
+                          return _GalleryVideoPage(
+                            key: ValueKey<String>('vid_${item.id}_$index'),
+                            item: item,
+                            isActive: index == _currentIndex,
+                            showControls: !hideOverlayChrome,
+                            appCacheDirPath: widget.appCacheDirPath,
+                            resolveVideoSource: widget.resolveVideoSource,
+                            resolveHeaders: widget.resolveHeaders,
+                            onToggleControls: _toggleChrome,
+                          );
+                        }
+                        return _GalleryPhotoPage(
+                          key: ValueKey<String>('img_${item.id}_$index'),
+                          item: item,
+                          appCacheDirPath: widget.appCacheDirPath,
+                          resolveImageFile: widget.resolveImageFile,
+                          resolvePhotoFallback: widget.resolvePhotoFallback,
+                          resolveHeaders: widget.resolveHeaders,
+                          onTapStage: _toggleChrome,
+                          onZoomChanged: (zoomed) {
+                            if (index == _currentIndex &&
+                                _isCurrentPageZoomed != zoomed &&
+                                mounted) {
+                              setState(() => _isCurrentPageZoomed = zoomed);
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
             ),
 
             // Top Gallery App Bar
@@ -1066,10 +1202,10 @@ class _NativeMediaGalleryOverlayState extends State<NativeMediaGalleryOverlay> {
               left: 0,
               right: 0,
               child: IgnorePointer(
-                ignoring: _chromeHidden,
+                ignoring: hideOverlayChrome,
                 child: AnimatedOpacity(
-                  opacity: _chromeHidden ? 0.0 : 1.0,
-                  duration: const Duration(milliseconds: 180),
+                  opacity: hideOverlayChrome ? 0.0 : 1.0,
+                  duration: const Duration(milliseconds: 140),
                   child: Container(
                     padding: EdgeInsets.fromLTRB(
                       8,
@@ -1178,10 +1314,10 @@ class _NativeMediaGalleryOverlayState extends State<NativeMediaGalleryOverlay> {
                 left: 0,
                 right: 0,
                 child: IgnorePointer(
-                  ignoring: _chromeHidden,
+                  ignoring: hideOverlayChrome,
                   child: AnimatedOpacity(
-                    opacity: _chromeHidden ? 0.0 : 1.0,
-                    duration: const Duration(milliseconds: 180),
+                    opacity: hideOverlayChrome ? 0.0 : 1.0,
+                    duration: const Duration(milliseconds: 140),
                     child: Container(
                       padding: EdgeInsets.fromLTRB(
                         16,
@@ -1285,6 +1421,7 @@ class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
   bool _isLoadingFull = true;
   bool _hasError = false;
   bool _didAutoRecoverCorruptFile = false;
+  bool _isZoomed = false;
   TapDownDetails? _doubleTapDetails;
 
   @override
@@ -1324,7 +1461,11 @@ class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
 
   void _onTransformChanged() {
     final scale = _transformCtrl.value.getMaxScaleOnAxis();
-    widget.onZoomChanged(scale > 1.02);
+    final zoomed = scale > 1.02;
+    if (_isZoomed != zoomed && mounted) {
+      setState(() => _isZoomed = zoomed);
+    }
+    widget.onZoomChanged(zoomed);
   }
 
   bool _hasValidRasterHeaderSync(File file) {
@@ -1705,7 +1846,7 @@ class _GalleryPhotoPageState extends State<_GalleryPhotoPage>
           transformationController: _transformCtrl,
           minScale: 1.0,
           maxScale: 5.0,
-          panEnabled: true,
+          panEnabled: _isZoomed,
           scaleEnabled: true,
           child: SizedBox.expand(
             child: Center(child: content),

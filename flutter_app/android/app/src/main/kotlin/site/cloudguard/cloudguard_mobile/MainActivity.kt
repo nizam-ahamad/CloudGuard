@@ -15,6 +15,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
@@ -49,6 +50,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -189,8 +191,15 @@ class MainActivity : FlutterActivity() {
     private var pendingCashfreePaused: Boolean = false
     @Volatile
     private var pendingCashfreeLaunchedAtMs: Long = 0L
+    @Volatile
+    private var isFlutterUiReady: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition { !isFlutterUiReady }
+        mainHandler.postDelayed({
+            isFlutterUiReady = true
+        }, 2500L)
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -214,6 +223,11 @@ class MainActivity : FlutterActivity() {
         handleShareIntentIfPresent(intent, emitToFlutter = true)
     }
 
+    override fun onFlutterUiDisplayed() {
+        super.onFlutterUiDisplayed()
+        isFlutterUiReady = true
+    }
+
     override fun onPause() {
         super.onPause()
         if (!pendingCashfreeOrderId.isNullOrEmpty()) {
@@ -225,6 +239,12 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         enableHighestRefreshRate()
         configureAllWebViews(window?.decorView)
+        wakeEmbeddedWebViews(window?.decorView)
+        mainHandler.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                wakeEmbeddedWebViews(window?.decorView)
+            }
+        }, 80L)
         val orderId = pendingCashfreeOrderId
         val returnedFromTab = pendingCashfreePaused ||
             (pendingCashfreeLaunchedAtMs > 0L &&
@@ -240,6 +260,18 @@ class MainActivity : FlutterActivity() {
                 } catch (_: Throwable) {
                 }
             }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            wakeEmbeddedWebViews(window?.decorView)
+            mainHandler.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    wakeEmbeddedWebViews(window?.decorView)
+                }
+            }, 80L)
         }
     }
 
@@ -666,6 +698,20 @@ class MainActivity : FlutterActivity() {
                     "configureWebView" -> {
                         configureAllWebViews(window?.decorView)
                         result.success(true)
+                    }
+
+                    "wakeWebViewSurface" -> {
+                        wakeEmbeddedWebViews(window?.decorView)
+                        result.success(true)
+                    }
+
+                    "getLauncherIconBytes" -> {
+                        bgExecutor.execute {
+                            val bytes = loadLauncherIconPngBytes()
+                            mainHandler.post {
+                                result.success(bytes)
+                            }
+                        }
                     }
 
                     "cancelNativeDownload" -> {
@@ -2013,6 +2059,56 @@ class MainActivity : FlutterActivity() {
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
                 configureAllWebViews(view.getChildAt(i))
+            }
+        }
+    }
+
+    private fun loadLauncherIconPngBytes(): ByteArray? {
+        return try {
+            val drawable = try {
+                packageManager.getApplicationIcon(applicationInfo)
+            } catch (_: Throwable) {
+                ContextCompat.getDrawable(this, R.mipmap.ic_launcher)
+            } ?: return null
+            val size = 256
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bitmap.recycle()
+            out.toByteArray()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun wakeEmbeddedWebViews(view: View? = window?.decorView) {
+        if (view == null) return
+        if (view is WebView) {
+            try {
+                view.onResume()
+            } catch (_: Throwable) {
+            }
+            try {
+                view.resumeTimers()
+            } catch (_: Throwable) {
+            }
+            try {
+                view.postInvalidate()
+                view.requestLayout()
+            } catch (_: Throwable) {
+            }
+            try {
+                (view.parent as? View)?.postInvalidate()
+            } catch (_: Throwable) {
+            }
+            return
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                wakeEmbeddedWebViews(view.getChildAt(i))
             }
         }
     }
