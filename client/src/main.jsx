@@ -21,8 +21,30 @@ if (Capacitor.isNativePlatform()) {
 // Ensure cross-origin Set-Cookie (cg_vault_session, cg_auth_token) from api.cloudguard.site is sent & received on all API requests
 axios.defaults.withCredentials = true;
 
-// Ensure credentials on every request and strip invalid or placeholder Authorization headers
+const isExternalStorageUrl = (urlStr = '') => {
+  const s = String(urlStr || '');
+  return (
+    s.includes('X-Amz-Signature') ||
+    s.includes('X-Amz-Algorithm') ||
+    s.includes('AWSAccessKeyId') ||
+    s.includes('files.cloudguard.site') ||
+    s.includes('backblazeb2.com') ||
+    s.includes('amazonaws.com')
+  );
+};
+
+// Ensure credentials on every API request and strip Authorization headers on storage URLs or invalid placeholders
 axios.interceptors.request.use((config) => {
+  const fullUrl = config.baseURL && config.url && !/^https?:\/\//i.test(config.url)
+    ? `${config.baseURL}${config.url}`
+    : (config.url || '');
+  if (isExternalStorageUrl(fullUrl)) {
+    if (config.headers?.Authorization) delete config.headers.Authorization;
+    if (config.headers?.authorization) delete config.headers.authorization;
+    config.withCredentials = false;
+    return config;
+  }
+
   config.withCredentials = true;
 
   const authHeader = config.headers?.Authorization || config.headers?.authorization;
@@ -42,7 +64,7 @@ axios.interceptors.request.use((config) => {
   return config;
 });
 
-// Wrap native window.fetch to guarantee credentials: 'include' on all cross-subdomain API & file requests
+// Wrap native window.fetch to strip Authorization headers on external storage URLs and guarantee credentials on API calls
 const originalFetch = window.fetch.bind(window);
 window.fetch = (input, init = {}) => {
   const isNative = Capacitor.isNativePlatform();
@@ -52,12 +74,29 @@ window.fetch = (input, init = {}) => {
     resolvedInput = `${NATIVE_API_BASE}${input}`;
   }
   const url = typeof resolvedInput === 'string' ? resolvedInput : rawUrl;
+
+  if (isExternalStorageUrl(url)) {
+    const storageHeaders = new Headers(init.headers || (resolvedInput instanceof Request ? resolvedInput.headers : undefined));
+    storageHeaders.delete('Authorization');
+    storageHeaders.delete('authorization');
+    const isCdnUrl = url.includes('files.cloudguard.site');
+    const credentials = init.credentials ?? (isCdnUrl ? 'include' : 'omit');
+    return originalFetch(resolvedInput, {
+      ...init,
+      credentials,
+      headers: storageHeaders,
+    });
+  }
+
   const isApiCall =
     url.includes('/api/') ||
     url.startsWith('/api') ||
     url.includes('/api') ||
     url.includes('api.cloudguard.site') ||
-    url.includes('cloudguard.site') ||
+    url === 'https://cloudguard.site' ||
+    url.startsWith('https://cloudguard.site/') ||
+    url === 'https://www.cloudguard.site' ||
+    url.startsWith('https://www.cloudguard.site/') ||
     url.includes('localhost:5000') ||
     (API_BASE_URL && url.startsWith(API_BASE_URL));
 

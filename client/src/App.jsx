@@ -178,7 +178,58 @@ if (Capacitor.isNativePlatform()) {
   axios.defaults.baseURL = import.meta.env.VITE_API_URL || 'https://api.cloudguard.site';
 }
 axios.defaults.withCredentials = true;
+const isExternalStorageUrl = (urlStr = '') => {
+  const s = String(urlStr || '');
+  return (
+    s.includes('X-Amz-Signature') ||
+    s.includes('X-Amz-Algorithm') ||
+    s.includes('AWSAccessKeyId') ||
+    s.includes('files.cloudguard.site') ||
+    s.includes('backblazeb2.com') ||
+    s.includes('amazonaws.com')
+  );
+};
+
+const TEXT_PREVIEW_EXTENSIONS = new Set([
+  'txt', 'md', 'json', 'js', 'jsx', 'ts', 'tsx', 'html', 'css',
+  'py', 'java', 'c', 'cpp', 'log', 'xml', 'yaml', 'yml', 'csv',
+]);
+
+async function fetchTextPreviewContent(url) {
+  const isPresignedOrExternal =
+    url.includes('X-Amz-Signature') ||
+    url.includes('X-Amz-Algorithm') ||
+    url.includes('AWSAccessKeyId') ||
+    isExternalStorageUrl(url);
+  const isCdnUrl = url.includes('files.cloudguard.site');
+
+  // External presigned storage URLs (B2/S3) require unauthenticated GET with credentials omitted.
+  // files.cloudguard.site CDN worker validates cg_vault_session cookie (never Authorization header),
+  // falling back to credentials: 'omit' if edge cookies are blocked.
+  let res = await window.fetch(url, {
+    method: 'GET',
+    credentials: isCdnUrl ? 'include' : (isPresignedOrExternal ? 'omit' : 'same-origin'),
+  });
+  if (!res.ok && isCdnUrl) {
+    res = await window.fetch(url, { method: 'GET', credentials: 'omit' });
+  }
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return await res.text();
+}
+
 axios.interceptors.request.use((config) => {
+  const fullUrl = config.baseURL && config.url && !/^https?:\/\//i.test(config.url)
+    ? `${config.baseURL}${config.url}`
+    : (config.url || '');
+  if (isExternalStorageUrl(fullUrl)) {
+    if (config.headers?.Authorization) delete config.headers.Authorization;
+    if (config.headers?.authorization) delete config.headers.authorization;
+    config.withCredentials = false;
+    return config;
+  }
+
   config.withCredentials = true;
   const storedToken = localStorage.getItem('token') || sessionStorage.getItem('token');
   if (
@@ -3732,6 +3783,7 @@ function AppContent() {
         ['mp4', 'mkv', 'webm', 'mov', 'avi', 'flv', 'wmv', 'ogg', 'm4v', '3gp'].includes(type)
       );
       const cachedUrl = getCachedPreviewUrl(file._id);
+      const isTextPreviewFile = !isVideoFile && TEXT_PREVIEW_EXTENSIONS.has(type);
 
       if (cachedUrl) {
         if (previewRequestIdRef.current !== reqId) return;
@@ -3739,11 +3791,9 @@ function AppContent() {
         setPreviewFile(file);
         setIsPreviewOpen(true);
 
-        if (!isVideoFile && (type === 'txt' || type === 'md')) {
-          const textResponse = await fetch(cachedUrl, { credentials: 'include' });
-          if (previewRequestIdRef.current !== reqId) return;
-          if (!textResponse.ok) throw new Error("Failed to fetch file content");
-          const text = await textResponse.text();
+        if (isTextPreviewFile) {
+          setPreviewText('Loading...');
+          const text = await fetchTextPreviewContent(cachedUrl);
           if (previewRequestIdRef.current !== reqId) return;
           setPreviewText(text);
         }
@@ -3753,7 +3803,7 @@ function AppContent() {
       setPreviewUrl(null);
       setPreviewFile(file);
       setIsPreviewOpen(true);
-      if (!isVideoFile && (type === 'txt' || type === 'md')) {
+      if (isTextPreviewFile) {
         setPreviewText('Loading...');
       }
 
@@ -3763,11 +3813,8 @@ function AppContent() {
       cachePreviewUrl(file._id, url);
       setPreviewUrl(url);
 
-      if (!isVideoFile && (type === 'txt' || type === 'md')) {
-        const textResponse = await fetch(url, { credentials: 'include' });
-        if (previewRequestIdRef.current !== reqId) return;
-        if (!textResponse.ok) throw new Error("Failed to fetch file content");
-        const text = await textResponse.text();
+      if (isTextPreviewFile) {
+        const text = await fetchTextPreviewContent(url);
         if (previewRequestIdRef.current !== reqId) return;
         setPreviewText(text);
       }
@@ -3989,14 +4036,15 @@ function AppContent() {
       });
       setIsPreviewOpen(true);
 
-      if (ext === 'txt' || ext === 'md' || ext === 'csv' || ext === 'json' || ext === 'log') {
+      if (TEXT_PREVIEW_EXTENSIONS.has(ext)) {
         setPreviewText('Loading...');
-        const textRes = await fetch(signedUrl);
-        if (previewRequestIdRef.current !== reqId) return;
-        if (textRes.ok) {
-          setPreviewText(await textRes.text());
-        } else {
-          setPreviewText('Failed to load text preview.');
+        try {
+          const text = await fetchTextPreviewContent(signedUrl);
+          if (previewRequestIdRef.current !== reqId) return;
+          setPreviewText(text);
+        } catch (textErr) {
+          if (previewRequestIdRef.current !== reqId) return;
+          setPreviewText(`Failed to load text preview (${textErr.message}).`);
         }
       }
     } catch (err) {
