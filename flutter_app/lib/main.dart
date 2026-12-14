@@ -95,11 +95,24 @@ class CloudGuardApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF0A0A0A),
+        scaffoldBackgroundColor: const Color(0xFF0A0A0C),
         colorScheme: const ColorScheme.dark(
-          primary: Color(0xFF10B981),
-          secondary: Color(0xFF6366F1),
-          surface: Color(0xFF0A0A0A),
+          primary: Color(0xFFFFFFFF),
+          onPrimary: Color(0xFF171717),
+          secondary: Color(0xFFE5E5E5),
+          onSecondary: Color(0xFF171717),
+          surface: Color(0xFF171717),
+          onSurface: Color(0xFFFAFAFA),
+          error: Color(0xFFF87171),
+        ),
+        textSelectionTheme: const TextSelectionThemeData(
+          cursorColor: Color(0xFFFFFFFF),
+          selectionColor: Color(0x40FFFFFF),
+          selectionHandleColor: Color(0xFFFFFFFF),
+        ),
+        snackBarTheme: const SnackBarThemeData(
+          backgroundColor: Color(0xFF171717),
+          contentTextStyle: TextStyle(color: Color(0xFFFAFAFA)),
         ),
         useMaterial3: true,
       ),
@@ -221,7 +234,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
           'html, body { overscroll-behavior-y: none; touch-action: pan-x pan-y; overflow-x: clip !important; transform: none !important; -webkit-tap-highlight-color: transparent; }',
           'button, a, nav, header, [role="button"], .select-none { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }',
           'input, textarea, [contenteditable="true"] { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }',
-          '.cf-turnstile, iframe[src*="challenges.cloudflare.com"] { visibility: visible !important; opacity: 1 !important; pointer-events: auto !important; min-height: 65px !important; display: block !important; }'
+          '.cf-turnstile, [data-sitekey], iframe[src*="challenges.cloudflare.com"], form div.min-h-\\[65px\\], form div.flex.flex-col.items-center.justify-center:has(> div.min-h-\\[65px\\]), div:has(> .cf-turnstile), div:has(> iframe[src*="challenges.cloudflare.com"]) { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; pointer-events: none !important; }'
         ].join('\n');
         targetHead.appendChild(appStyle);
       }
@@ -7642,7 +7655,14 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
       this.__cgMethod = String(method || 'GET').toUpperCase();
       this.__cgUrl = url;
       recordApiOriginFromUrl(url);
-      return origXhrOpen.apply(this, arguments);
+      var openRes = origXhrOpen.apply(this, arguments);
+      try {
+        var openUrl = String(url || '');
+        if (openUrl.indexOf('/api/auth/') !== -1) {
+          origSetRequestHeader.call(this, 'X-CloudGuard-Platform', 'android');
+        }
+      } catch (e) {}
+      return openRes;
     };
 
     XMLHttpRequest.prototype.send = function(body) {
@@ -7797,6 +7817,14 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
 
       if (reqMethod === 'GET' && reqUrl && reqUrl.indexOf('files.cloudguard.site') !== -1) {
         nextInit = Object.assign({}, nextInit || {}, { cache: 'no-store' });
+      }
+
+      if (reqUrl && reqUrl.indexOf('/api/auth/') !== -1) {
+        try {
+          var nextHeaders = new Headers((nextInit && nextInit.headers) || (input && typeof input !== 'string' ? input.headers : undefined) || undefined);
+          nextHeaders.set('X-CloudGuard-Platform', 'android');
+          nextInit = Object.assign({}, nextInit || {}, { headers: nextHeaders });
+        } catch (e) {}
       }
 
       return origFetch.call(this, input, nextInit).then(function(response) {
@@ -8399,6 +8427,21 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
       try {
         var tgt = e && e.target;
         if (!tgt) return;
+        var extAnchor = tgt.closest ? tgt.closest('a[href]') : null;
+        if (extAnchor) {
+          var extHref = String(extAnchor.getAttribute('href') || '').trim();
+          if (/^(mailto|tel|sms|smsto|whatsapp|tg):/i.test(extHref)) {
+            if (String(extAnchor.getAttribute('target') || '').toLowerCase() === '_blank') {
+              extAnchor.removeAttribute('target');
+            }
+            if (window.CloudGuardExternalLink) {
+              e.preventDefault();
+              e.stopPropagation();
+              window.CloudGuardExternalLink.postMessage(extHref);
+              return;
+            }
+          }
+        }
         var anchor = tgt.closest ? tgt.closest('a[href*="accounts.google.com"]') : null;
         if (anchor) {
           var href = String(anchor.getAttribute('href') || '');
@@ -8415,7 +8458,11 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
     if (typeof window.open === 'function') {
       var origWindowOpen = window.open;
       window.open = function(url) {
-        var urlStr = String(url || '');
+        var urlStr = String(url || '').trim();
+        if (/^(mailto|tel|sms|smsto|whatsapp|tg):/i.test(urlStr) && window.CloudGuardExternalLink) {
+          window.CloudGuardExternalLink.postMessage(urlStr);
+          return null;
+        }
         if (urlStr.indexOf('accounts.google.com/o/oauth2') !== -1 ||
             urlStr.indexOf('accounts.google.com/gsi/') !== -1) {
           notifyNativeSignIn();
@@ -8933,6 +8980,7 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
       persistWebSession: _persistAuthSessionToWebView,
       clearWebSession: _clearWebViewLocalSession,
       resolveUserAgent: _resolveAuthUserAgent,
+      logoBytes: _resolvedSplashLogoBytes,
     );
     if (Platform.isAndroid) {
       _transferEventSub = _backgroundTransferService.events.listen(
@@ -9182,11 +9230,97 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
     }
   }
 
+  static bool _isWebViewInternalScheme(String scheme) {
+    return scheme.isEmpty ||
+        scheme == 'http' ||
+        scheme == 'https' ||
+        scheme == 'about' ||
+        scheme == 'blob' ||
+        scheme == 'data' ||
+        scheme == 'javascript';
+  }
+
+  static String _extractMailtoAddress(String rawUrl, Uri? parsedUri) {
+    final pathAddr = Uri.decodeComponent(parsedUri?.path ?? '').trim();
+    if (pathAddr.isNotEmpty) return pathAddr;
+    final stripped = rawUrl.replaceFirst(
+      RegExp(r'^mailto:', caseSensitive: false),
+      '',
+    );
+    final qIdx = stripped.indexOf('?');
+    final addr = (qIdx >= 0 ? stripped.substring(0, qIdx) : stripped).trim();
+    return Uri.decodeComponent(addr);
+  }
+
+  Future<void> _handleExternalSchemeNavigation(String url) async {
+    final uri = Uri.tryParse(url);
+    final scheme = (uri?.scheme ?? '').toLowerCase();
+    bool launched = false;
+    if (Platform.isAndroid) {
+      try {
+        launched =
+            await _downloadsChannel.invokeMethod<bool>(
+              'launchExternalUri',
+              <String, dynamic>{'url': url},
+            ) ??
+            false;
+      } catch (err) {
+        debugPrint('Failed to launch external URI ($url): $err');
+      }
+    }
+
+    if (launched || !mounted) return;
+
+    if (scheme == 'mailto') {
+      final email = _extractMailtoAddress(url, uri);
+      if (email.isNotEmpty) {
+        await Clipboard.setData(ClipboardData(text: email));
+      }
+      if (!mounted) return;
+      final label = email.isNotEmpty
+          ? 'No email app found — copied $email'
+          : 'No email app found on this device';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              label,
+              style: const TextStyle(color: Color(0xFFFAFAFA), fontSize: 13),
+            ),
+            backgroundColor: const Color(0xFF171717),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: Color(0xFF262626)),
+            ),
+          ),
+        );
+      return;
+    }
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text(
+            'No app found to open this link',
+            style: TextStyle(color: Color(0xFFFAFAFA), fontSize: 13),
+          ),
+          backgroundColor: const Color(0xFF171717),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: Color(0xFF262626)),
+          ),
+        ),
+      );
+  }
+
   Future<void> _initWebView() async {
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(_bgDark)
-      ..setUserAgent(_sanitizeChromeMobileUserAgent(_chromeMobileUserAgent))
       ..addJavaScriptChannel(
         'CloudGuardDownload',
         onMessageReceived: _handleDownloadChannelMessage,
@@ -9247,6 +9381,14 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
         'CloudGuardLaunch',
         onMessageReceived: (_) => _dismissInitialLaunchOverlay(),
       )
+      ..addJavaScriptChannel(
+        'CloudGuardExternalLink',
+        onMessageReceived: (message) {
+          final targetUrl = message.message.trim();
+          if (targetUrl.isEmpty) return;
+          unawaited(_handleExternalSchemeNavigation(targetUrl));
+        },
+      )
       ..setNavigationDelegate(
         NavigationDelegate(
           onProgress: (_) {},
@@ -9301,6 +9443,14 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
               return NavigationDecision.prevent;
             }
             final uri = Uri.tryParse(url);
+            final scheme = (uri?.scheme ?? '').toLowerCase();
+            final prefixScheme = scheme.isNotEmpty
+                ? scheme
+                : (url.contains(':') ? url.split(':').first.toLowerCase() : '');
+            if (!_isWebViewInternalScheme(prefixScheme)) {
+              unawaited(_handleExternalSchemeNavigation(url));
+              return NavigationDecision.prevent;
+            }
             final host = (uri?.host ?? '').toLowerCase();
             final isCashfreeCheckout =
                 host == 'payments.cashfree.com' ||
@@ -9347,6 +9497,20 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
             return NavigationDecision.navigate;
           },
           onWebResourceError: (error) {
+            final failingUrl = (error.url ?? '').trim();
+            final failingScheme =
+                (Uri.tryParse(failingUrl)?.scheme ?? '').toLowerCase();
+            final isNonHttpUrl =
+                failingUrl.isNotEmpty &&
+                failingScheme.isNotEmpty &&
+                failingScheme != 'http' &&
+                failingScheme != 'https';
+            final isUnknownScheme = error.description
+                .toUpperCase()
+                .contains('ERR_UNKNOWN_URL_SCHEME');
+            if (isNonHttpUrl || isUnknownScheme) {
+              return;
+            }
             if (error.isForMainFrame == true && mounted) {
               _dismissInitialLaunchOverlay();
               setState(() {
@@ -9515,6 +9679,18 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
     }
 
     await _controller.enableZoom(false);
+    try {
+      final nativeUa = (await _controller.getUserAgent())?.trim() ?? '';
+      final resolvedUa = nativeUa.isNotEmpty
+          ? _sanitizeChromeMobileUserAgent(nativeUa)
+          : _sanitizeChromeMobileUserAgent(_chromeMobileUserAgent);
+      _liveBrowserUserAgent = resolvedUa;
+      await _controller.setUserAgent(resolvedUa);
+    } catch (_) {
+      final fallbackUa = _sanitizeChromeMobileUserAgent(_chromeMobileUserAgent);
+      _liveBrowserUserAgent = fallbackUa;
+      await _controller.setUserAgent(fallbackUa);
+    }
     await _controller.clearCache();
     await _controller.loadRequest(_initialUri);
   }

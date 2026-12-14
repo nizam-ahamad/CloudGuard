@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -49,6 +50,7 @@ class GoogleAuthService {
     required this.persistWebSession,
     required this.clearWebSession,
     this.resolveUserAgent,
+    this.logoBytes,
   }) : _dio = Dio(
           BaseOptions(
             baseUrl: apiBaseUrl,
@@ -56,6 +58,7 @@ class GoogleAuthService {
             receiveTimeout: const Duration(seconds: 30),
             headers: const <String, String>{
               'User-Agent': fallbackMobileUserAgent,
+              'X-CloudGuard-Platform': 'android',
             },
           ),
         );
@@ -74,6 +77,7 @@ class GoogleAuthService {
       persistWebSession;
   final Future<void> Function() clearWebSession;
   final Future<String> Function()? resolveUserAgent;
+  final Uint8List? logoBytes;
   final Dio _dio;
 
   Future<String> _getMobileUserAgent() async {
@@ -103,6 +107,7 @@ class GoogleAuthService {
         'Origin': webOrigin,
         'Referer': '$webOrigin/',
         'User-Agent': ua,
+        'X-CloudGuard-Platform': 'android',
       };
       if (cookieHeader.isNotEmpty) headers['Cookie'] = cookieHeader;
       if (cgToken.isNotEmpty) headers['Authorization'] = 'Bearer $cgToken';
@@ -259,6 +264,7 @@ class GoogleAuthService {
           'Origin': webOrigin,
           'Referer': '$webOrigin/',
           'User-Agent': ua,
+          'X-CloudGuard-Platform': 'android',
           'Content-Type': 'application/json',
         },
       ),
@@ -299,87 +305,180 @@ class GoogleAuthService {
     final confirmed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
+      barrierColor: Colors.black.withValues(alpha: 0.72),
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
-            return AlertDialog(
-              backgroundColor: const Color(0xFF191C24),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
-                side: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
-              ),
-              title: const Text(
-                'Complete Your Account Setup',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Creating a CloudGuard Vault for $email',
-                    style: TextStyle(color: Colors.grey.shade300, fontSize: 13),
+            return Dialog(
+              backgroundColor: Colors.transparent,
+              insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Container(
+                  padding: const EdgeInsets.all(22),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E1F20),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: const Color(0xFF27272A)),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.65),
+                        blurRadius: 32,
+                        offset: const Offset(0, 14),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 14),
-                  InkWell(
-                    onTap: () => setDialogState(() => checked = !checked),
-                    borderRadius: BorderRadius.circular(10),
-                    child: Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF101217),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.1),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF10B981).withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: const Color(0xFF10B981).withValues(alpha: 0.25),
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.verified_user_outlined,
+                              color: Color(0xFF34D399),
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          const Expanded(
+                            child: Text(
+                              'Complete Your Account Setup',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Creating a CloudGuard Vault for $email',
+                        style: const TextStyle(
+                          color: Color(0xFFA1A1AA),
+                          fontSize: 12.5,
+                          height: 1.4,
                         ),
                       ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Checkbox(
-                            value: checked,
-                            activeColor: const Color(0xFF10B981),
-                            onChanged: (v) =>
-                                setDialogState(() => checked = v ?? false),
+                      const SizedBox(height: 14),
+                      InkWell(
+                        onTap: () => setDialogState(() => checked = !checked),
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF141416),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: checked
+                                  ? const Color(0xFF52525B)
+                                  : const Color(0xFF27272A),
+                            ),
                           ),
-                          const Expanded(
-                            child: Padding(
-                              padding: EdgeInsets.only(top: 6),
-                              child: Text(
-                                'I confirm I am 18 years of age or older, and I consent to CloudGuard processing my account data per the Privacy Policy and Terms.',
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: Checkbox(
+                                  value: checked,
+                                  activeColor: const Color(0xFF10B981),
+                                  checkColor: const Color(0xFF052E16),
+                                  side: const BorderSide(
+                                    color: Color(0xFF52525B),
+                                    width: 1.5,
+                                  ),
+                                  onChanged: (v) =>
+                                      setDialogState(() => checked = v ?? false),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              const Expanded(
+                                child: Text(
+                                  'I confirm I am 18 years of age or older, and I consent to CloudGuard processing my account data per the Privacy Policy and Terms.',
+                                  style: TextStyle(
+                                    color: Color(0xFFD4D4D8),
+                                    fontSize: 12,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFD4D4D8),
+                                side: const BorderSide(color: Color(0xFF27272A)),
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              onPressed: () => Navigator.of(ctx).pop(false),
+                              child: const Text(
+                                'Cancel',
                                 style: TextStyle(
-                                  color: Color(0xFFD1D5DB),
-                                  fontSize: 12.5,
-                                  height: 1.35,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: checked
+                                    ? const Color(0xFFFFFFFF)
+                                    : const Color(0xFF27272A),
+                                foregroundColor: checked
+                                    ? const Color(0xFF171717)
+                                    : const Color(0xFF71717A),
+                                disabledBackgroundColor: const Color(0xFF27272A),
+                                disabledForegroundColor: const Color(0xFF71717A),
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              onPressed: checked
+                                  ? () => Navigator.of(ctx).pop(true)
+                                  : null,
+                              child: const Text(
+                                'Create Vault',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ),
                           ),
                         ],
                       ),
-                    ),
+                    ],
                   ),
-                ],
+                ),
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF10B981),
-                    foregroundColor: Colors.black,
-                  ),
-                  onPressed:
-                      checked ? () => Navigator.of(ctx).pop(true) : null,
-                  child: const Text('Create Vault'),
-                ),
-              ],
             );
           },
         );
@@ -393,127 +492,450 @@ class GoogleAuthService {
     required String tempToken,
     required String email,
   }) async {
-    final codeController = TextEditingController();
-    String? errText;
-    bool submitting = false;
-
-    final verified = await showDialog<Response<dynamic>?>(
+    return showGeneralDialog<Response<dynamic>?>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            return AlertDialog(
-              backgroundColor: const Color(0xFF191C24),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
-                side: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
+      barrierLabel: 'Two-Factor Authentication',
+      barrierColor: const Color(0xFF0A0A0C),
+      transitionDuration: const Duration(milliseconds: 180),
+      pageBuilder: (ctx, anim, secondaryAnim) {
+        return _CloudGuardTwoFactorModal(
+          tempToken: tempToken,
+          email: email,
+          logoBytes: logoBytes,
+          onVerifyCode: (enteredCode) async {
+            final ua = await _getMobileUserAgent();
+            return _dio.post<dynamic>(
+              '/auth/2fa/verify-login',
+              data: <String, dynamic>{
+                'tempToken': tempToken,
+                'code': enteredCode,
+              },
+              options: Options(
+                headers: <String, String>{
+                  'Origin': webOrigin,
+                  'Referer': '$webOrigin/',
+                  'User-Agent': ua,
+                  'X-CloudGuard-Platform': 'android',
+                  'Content-Type': 'application/json',
+                },
               ),
-              title: const Text(
-                'Two-Factor Verification',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Enter the 6-digit authenticator or recovery code for $email',
-                    style: TextStyle(color: Colors.grey.shade300, fontSize: 13),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: codeController,
-                    autofocus: true,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
-                      hintText: '6-digit code',
-                      hintStyle: TextStyle(color: Colors.white38),
-                    ),
-                  ),
-                  if (errText != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(
-                        errText!,
-                        style: const TextStyle(
-                          color: Color(0xFFFCA5A5),
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed:
-                      submitting ? null : () => Navigator.of(ctx).pop(null),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF10B981),
-                    foregroundColor: Colors.black,
-                  ),
-                  onPressed: submitting
-                      ? null
-                      : () async {
-                          final entered = codeController.text.trim();
-                          if (entered.isEmpty) {
-                            setDialogState(() => errText = 'Enter your code');
-                            return;
-                          }
-                          setDialogState(() {
-                            submitting = true;
-                            errText = null;
-                          });
-                          try {
-                            final ua = await _getMobileUserAgent();
-                            final r = await _dio.post<dynamic>(
-                              '/auth/2fa/verify-login',
-                              data: <String, dynamic>{
-                                'tempToken': tempToken,
-                                'code': entered,
-                              },
-                              options: Options(
-                                headers: <String, String>{
-                                  'Origin': webOrigin,
-                                  'Referer': '$webOrigin/',
-                                  'User-Agent': ua,
-                                  'Content-Type': 'application/json',
-                                },
-                              ),
-                            );
-                            if (ctx.mounted) Navigator.of(ctx).pop(r);
-                          } on DioException catch (e) {
-                            final d = e.response?.data;
-                            setDialogState(() {
-                              submitting = false;
-                              errText = (d is Map && d['error'] != null)
-                                  ? d['error'].toString()
-                                  : 'Invalid code';
-                            });
-                          }
-                        },
-                  child: submitting
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Text('Verify'),
-                ),
-              ],
             );
           },
         );
       },
+      transitionBuilder: (ctx, anim, secondaryAnim, child) {
+        return FadeTransition(
+          opacity: CurvedAnimation(parent: anim, curve: Curves.easeOut),
+          child: child,
+        );
+      },
     );
-    codeController.dispose();
-    return verified;
   }
+}
+
+class _CloudGuardTwoFactorModal extends StatefulWidget {
+  const _CloudGuardTwoFactorModal({
+    required this.tempToken,
+    required this.email,
+    required this.onVerifyCode,
+    this.logoBytes,
+  });
+
+  final String tempToken;
+  final String email;
+  final Uint8List? logoBytes;
+  final Future<Response<dynamic>> Function(String enteredCode) onVerifyCode;
+
+  @override
+  State<_CloudGuardTwoFactorModal> createState() =>
+      _CloudGuardTwoFactorModalState();
+}
+
+class _CloudGuardTwoFactorModalState extends State<_CloudGuardTwoFactorModal> {
+  final TextEditingController _codeController = TextEditingController();
+  bool _useBackupCode = false;
+  bool _submitting = false;
+  String? _errText;
+
+  @override
+  void dispose() {
+    _codeController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    final entered = _codeController.text.trim();
+    if (entered.isEmpty) {
+      setState(() {
+        _errText = _useBackupCode
+            ? 'Please enter a recovery backup code.'
+            : 'Please enter your 6-digit verification code.';
+      });
+      return;
+    }
+
+    setState(() {
+      _submitting = true;
+      _errText = null;
+    });
+
+    try {
+      final r = await widget.onVerifyCode(entered);
+      if (mounted) {
+        Navigator.of(context).pop(r);
+      }
+    } on DioException catch (e) {
+      final d = e.response?.data;
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _errText = (d is Map && (d['error'] ?? d['message']) != null)
+              ? (d['error'] ?? d['message']).toString()
+              : 'Invalid verification code.';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _errText = 'Unable to verify code. Please try again.';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final logoBytes = widget.logoBytes;
+    return PopScope(
+      canPop: !_submitting,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0A0A0C),
+        resizeToAvoidBottomInset: true,
+        body: Stack(
+          children: <Widget>[
+            const Positioned.fill(
+              child: CustomPaint(painter: _AuthGridBackgroundPainter()),
+            ),
+            SafeArea(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 384),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(22, 22, 22, 24),
+                      decoration: BoxDecoration(
+                        color: const Color(0xCC171717),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFF262626)),
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.7),
+                            blurRadius: 36,
+                            offset: const Offset(0, 18),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          // Brand Header matching AuthPage.jsx
+                          Column(
+                            children: <Widget>[
+                              if (logoBytes != null && logoBytes.isNotEmpty)
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: Image.memory(
+                                    logoBytes,
+                                    width: 56,
+                                    height: 56,
+                                    fit: BoxFit.contain,
+                                    gaplessPlayback: true,
+                                  ),
+                                )
+                              else
+                                const Icon(
+                                  Icons.shield_outlined,
+                                  color: Colors.white,
+                                  size: 48,
+                                ),
+                              const SizedBox(height: 6),
+                              const Text(
+                                'CloudGuard',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                  letterSpacing: -0.5,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              const Text(
+                                'Quantum-Resistant Encrypted Vault',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Color(0xFFA3A3A3),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 22),
+
+                          // Header row: "Two-Factor Authentication" + "← Back"
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: <Widget>[
+                              const Expanded(
+                                child: Text(
+                                  'Two-Factor Authentication',
+                                  style: TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: const Color(0xFFA3A3A3),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 4,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: _submitting
+                                    ? null
+                                    : () => Navigator.of(context).pop(null),
+                                child: const Text(
+                                  '← Back',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            _useBackupCode
+                                ? 'Enter one of your 8-character single-use recovery backup codes.'
+                                : 'Enter the 6-digit verification code from your authenticator app.',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFFA3A3A3),
+                              height: 1.45,
+                            ),
+                          ),
+                          if (widget.email.isNotEmpty) ...<Widget>[
+                            const SizedBox(height: 4),
+                            Text(
+                              widget.email,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: Color(0xFF737373),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+
+                          Text(
+                            _useBackupCode
+                                ? 'Recovery Backup Code'
+                                : 'Authenticator Code',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              color: Color(0xFFD4D4D4),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          TextField(
+                            controller: _codeController,
+                            autofocus: true,
+                            enabled: !_submitting,
+                            textAlign: TextAlign.center,
+                            keyboardType: _useBackupCode
+                                ? TextInputType.text
+                                : TextInputType.number,
+                            textInputAction: TextInputAction.done,
+                            maxLength: _useBackupCode ? 9 : 6,
+                            inputFormatters: <TextInputFormatter>[
+                              if (!_useBackupCode)
+                                FilteringTextInputFormatter.digitsOnly,
+                            ],
+                            onChanged: (_) {
+                              if (_errText != null) {
+                                setState(() => _errText = null);
+                              }
+                            },
+                            onSubmitted: (_) => unawaited(_submit()),
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: _useBackupCode ? 15 : 18,
+                              letterSpacing: _useBackupCode ? 2.4 : 4.8,
+                              color: Colors.white,
+                            ),
+                            decoration: InputDecoration(
+                              counterText: '',
+                              filled: true,
+                              fillColor: const Color(0xE6262626),
+                              hintText: _useBackupCode ? 'XXXX-XXXX' : '000000',
+                              hintStyle: TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: _useBackupCode ? 15 : 18,
+                                letterSpacing: _useBackupCode ? 2.4 : 4.8,
+                                color: const Color(0xFF737373),
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(
+                                  color: Color(0xFF404040),
+                                ),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(
+                                  color: Color(0xFFA3A3A3),
+                                ),
+                              ),
+                              disabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(
+                                  color: Color(0xFF262626),
+                                ),
+                              ),
+                            ),
+                          ),
+
+                          if (_errText != null) ...<Widget>[
+                            const SizedBox(height: 10),
+                            Text(
+                              _errText!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFFF87171),
+                              ),
+                            ),
+                          ],
+
+                          const SizedBox(height: 10),
+                          Center(
+                            child: TextButton(
+                              style: TextButton.styleFrom(
+                                foregroundColor: const Color(0xFF60A5FA),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: _submitting
+                                  ? null
+                                  : () {
+                                      setState(() {
+                                        _useBackupCode = !_useBackupCode;
+                                        _codeController.clear();
+                                        _errText = null;
+                                      });
+                                    },
+                              child: Text(
+                                _useBackupCode
+                                    ? 'Use authenticator app code instead'
+                                    : "Don't have your device? Use a backup code",
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+
+                          SizedBox(
+                            height: 42,
+                            child: FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFFFFFFFF),
+                                foregroundColor: const Color(0xFF171717),
+                                disabledBackgroundColor: const Color(0x80FFFFFF),
+                                disabledForegroundColor: const Color(0xFF171717),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              onPressed: _submitting
+                                  ? null
+                                  : () => unawaited(_submit()),
+                              child: _submitting
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Color(0xFF171717),
+                                      ),
+                                    )
+                                  : const Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: <Widget>[
+                                        Text(
+                                          'Verify and Continue',
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        SizedBox(width: 6),
+                                        Icon(Icons.arrow_forward_rounded, size: 15),
+                                      ],
+                                    ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AuthGridBackgroundPainter extends CustomPainter {
+  const _AuthGridBackgroundPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0x08FFFFFF)
+      ..strokeWidth = 1.0;
+    const step = 40.0;
+    for (double x = 0; x <= size.width; x += step) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (double y = 0; y <= size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

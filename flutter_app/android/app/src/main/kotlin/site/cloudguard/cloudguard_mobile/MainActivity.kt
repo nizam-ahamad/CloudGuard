@@ -752,6 +752,11 @@ class MainActivity : FlutterActivity() {
                         result.success(launchUpiIntent(url))
                     }
 
+                    "launchExternalUri" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        result.success(launchExternalUri(url))
+                    }
+
                     "openCashfreeCustomTab" -> {
                         val url = call.argument<String>("url")?.trim() ?: ""
                         val orderId = call.argument<String>("orderId")?.trim()?.takeIf { it.isNotEmpty() }
@@ -1959,6 +1964,50 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
+     * Launches external URIs (`mailto:`, `tel:`, `sms:`, `intent://`, etc.) safely on Android.
+     */
+    private fun launchExternalUri(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+
+        if (launchUpiIntent(trimmed)) return true
+
+        val uri = try {
+            Uri.parse(trimmed)
+        } catch (_: Throwable) {
+            return false
+        }
+        val scheme = (uri.scheme ?: "").lowercase()
+        if (scheme.isEmpty()) return false
+
+        return try {
+            val primaryIntent = when (scheme) {
+                "mailto" -> Intent(Intent.ACTION_SENDTO, uri)
+                "tel" -> Intent(Intent.ACTION_DIAL, uri)
+                else -> Intent(Intent.ACTION_VIEW, uri)
+            }.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                startActivity(primaryIntent)
+                true
+            } catch (_: ActivityNotFoundException) {
+                if (scheme == "mailto") {
+                    val viewFallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(viewFallback)
+                    true
+                } else {
+                    false
+                }
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
      * Opens Cashfree hosted checkout in Chrome Custom Tabs so all UPI PSP apps work cleanly.
      */
     private fun openCashfreeCustomTab(url: String, orderId: String?): Boolean {
@@ -2032,20 +2081,21 @@ class MainActivity : FlutterActivity() {
                 view.settings.builtInZoomControls = false
                 view.settings.displayZoomControls = false
                 val ua = view.settings.userAgentString
-                if (!ua.isNullOrEmpty() &&
-                    (ua.contains("; wv", ignoreCase = true) || ua.contains("Version/", ignoreCase = true))
-                ) {
-                    val stripped = ua
+                if (!ua.isNullOrEmpty()) {
+                    var cleaned = ua
                         .replace(Regex(""";\s*wv\b""", RegexOption.IGNORE_CASE), "")
                         .replace(Regex("""\bVersion/\d+(?:\.\d+)*\s*""", RegexOption.IGNORE_CASE), "")
                         .replace(Regex("""\s{2,}"""), " ")
                         .trim()
-                    view.settings.userAgentString =
-                        if (stripped.isNotEmpty() && !stripped.contains("; wv", ignoreCase = true)) {
-                            stripped
-                        } else {
-                            MOBILE_BROWSER_UA
-                        }
+                    if (cleaned.isEmpty() || cleaned.contains("; wv", ignoreCase = true)) {
+                        cleaned = MOBILE_BROWSER_UA
+                    }
+                    if (!cleaned.contains("CloudGuardApp/", ignoreCase = true)) {
+                        cleaned = "$cleaned CloudGuardApp/1.0.0"
+                    }
+                    if (cleaned != ua) {
+                        view.settings.userAgentString = cleaned
+                    }
                 }
                 try {
                     val cm = CookieManager.getInstance()
@@ -2087,6 +2137,12 @@ class MainActivity : FlutterActivity() {
     private fun wakeEmbeddedWebViews(view: View? = window?.decorView) {
         if (view == null) return
         if (view is WebView) {
+            try {
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(view, true)
+            } catch (_: Throwable) {
+            }
             try {
                 view.onResume()
             } catch (_: Throwable) {
