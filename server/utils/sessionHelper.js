@@ -21,6 +21,17 @@ function parseClientDevice(req) {
 
   const ua = typeof req?.headers?.['user-agent'] === 'string' ? req.headers['user-agent'] : '';
 
+  if (/CloudGuardApp/i.test(ua)) {
+    const isIos = /iPhone|iPad|iOS/i.test(ua);
+    return {
+      deviceLabel: isIos ? 'CloudGuard App on iOS' : 'CloudGuard App on Android',
+      deviceType: 'mobile',
+      browser: 'CloudGuard App',
+      os: isIos ? (/iPad/i.test(ua) ? 'iPadOS' : 'iOS') : 'Android',
+      ipAddress,
+    };
+  }
+
   let browser = 'Browser';
   if (/Edg\//i.test(ua)) browser = 'Edge';
   else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
