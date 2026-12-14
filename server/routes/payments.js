@@ -293,6 +293,21 @@ router.post('/create-order', auth, async (req, res) => {
     const orderId = `order_${Date.now()}_${user._id.toString().slice(-6)}`;
     const storageGB = PLAN_CATALOG[planId]?.storageGB || 50;
 
+    const rawPlatform = Array.isArray(req.headers['x-cloudguard-platform'])
+      ? req.headers['x-cloudguard-platform'].join(',')
+      : req.headers['x-cloudguard-platform'];
+    const platformTokens = String(rawPlatform || '')
+      .split(',')
+      .map((part) => part.trim().toLowerCase())
+      .filter(Boolean);
+    const isNativeAndroidApp =
+      /CloudGuardApp\//i.test(req.get('user-agent') || '') ||
+      platformTokens.includes('android');
+    const apiBase = (process.env.API_PUBLIC_URL || 'https://api.cloudguard.site').replace(/\/+$/, '');
+    const returnUrl = isNativeAndroidApp
+      ? `${apiBase}/api/payments/mobile-return?order_id={order_id}`
+      : `${getClientUrl(req.headers.origin)}/dashboard?order_id={order_id}`;
+
     const payload = {
       order_id: orderId,
       order_amount: Number(transition.payableAmount),
@@ -304,7 +319,7 @@ router.post('/create-order', auth, async (req, res) => {
         customer_name: user.name || 'CloudGuard User'
       },
       order_meta: {
-        return_url: `${getClientUrl(req.headers.origin)}/dashboard?order_id={order_id}`,
+        return_url: returnUrl,
         notify_url: `${getBackendUrl()}/api/payments/webhook`,
       },
       order_note: `CloudGuard|${planId}|${targetCycle}|${storageGB}GB|${transition.transitionType}`
@@ -697,6 +712,130 @@ async function activatePaidCashfreeOrder(orderData, clientOrigin = '') {
 }
 
 const fulfillCashfreeOrder = activatePaidCashfreeOrder;
+
+/**
+ * GET /api/payments/mobile-return
+ * Public deep-link bounce page loaded inside Chrome Custom Tabs after Cashfree checkout.
+ */
+router.get('/mobile-return', (req, res) => {
+  const orderId = String(req.query.order_id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const deepLinkUrl = orderId
+    ? `cloudguard://payment-return?order_id=${orderId}`
+    : 'cloudguard://payment-return';
+  const intentUrl = orderId
+    ? `intent://payment-return?order_id=${orderId}#Intent;scheme=cloudguard;package=site.cloudguard.cloudguard_mobile;end`
+    : 'intent://payment-return#Intent;scheme=cloudguard;package=site.cloudguard.cloudguard_mobile;end';
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:"
+  );
+
+  return res.status(200).send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Returning to CloudGuard</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: #09090b;
+      color: #fafafa;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 380px;
+      background: #141416;
+      border: 1px solid #27272a;
+      border-radius: 16px;
+      padding: 28px 22px;
+      text-align: center;
+      box-shadow: 0 24px 48px rgba(0, 0, 0, 0.65);
+    }
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #a1a1aa;
+      border: 1px solid #27272a;
+      border-radius: 9999px;
+      padding: 4px 10px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 8px 0;
+      font-size: 18px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+    p {
+      margin: 0 0 20px 0;
+      font-size: 13px;
+      line-height: 1.5;
+      color: #a1a1aa;
+    }
+    .order-id {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: #d4d4d8;
+      background: #1c1c1f;
+      border: 1px solid #27272a;
+      border-radius: 8px;
+      padding: 6px 10px;
+      margin-bottom: 20px;
+      word-break: break-all;
+    }
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      padding: 12px 16px;
+      border-radius: 12px;
+      background: #ffffff;
+      color: #09090b;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge">CloudGuard</div>
+    <h1>Payment Completed &mdash; Returning to CloudGuard...</h1>
+    <p>Tap below if Chrome does not return to the app automatically.</p>
+    ${orderId ? `<div class="order-id">Order: ${orderId}</div>` : ''}
+    <a class="cta" href="${deepLinkUrl}">Return to CloudGuard App</a>
+  </main>
+  <script>
+    (function () {
+      var customUrl = ${JSON.stringify(deepLinkUrl)};
+      var intentUrl = ${JSON.stringify(intentUrl)};
+      try { window.location.replace(customUrl); } catch (_) {}
+      setTimeout(function () {
+        try { window.location.href = intentUrl; } catch (_) {}
+      }, 180);
+    })();
+  </script>
+</body>
+</html>`);
+});
 
 /**
  * GET /api/payments/verify/:orderId

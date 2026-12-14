@@ -2636,6 +2636,12 @@ function AppContent() {
     if (!isDashboard) return;
 
     const isUpgraded = searchParams.get('upgraded') === 'true';
+    const urlOrderId = (searchParams.get('order_id') || searchParams.get('orderId') || '').trim();
+    if (urlOrderId && !isUpgraded) {
+      navigate(`/pricing?order_id=${encodeURIComponent(urlOrderId)}`, { replace: true });
+      return;
+    }
+
     let welcomePayload = null;
     try {
       const raw = sessionStorage.getItem('cloudguard_upgrade_welcome');

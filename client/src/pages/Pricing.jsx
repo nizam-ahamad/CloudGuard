@@ -150,6 +150,15 @@ export default function Pricing() {
   const [searchParams] = useSearchParams();
   const hasAutoResumedCheckoutRef = useRef(false);
   const isSubmittingOrderRef = useRef(false);
+  const verifiedOrderIdRef = useRef('');
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const [isPreviewsLoading, setIsPreviewsLoading] = useState(false);
   const [billingCycle, setBillingCycle] = useState('annual'); // 'monthly' | 'annual'
   const [selectedPlan, setSelectedPlan] = useState(null);
@@ -572,29 +581,70 @@ export default function Pricing() {
 
   const handleSubscribe = executeCheckout;
 
-  // Fallback: Verify order if redirected directly to /pricing?order_id=...
+  // Auto-verify checkout return (?order_id=...) once user is authenticated
   useEffect(() => {
-    const orderId = searchParams.get('order_id') || searchParams.get('orderId');
-    if (!orderId) return;
+    const orderId = (searchParams.get('order_id') || searchParams.get('orderId') || '').trim();
+    if (!orderId || !user) return;
+    if (verifiedOrderIdRef.current === orderId) return;
+    verifiedOrderIdRef.current = orderId;
+
+    // Immediately strip order_id from URL so refreshes never re-trigger verification
+    navigate('/pricing', { replace: true });
 
     async function verifyOrderFromUrl() {
-      try {
-        const verifyRes = await api.get(`/payments/verify/${encodeURIComponent(orderId)}`);
-        if (verifyRes.data?.success) {
-          toast.success('Subscription activated! Your storage quota has been upgraded.', {
-            style: { background: '#18181b', color: '#fff', border: '1px solid #27272a' },
-          });
-          window.dispatchEvent(new CustomEvent('cloudguard:subscription-updated'));
-          window.dispatchEvent(new Event('cloudguard:storage-updated'));
-          if (typeof refreshUser === 'function') refreshUser();
-          navigate('/dashboard?upgraded=true', { replace: true });
+      const retryDelaysMs = [0, 1500, 1500, 1500];
+      for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+        if (!isMountedRef.current) return;
+        if (retryDelaysMs[attempt] > 0) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
         }
-      } catch (err) {
-        console.error('[Pricing URL Verify Error]:', err.response?.data || err.message);
+        if (!isMountedRef.current) return;
+
+        try {
+          const verifyRes = await api.get(`/payments/verify/${encodeURIComponent(orderId)}`);
+          if (!isMountedRef.current) return;
+
+          if (verifyRes.data?.success && verifyRes.data?.status === 'PAID') {
+            const sub = verifyRes.data?.subscription || {};
+            const planId = sub.planId || 'tier_50gb';
+            const storageGB = planId === 'tier_200gb' ? 200 : (planId === 'tier_100gb' ? 100 : 50);
+            const planName =
+              planId === 'tier_200gb'
+                ? 'Ultra Vault'
+                : (planId === 'tier_100gb' ? 'Pro Vault' : 'Essential Vault');
+
+            try {
+              sessionStorage.setItem('cloudguard_upgrade_welcome', JSON.stringify({
+                planName,
+                storageGB,
+                billingCycle: sub.billingCycle || 'annual',
+                expiresAt: sub.expiresAt || null,
+              }));
+            } catch (_) {}
+
+            toast.success('Subscription activated! Your storage quota has been upgraded.', {
+              style: { background: '#18181b', color: '#fff', border: '1px solid #27272a' },
+            });
+            window.dispatchEvent(new CustomEvent('cloudguard:subscription-updated'));
+            window.dispatchEvent(new Event('cloudguard:storage-updated'));
+            if (typeof refreshUser === 'function') await refreshUser();
+            if (isMountedRef.current) {
+              navigate('/dashboard?upgraded=true', { replace: true });
+            }
+            return;
+          }
+
+          if (verifyRes.data?.status && verifyRes.data.status !== 'ACTIVE' && verifyRes.data.status !== 'PENDING') {
+            return;
+          }
+        } catch (err) {
+          console.error('[Pricing URL Verify Error]:', err.response?.data || err.message);
+        }
       }
     }
+
     verifyOrderFromUrl();
-  }, [searchParams, navigate, refreshUser, toast]);
+  }, [user, searchParams, navigate, refreshUser, toast]);
 
   // Auto-Resume Checkout After Login: opens Order Summary modal
   useEffect(() => {
