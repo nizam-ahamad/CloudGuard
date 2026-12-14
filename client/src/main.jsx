@@ -1,3 +1,4 @@
+import './polyfills'
 import { Component, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
@@ -104,11 +105,13 @@ window.addEventListener('appinstalled', () => {
 });
 
 // Service Worker Registration
-if ('serviceWorker' in navigator) {
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof window.addEventListener === 'function') {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch((err) => {
-      console.warn('PWA Service Worker registration skipped:', err);
-    });
+    try {
+      navigator.serviceWorker.register('/sw.js').catch((err) => {
+        console.warn('PWA Service Worker registration skipped:', err);
+      });
+    } catch (_) {}
   });
 }
 
@@ -166,4 +169,12 @@ createRoot(document.getElementById('root')).render(
       </BrowserRouter>
     </GoogleOAuthProvider>
   </StrictMode>,
-)
+);
+
+try {
+  window.__cgBootSucceeded = true;
+  var bootStyleEl = document.getElementById('cg-boot-base');
+  if (bootStyleEl && bootStyleEl.parentNode) {
+    bootStyleEl.parentNode.removeChild(bootStyleEl);
+  }
+} catch (_) {}

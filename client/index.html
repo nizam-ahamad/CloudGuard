@@ -4,8 +4,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style id="cg-boot-base">
+    html, body, #root {
+      background-color: #090d16;
+      color: #f8fafc;
+      margin: 0;
+      min-height: 100vh;
+    }
+  </style>
   <script>
-    if (typeof Promise.withResolvers !== 'function') {
+    if (typeof Promise !== 'undefined' && typeof Promise.withResolvers !== 'function') {
       Promise.withResolvers = function () {
         var resolve, reject;
         var promise = new Promise(function (res, rej) { resolve = res; reject = rej; });
@@ -149,6 +157,43 @@
 
 <body class="bg-white dark:bg-[#131314]">
   <div id="root"></div>
+  <script>
+    (function () {
+      window.__cgBootError = '';
+      window.__cgBootSucceeded = false;
+      function captureErr(msg) {
+        if (!window.__cgBootError && msg) {
+          window.__cgBootError = String(msg).slice(0, 240);
+        }
+      }
+      window.addEventListener('error', function (ev) {
+        captureErr((ev && ev.message) || 'Script failed to execute.');
+      });
+      window.addEventListener('unhandledrejection', function (ev) {
+        var r = ev && ev.reason;
+        captureErr((r && r.message) || r || 'Unhandled boot error.');
+      });
+      setTimeout(function () {
+        try {
+          if (window.__cgBootSucceeded) return;
+          var root = document.getElementById('root');
+          if (!root || (root.firstChild && root.innerHTML && root.innerHTML.replace(/\s+/g, '') !== '')) {
+            return;
+          }
+          var errText = window.__cgBootError ? window.__cgBootError.replace(/[<>&"]/g, '') : '';
+          root.innerHTML =
+            '<div style="min-height:100vh;background:#090d16;color:#f8fafc;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;">' +
+            '  <div style="max-width:440px;width:100%;background:#111827;border:1px solid #1f2937;border-radius:16px;padding:24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.6);">' +
+            '    <h1 style="margin:0 0 8px;font-size:18px;font-weight:700;color:#ffffff;">Unable to finish loading CloudGuard</h1>' +
+            '    <p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:#9ca3af;">This browser may need a reload or an updated WebView to display the app.</p>' +
+            (errText ? ('<div style="margin:0 0 16px;padding:10px;border-radius:8px;background:#090d16;border:1px solid #374151;color:#fca5a5;font-size:12px;word-break:break-word;">' + errText + '</div>') : '') +
+            '    <button type="button" onclick="window.location.reload()" style="background:#38bdf8;color:#090d16;border:none;border-radius:10px;padding:10px 20px;font-size:14px;font-weight:700;cursor:pointer;">Reload</button>' +
+            '  </div>' +
+            '</div>';
+        } catch (_) {}
+      }, 6000);
+    })();
+  </script>
   <noscript>
     <main style="max-width:720px;margin:48px auto;padding:0 20px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;">
       <h1>CloudGuard Vault – Zero-Trust Cloud Storage &amp; AI Malware Detection</h1>
