@@ -9,9 +9,23 @@ import SharkLogo from '../components/SharkLogo';
 import { API_BASE_URL } from '../config';
 
 const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY || '';
-const isNativeApp =
-  typeof navigator !== 'undefined' && /CloudGuardApp/i.test(navigator.userAgent || '');
-const NATIVE_PLATFORM_HEADERS = isNativeApp ? { 'X-CloudGuard-Platform': 'android' } : {};
+const checkIsNativeApp = () =>
+  Boolean(
+    (typeof window !== 'undefined' && window.__CG_NATIVE_APP__ === true) ||
+    (typeof navigator !== 'undefined' && /CloudGuardApp/i.test(navigator.userAgent || ''))
+  );
+const getNativeAuthConfig = (extra = {}) =>
+  checkIsNativeApp()
+    ? {
+        ...extra,
+        headers: {
+          ...(extra.headers || {}),
+          'X-CloudGuard-Platform': 'android',
+        },
+      }
+    : Object.keys(extra).length > 0
+      ? extra
+      : undefined;
 
 export default function AuthPage() {
   const [searchParams] = useSearchParams();
@@ -141,13 +155,13 @@ export default function AuthPage() {
 
   // Dynamic Cloudflare Turnstile loader & renderer
   useEffect(() => {
-    if (isNativeApp || !TURNSTILE_SITE_KEY) return;
+    if (checkIsNativeApp() || !TURNSTILE_SITE_KEY) return;
     if (isOtpMode || isNewPasswordMode || is2FAMode) return;
 
     let isMounted = true;
 
     const renderWidget = () => {
-      if (!isMounted || !turnstileContainerRef.current || !window.turnstile) return;
+      if (!isMounted || checkIsNativeApp() || !turnstileContainerRef.current || !window.turnstile) return;
       try {
         if (turnstileWidgetIdRef.current !== null) {
           try {
@@ -249,7 +263,7 @@ export default function AuthPage() {
         {
           credential: credentialResponse.credential,
         },
-        isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : undefined
+        getNativeAuthConfig()
       );
 
       if (res.data?.requiresConsent) {
@@ -300,7 +314,7 @@ export default function AuthPage() {
           consentGiven: true,
           isAdultConfirmed: true,
         },
-        isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : undefined
+        getNativeAuthConfig()
       );
 
       if (res.data?.requires2FA) {
@@ -390,10 +404,7 @@ export default function AuthPage() {
           email: targetEmail,
           type: isForgotPassword ? 'reset' : 'activation',
         },
-        {
-          withCredentials: true,
-          ...(isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : {}),
-        }
+        getNativeAuthConfig({ withCredentials: true })
       );
       setTimer(60);
       setOtpValues(['', '', '', '', '', '']);
@@ -568,6 +579,8 @@ export default function AuthPage() {
         return;
       }
 
+      const nativeApp = checkIsNativeApp();
+
       // 3. Handling Forgot Password Request
       if (isForgotPassword) {
         if (!formData.email) {
@@ -580,9 +593,9 @@ export default function AuthPage() {
           `${API_BASE_URL}/api/auth/forgot-password`,
           {
             email: formData.email,
-            turnstileToken,
+            turnstileToken: nativeApp ? undefined : turnstileToken,
           },
-          isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : undefined
+          getNativeAuthConfig()
         );
         setIsOtpMode(true);
         setTimer(60);
@@ -615,9 +628,9 @@ export default function AuthPage() {
             password: formData.password,
             consentGiven: true,
             isAdultConfirmed: true,
-            turnstileToken,
+            turnstileToken: nativeApp ? undefined : turnstileToken,
           },
-          isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : undefined
+          getNativeAuthConfig()
         );
 
         if (res.data?.requireOtp) {
@@ -640,9 +653,9 @@ export default function AuthPage() {
         {
           email: formData.email.toLowerCase().trim(),
           password: formData.password,
-          turnstileToken,
+          turnstileToken: nativeApp ? undefined : turnstileToken,
         },
-        isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : undefined
+        getNativeAuthConfig()
       );
 
       console.log('[Auth] Server response:', res.data);
@@ -1032,7 +1045,7 @@ export default function AuthPage() {
               )}
 
               {/* Turnstile Bot Protection Widget */}
-              {TURNSTILE_SITE_KEY && !isNativeApp && (
+              {TURNSTILE_SITE_KEY && !checkIsNativeApp() && (
                 <div className="flex flex-col items-center justify-center my-2">
                   <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
                   {turnstileError && (
@@ -1226,7 +1239,7 @@ export default function AuthPage() {
               )}
 
               {/* Turnstile Bot Protection Widget */}
-              {TURNSTILE_SITE_KEY && !isNativeApp && (
+              {TURNSTILE_SITE_KEY && !checkIsNativeApp() && (
                 <div className="flex flex-col items-center justify-center my-2">
                   <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
                   {turnstileError && (
