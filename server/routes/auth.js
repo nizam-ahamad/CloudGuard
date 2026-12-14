@@ -76,6 +76,55 @@ const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 // Cryptographically secure 6-digit OTP generator (prevents PRNG state reconstruction)
 const generateOtp = () => crypto.randomInt(100000, 1000000).toString();
 
+const NATIVE_OTP_MIN_INTERVAL_MS = 60 * 1000;
+const NATIVE_OTP_WINDOW_MS = 60 * 60 * 1000;
+const NATIVE_OTP_MAX_PER_HOUR = 3;
+const nativeOtpCooldownMap = new Map();
+
+function isNativeAndroidAppRequest(req) {
+  const ua = String(req?.headers?.['user-agent'] || '');
+  const platform = String(req?.headers?.['x-cloudguard-platform'] || '').toLowerCase().trim();
+  return /CloudGuardApp\//i.test(ua) && platform === 'android';
+}
+
+function checkAndRecordNativeOtpCooldown(normalizedEmail) {
+  const key = String(normalizedEmail || '').toLowerCase().trim();
+  if (!key) return { allowed: true };
+
+  const now = Date.now();
+  const entry = nativeOtpCooldownMap.get(key);
+  const recentTimestamps = (entry?.timestamps || []).filter((ts) => now - ts < NATIVE_OTP_WINDOW_MS);
+  const lastSentAt = entry?.lastSentAt || (recentTimestamps.length ? recentTimestamps[recentTimestamps.length - 1] : 0);
+
+  if (lastSentAt && now - lastSentAt < NATIVE_OTP_MIN_INTERVAL_MS) {
+    nativeOtpCooldownMap.set(key, { lastSentAt, timestamps: recentTimestamps });
+    return {
+      allowed: false,
+      error: 'Please wait 60 seconds before requesting another verification code.',
+    };
+  }
+
+  if (recentTimestamps.length >= NATIVE_OTP_MAX_PER_HOUR) {
+    nativeOtpCooldownMap.set(key, { lastSentAt, timestamps: recentTimestamps });
+    return {
+      allowed: false,
+      error: 'Please wait 60 seconds before requesting another verification code.',
+    };
+  }
+
+  recentTimestamps.push(now);
+  nativeOtpCooldownMap.set(key, { lastSentAt: now, timestamps: recentTimestamps });
+
+  if (nativeOtpCooldownMap.size > 10000) {
+    for (const [k, v] of nativeOtpCooldownMap.entries()) {
+      const fresh = (v?.timestamps || []).filter((ts) => now - ts < NATIVE_OTP_WINDOW_MS);
+      if (fresh.length === 0) nativeOtpCooldownMap.delete(k);
+    }
+  }
+
+  return { allowed: true };
+}
+
 /**
  * Env-gated Cloudflare Turnstile token verification helper.
  * If TURNSTILE_SECRET_KEY is not configured, safely bypasses verification so local/dev environments never lock out users.
@@ -379,9 +428,12 @@ router.post('/google', async (req, res) => {
 // ==========================================
 router.post('/register', authLimiter, async (req, res) => {
   try {
-    const turnstileCheck = await verifyTurnstileToken(req.body?.turnstileToken, req.ip);
-    if (!turnstileCheck.success) {
-      return res.status(400).json({ error: turnstileCheck.error, message: turnstileCheck.error });
+    const isNativeApp = isNativeAndroidAppRequest(req);
+    if (!isNativeApp) {
+      const turnstileCheck = await verifyTurnstileToken(req.body?.turnstileToken, req.ip);
+      if (!turnstileCheck.success) {
+        return res.status(400).json({ error: turnstileCheck.error, message: turnstileCheck.error });
+      }
     }
 
     const { name, email, password, consentGiven, isAdultConfirmed } = req.body || {};
@@ -434,6 +486,12 @@ router.post('/register', authLimiter, async (req, res) => {
       if (existingUser.isVerified) {
         return res.status(409).json({ error: 'An account with this email already exists. Please log in.' });
       }
+      if (isNativeApp) {
+        const cooldown = checkAndRecordNativeOtpCooldown(normalizedEmail);
+        if (!cooldown.allowed) {
+          return res.status(429).json({ error: cooldown.error, message: cooldown.error });
+        }
+      }
       // If user exists but wasn't verified, regenerate OTP, refresh 1-hour TTL, and update password
       const salt = await bcrypt.genSalt(10);
       existingUser.password = await bcrypt.hash(password, salt);
@@ -455,6 +513,13 @@ router.post('/register', authLimiter, async (req, res) => {
         requireOtp: true,
         email: existingUser.email,
       });
+    }
+
+    if (isNativeApp) {
+      const cooldown = checkAndRecordNativeOtpCooldown(normalizedEmail);
+      if (!cooldown.allowed) {
+        return res.status(429).json({ error: cooldown.error, message: cooldown.error });
+      }
     }
 
     // New unverified user registration
@@ -762,6 +827,13 @@ router.post('/resend-otp', otpLimiter, async (req, res) => {
       });
     }
 
+    if (isNativeAndroidAppRequest(req)) {
+      const cooldown = checkAndRecordNativeOtpCooldown(normalizedEmail);
+      if (!cooldown.allowed) {
+        return res.status(429).json({ error: cooldown.error, message: cooldown.error });
+      }
+    }
+
     const user = await User.findOne({ email: normalizedEmail });
     if (!user) return res.status(404).json({ error: 'Account not found' });
 
@@ -795,9 +867,11 @@ router.post('/resend-otp', otpLimiter, async (req, res) => {
 // ==========================================
 router.post('/login', authLimiter, async (req, res) => {
   try {
-    const turnstileCheck = await verifyTurnstileToken(req.body?.turnstileToken, req.ip);
-    if (!turnstileCheck.success) {
-      return res.status(400).json({ error: turnstileCheck.error, message: turnstileCheck.error });
+    if (!isNativeAndroidAppRequest(req)) {
+      const turnstileCheck = await verifyTurnstileToken(req.body?.turnstileToken, req.ip);
+      if (!turnstileCheck.success) {
+        return res.status(400).json({ error: turnstileCheck.error, message: turnstileCheck.error });
+      }
     }
 
     const { email, password } = req.body || {};
@@ -971,9 +1045,12 @@ router.post('/logout', async (req, res) => {
 // ==========================================
 router.post('/forgot-password', otpLimiter, async (req, res) => {
   try {
-    const turnstileCheck = await verifyTurnstileToken(req.body?.turnstileToken, req.ip);
-    if (!turnstileCheck.success) {
-      return res.status(400).json({ error: turnstileCheck.error, message: turnstileCheck.error });
+    const isNativeApp = isNativeAndroidAppRequest(req);
+    if (!isNativeApp) {
+      const turnstileCheck = await verifyTurnstileToken(req.body?.turnstileToken, req.ip);
+      if (!turnstileCheck.success) {
+        return res.status(400).json({ error: turnstileCheck.error, message: turnstileCheck.error });
+      }
     }
 
     const { email } = req.body || {};
@@ -983,6 +1060,13 @@ router.post('/forgot-password', otpLimiter, async (req, res) => {
     const normalizedEmail = email.toLowerCase().trim();
     if (!normalizedEmail) return res.status(400).json({ error: 'Email is required' });
     if (normalizedEmail.length > 120) return res.status(400).json({ error: 'Email cannot exceed 120 characters' });
+
+    if (isNativeApp) {
+      const cooldown = checkAndRecordNativeOtpCooldown(normalizedEmail);
+      if (!cooldown.allowed) {
+        return res.status(429).json({ error: cooldown.error, message: cooldown.error });
+      }
+    }
 
     const user = await User.findOne({ email: normalizedEmail });
 

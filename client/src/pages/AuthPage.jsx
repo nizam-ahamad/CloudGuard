@@ -9,6 +9,9 @@ import SharkLogo from '../components/SharkLogo';
 import { API_BASE_URL } from '../config';
 
 const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY || '';
+const isNativeApp =
+  typeof navigator !== 'undefined' && /CloudGuardApp/i.test(navigator.userAgent || '');
+const NATIVE_PLATFORM_HEADERS = isNativeApp ? { 'X-CloudGuard-Platform': 'android' } : {};
 
 export default function AuthPage() {
   const [searchParams] = useSearchParams();
@@ -138,7 +141,7 @@ export default function AuthPage() {
 
   // Dynamic Cloudflare Turnstile loader & renderer
   useEffect(() => {
-    if (!TURNSTILE_SITE_KEY) return;
+    if (isNativeApp || !TURNSTILE_SITE_KEY) return;
     if (isOtpMode || isNewPasswordMode || is2FAMode) return;
 
     let isMounted = true;
@@ -241,9 +244,13 @@ export default function AuthPage() {
   const handleGoogleSuccess = useCallback(async (credentialResponse) => {
     try {
       setIsLoading(true);
-      const res = await axios.post(`${API_BASE_URL}/api/auth/google`, {
-        credential: credentialResponse.credential,
-      });
+      const res = await axios.post(
+        `${API_BASE_URL}/api/auth/google`,
+        {
+          credential: credentialResponse.credential,
+        },
+        isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : undefined
+      );
 
       if (res.data?.requiresConsent) {
         setPendingGoogleAuth({
@@ -286,11 +293,15 @@ export default function AuthPage() {
     if (!pendingGoogleAuth || !googleConsentChecked || isGoogleSubmitting) return;
     try {
       setIsGoogleSubmitting(true);
-      const res = await axios.post(`${API_BASE_URL}/api/auth/google`, {
-        credential: pendingGoogleAuth.credential,
-        consentGiven: true,
-        isAdultConfirmed: true,
-      });
+      const res = await axios.post(
+        `${API_BASE_URL}/api/auth/google`,
+        {
+          credential: pendingGoogleAuth.credential,
+          consentGiven: true,
+          isAdultConfirmed: true,
+        },
+        isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : undefined
+      );
 
       if (res.data?.requires2FA) {
         setTwoFactorTempToken(res.data.tempToken);
@@ -379,7 +390,10 @@ export default function AuthPage() {
           email: targetEmail,
           type: isForgotPassword ? 'reset' : 'activation',
         },
-        { withCredentials: true }
+        {
+          withCredentials: true,
+          ...(isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : {}),
+        }
       );
       setTimer(60);
       setOtpValues(['', '', '', '', '', '']);
@@ -562,10 +576,14 @@ export default function AuthPage() {
           return;
         }
         setPendingEmail(formData.email);
-        await axios.post(`${API_BASE_URL}/api/auth/forgot-password`, {
-          email: formData.email,
-          turnstileToken,
-        });
+        await axios.post(
+          `${API_BASE_URL}/api/auth/forgot-password`,
+          {
+            email: formData.email,
+            turnstileToken,
+          },
+          isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : undefined
+        );
         setIsOtpMode(true);
         setTimer(60);
         setOtpValues(['', '', '', '', '', '']);
@@ -589,14 +607,18 @@ export default function AuthPage() {
           return;
         }
 
-        const res = await axios.post(`${API_BASE_URL}/api/auth/register`, {
-          name: formData.name.trim(),
-          email: formData.email.trim(),
-          password: formData.password,
-          consentGiven: true,
-          isAdultConfirmed: true,
-          turnstileToken,
-        });
+        const res = await axios.post(
+          `${API_BASE_URL}/api/auth/register`,
+          {
+            name: formData.name.trim(),
+            email: formData.email.trim(),
+            password: formData.password,
+            consentGiven: true,
+            isAdultConfirmed: true,
+            turnstileToken,
+          },
+          isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : undefined
+        );
 
         if (res.data?.requireOtp) {
           setPendingEmail(res.data.email || formData.email);
@@ -613,11 +635,15 @@ export default function AuthPage() {
       const endpoint = `${API_BASE_URL}/api/auth/login`;
       console.log(`[Auth] Submitting login to ${endpoint}:`, { email: formData.email });
 
-      const res = await axios.post(endpoint, {
-        email: formData.email.toLowerCase().trim(),
-        password: formData.password,
-        turnstileToken,
-      });
+      const res = await axios.post(
+        endpoint,
+        {
+          email: formData.email.toLowerCase().trim(),
+          password: formData.password,
+          turnstileToken,
+        },
+        isNativeApp ? { headers: NATIVE_PLATFORM_HEADERS } : undefined
+      );
 
       console.log('[Auth] Server response:', res.data);
 
@@ -1006,7 +1032,7 @@ export default function AuthPage() {
               )}
 
               {/* Turnstile Bot Protection Widget */}
-              {TURNSTILE_SITE_KEY && (
+              {TURNSTILE_SITE_KEY && !isNativeApp && (
                 <div className="flex flex-col items-center justify-center my-2">
                   <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
                   {turnstileError && (
@@ -1200,7 +1226,7 @@ export default function AuthPage() {
               )}
 
               {/* Turnstile Bot Protection Widget */}
-              {TURNSTILE_SITE_KEY && (
+              {TURNSTILE_SITE_KEY && !isNativeApp && (
                 <div className="flex flex-col items-center justify-center my-2">
                   <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
                   {turnstileError && (
