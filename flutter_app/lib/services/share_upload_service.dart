@@ -134,17 +134,24 @@ class ShareUploadService {
     required this.readLocalToken,
     required this.clearLocalSession,
     this.backgroundTransferService,
+    this.resolveUserAgent,
   }) : _dio = Dio(
           BaseOptions(
             baseUrl: apiBaseUrl,
             connectTimeout: const Duration(seconds: 25),
             receiveTimeout: const Duration(minutes: 5),
             sendTimeout: const Duration(minutes: 15),
+            headers: const <String, String>{
+              'User-Agent': fallbackMobileUserAgent,
+            },
           ),
         );
 
   static const String apiBaseUrl = 'https://api.cloudguard.site/api';
   static const String webOrigin = 'https://cloudguard.site';
+  static const String fallbackMobileUserAgent =
+      'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 CloudGuardApp/1.0.0';
 
   final MethodChannel shareChannel;
   final MethodChannel thumbChannel;
@@ -152,7 +159,18 @@ class ShareUploadService {
   final Future<String?> Function() readLocalToken;
   final Future<void> Function() clearLocalSession;
   final BackgroundTransferService? backgroundTransferService;
+  final Future<String> Function()? resolveUserAgent;
   final Dio _dio;
+
+  Future<String> _getMobileUserAgent() async {
+    try {
+      final ua = (await resolveUserAgent?.call())?.trim() ?? '';
+      if (ua.isNotEmpty && ua.contains('Android')) {
+        return ua;
+      }
+    } catch (_) {}
+    return fallbackMobileUserAgent;
+  }
 
   Future<Map<String, String>> _buildAuthHeaders() async {
     String cookieHeader = '';
@@ -185,9 +203,11 @@ class ShareUploadService {
         ? localToken
         : (nativePrefsToken.isNotEmpty ? nativePrefsToken : cgToken);
 
+    final ua = await _getMobileUserAgent();
     final headers = <String, String>{
       'Origin': webOrigin,
       'Referer': '$webOrigin/',
+      'User-Agent': ua,
       'Accept': 'application/json',
     };
     if (cookieHeader.isNotEmpty) {

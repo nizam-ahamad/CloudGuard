@@ -165,11 +165,11 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
   static const EventChannel _transferEventsChannel =
       EventChannel('site.cloudguard.cloudguard_mobile/transfer_events');
 
-  /// Standard Chrome mobile User-Agent (without `; wv`) so Google Sign-In,
-  /// Cloudflare Turnstile, and Cashfree checkout work natively.
+  /// Standard Chrome mobile User-Agent (without `; wv`) with `CloudGuardApp/1.0.0`
+  /// so Google OAuth, Cloudflare Turnstile, Cashfree checkout, and device session identification work natively.
   static const String _chromeMobileUserAgent =
-      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+      'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 CloudGuardApp/1.0.0';
 
   static const String _webBridgeScriptTemplate = r'''
 (function() {
@@ -218,12 +218,23 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
         var appStyle = document.createElement('style');
         appStyle.id = 'cg-native-app-feel';
         appStyle.textContent = [
-          'html, body { overscroll-behavior-y: none; touch-action: pan-x pan-y; -webkit-tap-highlight-color: transparent; }',
+          'html, body { overscroll-behavior-y: none; touch-action: pan-x pan-y; overflow-x: clip !important; transform: none !important; -webkit-tap-highlight-color: transparent; }',
           'button, a, nav, header, [role="button"], .select-none { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }',
           'input, textarea, [contenteditable="true"] { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }',
           '.cf-turnstile, iframe[src*="challenges.cloudflare.com"] { visibility: visible !important; opacity: 1 !important; pointer-events: auto !important; min-height: 65px !important; display: block !important; }'
         ].join('\n');
         targetHead.appendChild(appStyle);
+      }
+      if (!document.getElementById('cg-pinned-header-guard')) {
+        var hdrStyle = document.createElement('style');
+        hdrStyle.id = 'cg-pinned-header-guard';
+        hdrStyle.textContent = [
+          'html, body { overflow-x: clip !important; transform: none !important; }',
+          '#root > div > header { position: fixed !important; top: 0 !important; right: 0 !important; z-index: 30 !important; visibility: visible !important; opacity: 1 !important; transform: none !important; }',
+          '@media (max-width: 767px) { #root > div > header { left: 0 !important; right: 0 !important; width: 100% !important; } }',
+          'header.sticky.top-0 { position: sticky !important; top: 0 !important; visibility: visible !important; opacity: 1 !important; }'
+        ].join('\n');
+        targetHead.appendChild(hdrStyle);
       }
       if (!document.getElementById('cg-native-transitions')) {
         var transStyle = document.createElement('style');
@@ -8914,12 +8925,14 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
       readLocalToken: _readWebViewLocalToken,
       clearLocalSession: _clearWebViewLocalSession,
       backgroundTransferService: _backgroundTransferService,
+      resolveUserAgent: _resolveAuthUserAgent,
     );
     _googleAuthService = GoogleAuthService(
       googleChannel: _googleAuthChannel,
       shareChannel: _shareChannel,
       persistWebSession: _persistAuthSessionToWebView,
       clearWebSession: _clearWebViewLocalSession,
+      resolveUserAgent: _resolveAuthUserAgent,
     );
     if (Platform.isAndroid) {
       _transferEventSub = _backgroundTransferService.events.listen(
@@ -9035,11 +9048,19 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
   try {
     var root = document.documentElement;
     if (!root) return;
-    var prev = root.style.transform || '';
-    root.style.transform = 'translateZ(0)';
+    if (root.style.transform) root.style.transform = '';
+    if (document.body && document.body.style.transform) {
+      document.body.style.transform = '';
+    }
+    root.style.outline = '1px solid transparent';
+    void root.offsetHeight;
     requestAnimationFrame(function() {
       try {
-        root.style.transform = prev;
+        root.style.outline = '';
+        if (root.style.transform) root.style.transform = '';
+        if (document.body && document.body.style.transform) {
+          document.body.style.transform = '';
+        }
       } catch (_) {}
     });
   } catch (_) {}
@@ -9101,13 +9122,39 @@ class _CloudGuardWebShellState extends State<CloudGuardWebShell>
 
   Future<void> _heicSerialQueue = Future<void>.value();
 
+  static const String _fallbackMobileAuthUserAgent =
+      'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 CloudGuardApp/1.0.0';
+
+  Future<String> _resolveAuthUserAgent() async {
+    try {
+      final webUa = (await _controller.getUserAgent())?.trim() ?? '';
+      if (webUa.isNotEmpty) {
+        final sanitized = _sanitizeChromeMobileUserAgent(webUa);
+        if (sanitized.contains('Android') && sanitized.contains('Mobile')) {
+          return sanitized;
+        }
+      }
+    } catch (_) {}
+    if (_liveBrowserUserAgent.trim().isNotEmpty &&
+        _liveBrowserUserAgent.contains('Android') &&
+        _liveBrowserUserAgent.contains('Mobile')) {
+      return _sanitizeChromeMobileUserAgent(_liveBrowserUserAgent);
+    }
+    return _fallbackMobileAuthUserAgent;
+  }
+
   static String _sanitizeChromeMobileUserAgent(String ua) {
-    final cleaned = ua
+    var cleaned = ua
         .replaceAll(RegExp(r';\s*wv\b', caseSensitive: false), '')
         .replaceAll(RegExp(r'\bVersion/\d+(?:\.\d+)*\s*', caseSensitive: false), '')
         .replaceAll(RegExp(r'\s{2,}'), ' ')
         .trim();
-    return cleaned.isNotEmpty ? cleaned : _chromeMobileUserAgent;
+    if (cleaned.isEmpty) return _chromeMobileUserAgent;
+    if (!cleaned.contains('CloudGuardApp/')) {
+      cleaned = '$cleaned CloudGuardApp/1.0.0';
+    }
+    return cleaned;
   }
 
   static bool _isUpiOrIntentUrl(String url) {

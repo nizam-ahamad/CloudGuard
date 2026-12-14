@@ -48,11 +48,15 @@ class GoogleAuthService {
     required this.shareChannel,
     required this.persistWebSession,
     required this.clearWebSession,
+    this.resolveUserAgent,
   }) : _dio = Dio(
           BaseOptions(
             baseUrl: apiBaseUrl,
             connectTimeout: const Duration(seconds: 25),
             receiveTimeout: const Duration(seconds: 30),
+            headers: const <String, String>{
+              'User-Agent': fallbackMobileUserAgent,
+            },
           ),
         );
 
@@ -60,13 +64,27 @@ class GoogleAuthService {
   static const String webOrigin = 'https://cloudguard.site';
   static const String webClientId =
       '770905227241-nlvuer2e1idcrblng4d0so3ucj06hv4t.apps.googleusercontent.com';
+  static const String fallbackMobileUserAgent =
+      'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 CloudGuardApp/1.0.0';
 
   final MethodChannel googleChannel;
   final MethodChannel shareChannel;
   final Future<void> Function(String? token, Map<String, dynamic> user)
       persistWebSession;
   final Future<void> Function() clearWebSession;
+  final Future<String> Function()? resolveUserAgent;
   final Dio _dio;
+
+  Future<String> _getMobileUserAgent() async {
+    try {
+      final ua = (await resolveUserAgent?.call())?.trim() ?? '';
+      if (ua.isNotEmpty && ua.contains('Android')) {
+        return ua;
+      }
+    } catch (_) {}
+    return fallbackMobileUserAgent;
+  }
 
   Future<void> signOutGoogleOnly() async {
     try {
@@ -80,9 +98,11 @@ class GoogleAuthService {
           .invokeMethod<Map<dynamic, dynamic>>('getWebAuthState');
       final cookieHeader = (rawState?['cookieHeader'] ?? '').toString().trim();
       final cgToken = (rawState?['cgAuthToken'] ?? '').toString().trim();
+      final ua = await _getMobileUserAgent();
       final headers = <String, String>{
         'Origin': webOrigin,
         'Referer': '$webOrigin/',
+        'User-Agent': ua,
       };
       if (cookieHeader.isNotEmpty) headers['Cookie'] = cookieHeader;
       if (cgToken.isNotEmpty) headers['Authorization'] = 'Bearer $cgToken';
@@ -224,7 +244,8 @@ class GoogleAuthService {
     required String idToken,
     bool? consentGiven,
     bool? isAdultConfirmed,
-  }) {
+  }) async {
+    final ua = await _getMobileUserAgent();
     final payload = <String, dynamic>{'credential': idToken};
     if (consentGiven == true && isAdultConfirmed == true) {
       payload['consentGiven'] = true;
@@ -234,9 +255,10 @@ class GoogleAuthService {
       '/auth/google',
       data: payload,
       options: Options(
-        headers: const <String, String>{
+        headers: <String, String>{
           'Origin': webOrigin,
           'Referer': '$webOrigin/',
+          'User-Agent': ua,
           'Content-Type': 'application/json',
         },
       ),
@@ -450,6 +472,7 @@ class GoogleAuthService {
                             errText = null;
                           });
                           try {
+                            final ua = await _getMobileUserAgent();
                             final r = await _dio.post<dynamic>(
                               '/auth/2fa/verify-login',
                               data: <String, dynamic>{
@@ -457,9 +480,10 @@ class GoogleAuthService {
                                 'code': entered,
                               },
                               options: Options(
-                                headers: const <String, String>{
+                                headers: <String, String>{
                                   'Origin': webOrigin,
                                   'Referer': '$webOrigin/',
+                                  'User-Agent': ua,
                                   'Content-Type': 'application/json',
                                 },
                               ),
