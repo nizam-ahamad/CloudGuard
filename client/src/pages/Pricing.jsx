@@ -420,14 +420,6 @@ export default function Pricing() {
       return;
     }
 
-    // Check if user is strictly on this current plan
-    const isStrictlyCurrentPlan =
-      (user?.plan === targetTierId || userPlanId === targetTierId) &&
-      (user?.subscription?.billingCycle === billingCycle || userBillingCycle === billingCycle) &&
-      (user?.subscription?.status === 'active' || userSubStatus === 'active');
-
-    if (isStrictlyCurrentPlan) return;
-
     const matchedPlan = TIERS_CONFIG.find((t) => t.tierId === targetTierId || t.id === targetTierId) || plan;
     const activeCycle = billingCycle;
     const baseCyclePrice =
@@ -436,6 +428,21 @@ export default function Pricing() {
         : Number(matchedPlan.monthlyPrice ?? 49);
 
     const preview = previews[`${targetTierId}_${activeCycle}`] || (previews[targetTierId]?.targetBillingCycle === activeCycle ? previews[targetTierId] : null);
+    const renewalWindowDays = activeCycle === 'annual' ? 15 : 7;
+    const isEligibleForRenewal =
+      daysRemaining <= renewalWindowDays ||
+      user?.subscription?.status === 'past_due' ||
+      userSubStatus === 'past_due' ||
+      preview?.transitionType === 'STACKED_RENEWAL';
+
+    // Check if user is strictly on this current plan
+    const isStrictlyCurrentPlan =
+      (user?.plan === targetTierId || userPlanId === targetTierId) &&
+      (user?.subscription?.billingCycle === activeCycle || userBillingCycle === activeCycle) &&
+      (user?.subscription?.status === 'active' || userSubStatus === 'active');
+
+    if (isStrictlyCurrentPlan && !isEligibleForRenewal) return;
+
     let payableAmount = baseCyclePrice;
     let transitionType = 'STANDARD';
 
@@ -451,6 +458,7 @@ export default function Pricing() {
       payableAmount,
       transitionType,
       billingCycle: activeCycle,
+      targetExpiresAt: preview?.targetExpiresAt || null,
     });
   };
 
@@ -532,7 +540,7 @@ export default function Pricing() {
                 planName,
                 storageGB,
                 billingCycle: targetCycle,
-                expiresAt: verifyRes.data?.expiresAt || null,
+                expiresAt: verifyRes.data?.subscription?.expiresAt || verifyRes.data?.expiresAt || null,
               }));
               toast.success('Plan activated successfully!', {
                 style: { background: '#18181b', color: '#fff', border: '1px solid #27272a' },
@@ -832,7 +840,7 @@ export default function Pricing() {
             // Only lock the button if they are not eligible for renewal
             const isLockedCurrentPlan = isCurrentPlanTier && !isEligibleForRenewal;
 
-            const preview = previews[plan.tierId];
+            const preview = previews[`${plan.tierId}_${billingCycle}`] || (previews[plan.tierId]?.targetBillingCycle === billingCycle ? previews[plan.tierId] : null);
             const isScheduledTarget =
               user?.subscription?.scheduledDowngrade?.targetPlanId === plan.tierId ||
               userSubData?.subscription?.scheduledDowngrade?.targetPlanId === plan.tierId;
@@ -1144,11 +1152,13 @@ export default function Pricing() {
                           {orderSummaryPlan.plan.name}
                         </h3>
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider font-semibold bg-neutral-200 dark:bg-[#242424] text-neutral-800 dark:text-[#F5F5F4] border border-neutral-300 dark:border-neutral-700 shrink-0">
-                          {orderSummaryPlan.transitionType === 'SCHEDULED_DOWNGRADE' 
-                            ? 'SCHEDULED ON EXPIRY' 
-                            : activeCycle === 'annual' 
-                              ? 'ANNUAL (1-TIME)' 
-                              : 'MONTHLY (1-TIME)'}
+                          {orderSummaryPlan.transitionType === 'SCHEDULED_DOWNGRADE'
+                            ? 'SCHEDULED ON EXPIRY'
+                            : orderSummaryPlan.transitionType === 'STACKED_RENEWAL'
+                              ? 'EARLY RENEWAL'
+                              : activeCycle === 'annual'
+                                ? 'ANNUAL (1-TIME)'
+                                : 'MONTHLY (1-TIME)'}
                         </span>
                       </div>
                       <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 truncate">
@@ -1157,6 +1167,16 @@ export default function Pricing() {
                         </span>{' '}
                         Encrypted Allocation
                       </p>
+                      {orderSummaryPlan.transitionType === 'STACKED_RENEWAL' && (orderSummaryPlan.targetExpiresAt || preview?.targetExpiresAt) && (
+                        <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1 font-medium">
+                          Extends validity to{' '}
+                          {new Date(orderSummaryPlan.targetExpiresAt || preview.targetExpiresAt).toLocaleDateString('en-GB', {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
+                        </p>
+                      )}
                     </div>
                     <div className="text-right shrink-0">
                       <span className="text-xl font-bold text-neutral-900 dark:text-[#F5F5F4] font-mono">
@@ -1176,11 +1196,13 @@ export default function Pricing() {
                   <div className="space-y-1.5 text-xs pt-2 border-t border-neutral-200 dark:border-[#2a2a2a]">
                     <div className="flex items-center justify-between py-0.5 text-neutral-700 dark:text-neutral-300">
                       <span className="text-neutral-500 dark:text-neutral-400">
-                        {isTransitionUpgrade 
-                          ? 'Prorated Plan Upgrade' 
+                        {isTransitionUpgrade
+                          ? 'Prorated Plan Upgrade'
                           : orderSummaryPlan.transitionType === 'CYCLE_UPGRADE'
                             ? 'Annual Tier Upgrade (+365 Days)'
-                            : 'Base Storage Subscription'}
+                            : orderSummaryPlan.transitionType === 'STACKED_RENEWAL'
+                              ? (activeCycle === 'annual' ? 'Early Plan Renewal (+365 Days)' : 'Early Plan Renewal (+30 Days)')
+                              : 'Base Storage Subscription'}
                       </span>
                       <span className="font-mono text-neutral-900 dark:text-[#F5F5F4] font-medium">
                         ₹{formattedAmount}

@@ -468,9 +468,11 @@ async function activatePaidCashfreeOrder(orderData, clientOrigin = '') {
   if (!user && customerEmail) {
     user = await User.findOne({ email: customerEmail.toLowerCase().trim() });
   }
-  let paymentRecord = await Payment.findOne({ orderId });
-  if (!user && paymentRecord?.userId) {
-    user = await User.findById(paymentRecord.userId);
+  if (!user) {
+    const existingForUser = await Payment.findOne({ orderId }).select('userId');
+    if (existingForUser?.userId) {
+      user = await User.findById(existingForUser.userId);
+    }
   }
 
   if (!user) {
@@ -478,130 +480,171 @@ async function activatePaidCashfreeOrder(orderData, clientOrigin = '') {
     throw new Error('User not found for payment fulfillment');
   }
 
-  // Idempotency check: if Payment is already PAID and user already has this plan & storage active
-  if (paymentRecord && paymentRecord.status === 'PAID') {
-    const isUserActive =
-      user.plan === planId &&
-      user.storageLimit === targetPlan.storageBytes &&
-      user.subscription?.status === 'active' &&
-      user.subscription?.expiresAt &&
-      new Date(user.subscription.expiresAt) > new Date();
-
-    if (isUserActive) {
-      return {
-        success: true,
-        status: 'PAID',
-        storageLimit: user.storageLimit,
-        subscription: user.subscription,
-        invoiceNumber: paymentRecord.invoiceNumber,
-        alreadyFulfilled: true,
-      };
-    }
-  }
-
-  // Calculate new target expiration date
-  const currentExpiresAt = user.subscription?.expiresAt ? new Date(user.subscription.expiresAt) : null;
-  const isCurrentlyActive = user.subscription?.status === 'active' && currentExpiresAt && currentExpiresAt > new Date();
-  let newExpiresAt;
-
-  if ((transitionType === 'MONTHLY_UPGRADE' || transitionType === 'ANNUAL_UPGRADE') && isCurrentlyActive) {
-    newExpiresAt = currentExpiresAt; // Preserve existing cycle anniversary
-  } else if (transitionType === 'CYCLE_UPGRADE' && isCurrentlyActive) {
-    newExpiresAt = new Date(currentExpiresAt.getTime() + 365 * 86400000); // Additive 365 days
-  } else if (
-    (transitionType === 'STACKED_RENEWAL' ||
-      transitionType === 'RENEWAL_UPGRADE' ||
-      transitionType === 'CYCLE_SWITCH_PREPAID') &&
-    isCurrentlyActive
-  ) {
-    newExpiresAt = new Date(currentExpiresAt.getTime() + (cycle === 'annual' ? 365 : 30) * 86400000);
-  } else {
-    // New subscription, trial conversion, or expired user
-    newExpiresAt = new Date(Date.now() + (cycle === 'annual' ? 365 : 30) * 86400000);
-  }
-
-  // Generate unique sequential invoice number
-  let invoiceNumber = paymentRecord?.invoiceNumber;
-  if (!invoiceNumber && orderAmount > 0) {
-    invoiceNumber = await generateUniqueInvoiceNumber();
-  }
-
-  let lineItemTitle = `${targetPlan.name} (${targetPlan.storageGB} GB)`;
-  if (transitionType === 'ANNUAL_UPGRADE') lineItemTitle += ' — Mid-Cycle Co-Termed Upgrade';
-  else if (transitionType === 'MONTHLY_UPGRADE') lineItemTitle += ' — Mid-Cycle Monthly Upgrade Delta';
-  else if (transitionType === 'RENEWAL_UPGRADE') lineItemTitle += ' — Tier Upgrade + Cycle Renewal';
-  else if (transitionType === 'CYCLE_SWITCH_PREPAID') lineItemTitle += ' — Monthly Cycle Switch (+30 Days)';
-  else if (transitionType === 'CYCLE_UPGRADE') lineItemTitle += ' — Annual Upgrade (+365 Days)';
+  // Atomic idempotency claim: prevent concurrent verify & webhook from double-stacking expiry or emails
+  let paymentRecord = await Payment.findOneAndUpdate(
+    { orderId, status: { $nin: ['PAID', 'PROCESSING'] } },
+    { $set: { status: 'PROCESSING' } },
+    { new: true }
+  );
 
   if (!paymentRecord) {
+    const existingPayment = await Payment.findOne({ orderId });
+    if (existingPayment) {
+      if (existingPayment.status === 'PAID') {
+        return {
+          success: true,
+          status: 'PAID',
+          storageLimit: user.storageLimit,
+          subscription: user.subscription,
+          invoiceNumber: existingPayment.invoiceNumber,
+          alreadyFulfilled: true,
+        };
+      }
+      if (existingPayment.status === 'PROCESSING') {
+        return {
+          success: true,
+          status: 'PROCESSING',
+          storageLimit: user.storageLimit,
+          subscription: user.subscription,
+          invoiceNumber: existingPayment.invoiceNumber,
+          alreadyFulfilled: true,
+          inProgress: true,
+        };
+      }
+    }
+
+    // Fallback: create PENDING record if order was placed without a pre-existing row, then claim PROCESSING
     try {
-      paymentRecord = await Payment.create({
+      await Payment.create({
         userId: user._id,
         orderId,
         paymentId: order.cf_order_id ? String(order.cf_order_id) : orderId,
-        invoiceNumber,
         planId,
-        planName: lineItemTitle,
+        planName: `${targetPlan.name} (${targetPlan.storageGB} GB)`,
         storageGB: targetPlan.storageGB,
         billingCycle: cycle,
         amount: orderAmount,
         currency: 'INR',
-        status: 'PAID',
+        status: 'PENDING',
         customerDetails: {
           name: order.customer_details?.customer_name || user.name || 'CloudGuard Subscriber',
           email: order.customer_details?.customer_email || user.email,
         },
         periodStart: new Date(),
-        periodEnd: newExpiresAt,
+        periodEnd: new Date(),
       });
     } catch (dupErr) {
-      if (dupErr.code === 11000) {
-        paymentRecord = await Payment.findOne({ orderId });
-      } else {
+      if (dupErr.code !== 11000) {
         throw dupErr;
       }
     }
+
+    paymentRecord = await Payment.findOneAndUpdate(
+      { orderId, status: { $nin: ['PAID', 'PROCESSING'] } },
+      { $set: { status: 'PROCESSING' } },
+      { new: true }
+    );
+
+    if (!paymentRecord) {
+      const racedPayment = await Payment.findOne({ orderId });
+      return {
+        success: true,
+        status: racedPayment?.status === 'PAID' ? 'PAID' : 'PROCESSING',
+        storageLimit: user.storageLimit,
+        subscription: user.subscription,
+        invoiceNumber: racedPayment?.invoiceNumber,
+        alreadyFulfilled: true,
+      };
+    }
   }
 
-  if (paymentRecord) {
+  let newExpiresAt;
+  let invoiceNumber;
+  let lineItemTitle;
+
+  try {
+    // Re-read user inside claimed lock so we never compute against stale subscription expiry
+    const freshUser = await User.findById(user._id);
+    if (freshUser) user = freshUser;
+
+    // Calculate new target expiration date
+    const currentExpiresAt = user.subscription?.expiresAt ? new Date(user.subscription.expiresAt) : null;
+    const isCurrentlyActive = user.subscription?.status === 'active' && currentExpiresAt && currentExpiresAt > new Date();
+
+    if ((transitionType === 'MONTHLY_UPGRADE' || transitionType === 'ANNUAL_UPGRADE') && isCurrentlyActive) {
+      newExpiresAt = currentExpiresAt; // Preserve existing cycle anniversary
+    } else if (transitionType === 'CYCLE_UPGRADE' && isCurrentlyActive) {
+      newExpiresAt = new Date(currentExpiresAt.getTime() + 365 * 86400000); // Additive 365 days
+    } else if (
+      (transitionType === 'STACKED_RENEWAL' ||
+        transitionType === 'RENEWAL_UPGRADE' ||
+        transitionType === 'CYCLE_SWITCH_PREPAID') &&
+      isCurrentlyActive
+    ) {
+      newExpiresAt = new Date(currentExpiresAt.getTime() + (cycle === 'annual' ? 365 : 30) * 86400000);
+    } else {
+      // New subscription, trial conversion, or expired user
+      newExpiresAt = new Date(Date.now() + (cycle === 'annual' ? 365 : 30) * 86400000);
+    }
+
+    // Generate unique sequential invoice number
+    invoiceNumber = paymentRecord?.invoiceNumber;
+    if (!invoiceNumber && orderAmount > 0) {
+      invoiceNumber = await generateUniqueInvoiceNumber();
+    }
+
+    lineItemTitle = `${targetPlan.name} (${targetPlan.storageGB} GB)`;
+    if (transitionType === 'ANNUAL_UPGRADE') lineItemTitle += ' — Mid-Cycle Co-Termed Upgrade';
+    else if (transitionType === 'MONTHLY_UPGRADE') lineItemTitle += ' — Mid-Cycle Monthly Upgrade Delta';
+    else if (transitionType === 'RENEWAL_UPGRADE') lineItemTitle += ' — Tier Upgrade + Cycle Renewal';
+    else if (transitionType === 'CYCLE_SWITCH_PREPAID') lineItemTitle += ' — Monthly Cycle Switch (+30 Days)';
+    else if (transitionType === 'CYCLE_UPGRADE') lineItemTitle += ' — Annual Upgrade (+365 Days)';
+
+    // Update user plan, storage quota, and subscription before sealing Payment as PAID
+    const isNewSubscription =
+      !user.subscription ||
+      user.subscription.planId === 'free' ||
+      user.subscription.planId === 'trial' ||
+      user.subscription.status === 'expired';
+
+    user.plan = planId;
+    user.storageLimit = targetPlan.storageBytes;
+    user.trialAlreadyUsed = true;
+    user.trialExpiresAt = null; // Clear evaluation trial timer on plan purchase
+    user.subscription = {
+      planId,
+      billingCycle: cycle,
+      status: 'active',
+      startDate: isNewSubscription ? new Date() : (user.subscription?.startDate || new Date()),
+      expiresAt: newExpiresAt,
+      autoRenew: false,
+      cancelAtPeriodEnd: false,
+      peakStorageBytes: isNewSubscription
+        ? (user.storageUsed || 0)
+        : Math.max(user.storageUsed || 0, user.subscription?.peakStorageBytes || 0),
+      gracePeriodExpiresAt: null,
+      dunningStep: 0,
+      refundCount: user.subscription?.refundCount || 0,
+      scheduledDowngrade: { targetPlanId: null, targetBillingCycle: null, scheduledAt: null },
+    };
+    await user.save();
+
     paymentRecord.status = 'PAID';
     paymentRecord.paymentId = order.cf_order_id ? String(order.cf_order_id) : (paymentRecord.paymentId || orderId);
     if (invoiceNumber && !paymentRecord.invoiceNumber) {
       paymentRecord.invoiceNumber = invoiceNumber;
     }
+    paymentRecord.periodStart = paymentRecord.periodStart || new Date();
     paymentRecord.periodEnd = newExpiresAt;
     paymentRecord.planName = lineItemTitle;
     await paymentRecord.save();
+  } catch (fulfillErr) {
+    await Payment.updateOne(
+      { orderId, status: 'PROCESSING' },
+      { $set: { status: 'PENDING' } }
+    ).catch(() => {});
+    throw fulfillErr;
   }
-
-  // Update user plan, storage quota, and subscription
-  const isNewSubscription =
-    !user.subscription ||
-    user.subscription.planId === 'free' ||
-    user.subscription.planId === 'trial' ||
-    user.subscription.status === 'expired';
-
-  user.plan = planId;
-  user.storageLimit = targetPlan.storageBytes;
-  user.trialAlreadyUsed = true;
-  user.trialExpiresAt = null; // Clear evaluation trial timer on plan purchase
-  user.subscription = {
-    planId,
-    billingCycle: cycle,
-    status: 'active',
-    startDate: isNewSubscription ? new Date() : (user.subscription?.startDate || new Date()),
-    expiresAt: newExpiresAt,
-    autoRenew: false,
-    cancelAtPeriodEnd: false,
-    peakStorageBytes: isNewSubscription
-      ? (user.storageUsed || 0)
-      : Math.max(user.storageUsed || 0, user.subscription?.peakStorageBytes || 0),
-    gracePeriodExpiresAt: null,
-    dunningStep: 0,
-    refundCount: user.subscription?.refundCount || 0,
-    scheduledDowngrade: { targetPlanId: null, targetBillingCycle: null, scheduledAt: null },
-  };
-  await user.save();
 
   // Dispatch and await transactional confirmation + Bill of Supply email
   const invoiceBaseUrl = getBackendUrl();
