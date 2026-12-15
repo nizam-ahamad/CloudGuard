@@ -8431,7 +8431,7 @@ window.__CG_NATIVE_APP__ = true;
         var extAnchor = tgt.closest ? tgt.closest('a[href]') : null;
         if (extAnchor) {
           var extHref = String(extAnchor.getAttribute('href') || '').trim();
-          if (/^(mailto|tel|sms|smsto|whatsapp|tg):/i.test(extHref)) {
+          if (/^(mailto|tel|sms|smsto|whatsapp|tg|upi|tez|gpay|phonepe|paytm|paytmmp|bhim|credpay|navi|intent):/i.test(extHref)) {
             if (String(extAnchor.getAttribute('target') || '').toLowerCase() === '_blank') {
               extAnchor.removeAttribute('target');
             }
@@ -8460,7 +8460,7 @@ window.__CG_NATIVE_APP__ = true;
       var origWindowOpen = window.open;
       window.open = function(url) {
         var urlStr = String(url || '').trim();
-        if (/^(mailto|tel|sms|smsto|whatsapp|tg):/i.test(urlStr) && window.CloudGuardExternalLink) {
+        if (/^(mailto|tel|sms|smsto|whatsapp|tg|upi|tez|gpay|phonepe|paytm|paytmmp|bhim|credpay|navi|intent):/i.test(urlStr) && window.CloudGuardExternalLink) {
           window.CloudGuardExternalLink.postMessage(urlStr);
           return null;
         }
@@ -8511,220 +8511,6 @@ window.__CG_NATIVE_APP__ = true;
     attachGoogleButtonOverlays();
     setTimeout(attachGoogleButtonOverlays, 500);
     setTimeout(attachGoogleButtonOverlays, 1200);
-  })();
-
-  // --- Cashfree Checkout Chrome Custom Tabs Bridge ---
-  (function installCashfreeCustomTabBridge() {
-    if (window.__cgCashfreeBridgeInstalled) return;
-    window.__cgCashfreeBridgeInstalled = true;
-
-    function notifyPaymentChannel(payload) {
-      try {
-        if (window.CloudGuardPayment && typeof window.CloudGuardPayment.postMessage === 'function') {
-          window.CloudGuardPayment.postMessage(JSON.stringify(payload));
-        }
-      } catch (_) {}
-    }
-
-    function captureOrderId(rawId) {
-      try {
-        var orderId = typeof rawId === 'string' ? rawId.trim() : '';
-        if (!orderId) return;
-        window.__cgLastCashfreeOrderId = orderId;
-        notifyPaymentChannel({ type: 'orderCreated', orderId: orderId });
-      } catch (_) {}
-    }
-
-    function maybeExtractOrderFromJson(url, data) {
-      try {
-        var u = String(url || '');
-        if (!data || typeof data !== 'object') return;
-        if (u.indexOf('/payments/create-order') !== -1 && data.orderId) {
-          captureOrderId(data.orderId);
-        }
-      } catch (_) {}
-    }
-
-    if (typeof window.fetch === 'function') {
-      var origFetchCashfree = window.fetch;
-      window.fetch = function(input) {
-        var reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-        var p = origFetchCashfree.apply(this, arguments);
-        if (reqUrl && reqUrl.indexOf('/payments/create-order') !== -1 && p && typeof p.then === 'function') {
-          p.then(function(res) {
-            try {
-              if (res && typeof res.clone === 'function') {
-                res.clone().json().then(function(json) {
-                  maybeExtractOrderFromJson(reqUrl, json);
-                }).catch(function() {});
-              }
-            } catch (_) {}
-            return res;
-          }).catch(function() {});
-        }
-        return p;
-      };
-    }
-
-    if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
-      var origXhrOpenCf = XMLHttpRequest.prototype.open;
-      XMLHttpRequest.prototype.open = function(method, url) {
-        try {
-          var reqUrl = String(url || '');
-          if (reqUrl.indexOf('/payments/create-order') !== -1) {
-            this.addEventListener('load', function() {
-              try {
-                if (this.status >= 200 && this.status < 300 && this.responseText) {
-                  var parsed = JSON.parse(this.responseText);
-                  maybeExtractOrderFromJson(reqUrl, parsed);
-                }
-              } catch (_) {}
-            });
-          }
-        } catch (_) {}
-        return origXhrOpenCf.apply(this, arguments);
-      };
-    }
-
-    function wrapCashfreeInstance(instance) {
-      if (!instance || typeof instance !== 'object') return instance;
-      if (instance.__cgCheckoutWrapped) return instance;
-      var origCheckout = instance.checkout;
-      if (typeof origCheckout !== 'function') return instance;
-      try {
-        Object.defineProperty(instance, '__cgCheckoutWrapped', { value: true, configurable: true });
-      } catch (_) {
-        instance.__cgCheckoutWrapped = true;
-      }
-      instance.checkout = function(options) {
-        var patched = {};
-        if (options && typeof options === 'object') {
-          for (var k in options) {
-            if (Object.prototype.hasOwnProperty.call(options, k)) {
-              patched[k] = options[k];
-            }
-          }
-        }
-        patched.redirectTarget = '_self';
-        if (window.__cgLastCashfreeOrderId) {
-          notifyPaymentChannel({ type: 'orderCreated', orderId: window.__cgLastCashfreeOrderId });
-        }
-        return origCheckout.call(this, patched);
-      };
-      return instance;
-    }
-
-    function wrapCashfreeFactory(factoryFn) {
-      if (typeof factoryFn !== 'function') return factoryFn;
-      if (factoryFn.__cgWrappedFactory) return factoryFn;
-      var wrapped = function() {
-        var inst = factoryFn.apply(this, arguments);
-        return wrapCashfreeInstance((inst && typeof inst === 'object') ? inst : this);
-      };
-      try {
-        wrapped.prototype = factoryFn.prototype;
-        Object.keys(factoryFn).forEach(function(key) {
-          try { wrapped[key] = factoryFn[key]; } catch (_) {}
-        });
-        Object.defineProperty(wrapped, '__cgWrappedFactory', { value: true, configurable: true });
-      } catch (_) {
-        wrapped.__cgWrappedFactory = true;
-      }
-      return wrapped;
-    }
-
-    try {
-      var currentCashfree = typeof window.Cashfree === 'function'
-        ? wrapCashfreeFactory(window.Cashfree)
-        : window.Cashfree;
-      Object.defineProperty(window, 'Cashfree', {
-        configurable: true,
-        enumerable: true,
-        get: function() {
-          return currentCashfree;
-        },
-        set: function(nextFn) {
-          currentCashfree = typeof nextFn === 'function' ? wrapCashfreeFactory(nextFn) : nextFn;
-        }
-      });
-    } catch (_) {
-      if (typeof window.Cashfree === 'function') {
-        window.Cashfree = wrapCashfreeFactory(window.Cashfree);
-      }
-    }
-
-    window.__cgVerifyCashfreeOrder = function(rawOrderId, attempt) {
-      var orderId = String(rawOrderId || window.__cgLastCashfreeOrderId || '').trim();
-      var tryNum = typeof attempt === 'number' ? attempt : 1;
-      if (!orderId) {
-        notifyPaymentChannel({ type: 'verifyResult', orderId: '', paid: false, status: 'MISSING_ORDER' });
-        return;
-      }
-      var token = '';
-      try {
-        token = localStorage.getItem('token') ||
-          localStorage.getItem('accessToken') ||
-          localStorage.getItem('authToken') ||
-          '';
-      } catch (_) {}
-      var headers = {};
-      if (token && token !== 'null' && token !== 'undefined' && token !== 'cookie-session') {
-        headers['Authorization'] = 'Bearer ' + token;
-      }
-      fetch('https://api.cloudguard.site/api/payments/verify/' + encodeURIComponent(orderId), {
-        method: 'GET',
-        credentials: 'include',
-        headers: headers
-      }).then(function(res) {
-        return res.json().then(function(data) {
-          return { ok: res.ok, data: data || {} };
-        }).catch(function() {
-          return { ok: res.ok, data: {} };
-        });
-      }).then(function(result) {
-        var data = result.data || {};
-        if (data.status === 'PAID' || data.success === true) {
-          try {
-            window.dispatchEvent(new CustomEvent('cloudguard:subscription-updated'));
-            window.dispatchEvent(new Event('cloudguard:storage-updated'));
-          } catch (_) {}
-          notifyPaymentChannel({ type: 'verifyResult', orderId: orderId, paid: true, status: 'PAID' });
-          window.location.href = '/dashboard?payment=success';
-          return;
-        }
-        if (tryNum < 2) {
-          setTimeout(function() {
-            window.__cgVerifyCashfreeOrder(orderId, tryNum + 1);
-          }, 1500);
-          return;
-        }
-        notifyPaymentChannel({
-          type: 'verifyResult',
-          orderId: orderId,
-          paid: false,
-          status: String(data.status || 'PENDING')
-        });
-        try {
-          if (window.location.pathname && window.location.pathname.indexOf('/pricing') === 0) {
-            var btns = document.querySelectorAll('button[disabled]');
-            for (var i = 0; i < btns.length; i++) {
-              if ((btns[i].textContent || '').indexOf('Initializing') !== -1) {
-                window.location.reload();
-                break;
-              }
-            }
-          }
-        } catch (_) {}
-      }).catch(function() {
-        if (tryNum < 2) {
-          setTimeout(function() {
-            window.__cgVerifyCashfreeOrder(orderId, tryNum + 1);
-          }, 1500);
-          return;
-        }
-        notifyPaymentChannel({ type: 'verifyResult', orderId: orderId, paid: false, status: 'ERROR' });
-      });
-    };
   })();
 
   // --- Phase 1 Mobile UI Polish: PWA Install Card Removal & Multi-Select Chrome State ---
@@ -8877,6 +8663,111 @@ window.__CG_NATIVE_APP__ = true;
       if (isReactRendered()) notifyAfterPaint();
     }, 80);
   })();
+
+  try {
+    if (!window.CloudGuardNative) {
+      window.CloudGuardNative = {
+        openCheckout: function(payload) {
+          try {
+            if (window.CloudGuardPayment && typeof window.CloudGuardPayment.postMessage === 'function') {
+              window.CloudGuardPayment.postMessage(
+                JSON.stringify(Object.assign({ type: 'startNativeCheckout' }, payload || {}))
+              );
+            }
+          } catch (_) {}
+        }
+      };
+    }
+  } catch (_) {}
+
+  window.__cgVerifyCashfreeOrder = function(reqId, orderId, metaJson, maxRetriesArg) {
+    (async function() {
+      var host = '';
+      try { host = String(window.location.hostname || '').toLowerCase(); } catch (_) {}
+      var apiBase = host.endsWith('cloudguard.site')
+        ? 'https://api.cloudguard.site'
+        : 'http://localhost:5000';
+      var meta = {};
+      try { meta = metaJson ? JSON.parse(metaJson) : {}; } catch (_) {}
+      var rawTok = '';
+      try {
+        var keys = ['token', 'accessToken', 'authToken'];
+        for (var k = 0; k < keys.length; k++) {
+          var v = String(localStorage.getItem(keys[k]) || '').trim();
+          if (v && v !== 'null' && v !== 'undefined' && v !== 'cookie-session') {
+            rawTok = v;
+            break;
+          }
+        }
+      } catch (_) {}
+      var headers = { 'X-CloudGuard-Platform': 'android' };
+      if (rawTok) headers['Authorization'] = 'Bearer ' + rawTok;
+
+      var maxRetries = (typeof maxRetriesArg === 'number' && maxRetriesArg >= 0)
+        ? Math.floor(maxRetriesArg)
+        : 0;
+      var finalResult = {
+        reqId: String(reqId || ''),
+        orderId: String(orderId || ''),
+        paid: false,
+        status: 'UNKNOWN',
+        error: ''
+      };
+      for (var attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+          var res = await fetch(apiBase + '/api/payments/verify/' + encodeURIComponent(orderId), {
+            method: 'GET',
+            credentials: 'include',
+            headers: headers
+          });
+          var data = null;
+          try { data = await res.json(); } catch (_) {}
+          if (data && data.success) {
+            try {
+              sessionStorage.setItem('cloudguard_upgrade_welcome', JSON.stringify({
+                planName: meta.planName || 'Pro Vault',
+                storageGB: Number(meta.storageGB) || 100,
+                billingCycle: meta.billingCycle || 'monthly',
+                expiresAt: (data.subscription && data.subscription.expiresAt) || data.expiresAt || null
+              }));
+            } catch (_) {}
+            try {
+              window.dispatchEvent(new CustomEvent('cloudguard:subscription-updated'));
+              window.dispatchEvent(new Event('cloudguard:storage-updated'));
+            } catch (_) {}
+            finalResult = {
+              reqId: String(reqId || ''),
+              orderId: String(orderId || ''),
+              paid: true,
+              status: 'PAID',
+              error: ''
+            };
+            break;
+          }
+          var st = (data && data.status) ? String(data.status).toUpperCase() : '';
+          finalResult.status = st || ('HTTP_' + res.status);
+          if ((st === 'ACTIVE' || st === 'PENDING' || res.status === 202) && attempt < maxRetries) {
+            await new Promise(function(resolve) { setTimeout(resolve, 1000); });
+            continue;
+          }
+          break;
+        } catch (err) {
+          finalResult.error = (err && err.message) ? String(err.message) : 'Network error';
+          if (attempt < maxRetries) {
+            await new Promise(function(resolve) { setTimeout(resolve, 1000); });
+            continue;
+          }
+        }
+      }
+      try {
+        if (window.CloudGuardPayment && typeof window.CloudGuardPayment.postMessage === 'function') {
+          window.CloudGuardPayment.postMessage(
+            JSON.stringify(Object.assign({ type: 'verifyResult' }, finalResult))
+          );
+        }
+      } catch (_) {}
+    })();
+  };
 })();
 ''';
 
@@ -8950,10 +8841,17 @@ window.__CG_NATIVE_APP__ = true;
   bool _awaitingShareSignIn = false;
   Timer? _shareAuthPollTimer;
   bool _checkingShareAuthNow = false;
-  String? _lastCapturedCashfreeOrderId;
-  bool _cashfreeVerifyInFlight = false;
   Timer? _resumeWakeTimer;
   int _resumeRepaintTick = 0;
+
+  // --- Cashfree Chrome Custom Tabs Checkout & Verification State ---
+  Map<String, dynamic>? _activeCheckoutMeta;
+  bool _isVerifyingPayment = false;
+  Timer? _resumePaymentVerifyTimer;
+  int _paymentVerifySeq = 0;
+  int _checkoutEpoch = 0;
+  final Map<String, Completer<Map<String, dynamic>>> _paymentVerifyCompleters =
+      <String, Completer<Map<String, dynamic>>>{};
 
   @override
   void initState() {
@@ -8998,6 +8896,7 @@ window.__CG_NATIVE_APP__ = true;
     unawaited(_initAppCacheDirPath());
     _initWebView();
     unawaited(_checkPendingSharedFiles());
+    unawaited(_checkPendingPaymentReturn());
   }
 
   Future<void> _initAppCacheDirPath() async {
@@ -9018,6 +8917,14 @@ window.__CG_NATIVE_APP__ = true;
     _initialLaunchSettleTimer = null;
     _resumeWakeTimer?.cancel();
     _resumeWakeTimer = null;
+    _resumePaymentVerifyTimer?.cancel();
+    _resumePaymentVerifyTimer = null;
+    for (final completer in _paymentVerifyCompleters.values) {
+      if (!completer.isCompleted) {
+        completer.complete(<String, dynamic>{'paid': false});
+      }
+    }
+    _paymentVerifyCompleters.clear();
     for (final completer in _videoRetryCompleters.values) {
       if (!completer.isCompleted) {
         completer.complete(null);
@@ -9088,6 +8995,22 @@ window.__CG_NATIVE_APP__ = true;
       }
       unawaited(_nudgeWebViewCompositor());
     });
+    final pendingCheckout = _activeCheckoutMeta;
+    if (pendingCheckout != null && !_isVerifyingPayment) {
+      final orderId = (pendingCheckout['orderId'] ?? '').toString().trim();
+      if (orderId.isNotEmpty) {
+        _resumePaymentVerifyTimer?.cancel();
+        _resumePaymentVerifyTimer = Timer(const Duration(milliseconds: 220), () {
+          if (!mounted || _isVerifyingPayment) return;
+          final currentMeta = _activeCheckoutMeta;
+          if (currentMeta == null) return;
+          final currentOrderId = (currentMeta['orderId'] ?? '').toString().trim();
+          if (currentOrderId.isNotEmpty) {
+            unawaited(_verifyActiveCashfreeCheckout(currentOrderId, triggeredByDeepLink: false));
+          }
+        });
+      }
+    }
   }
 
   Future<void> _nudgeWebViewCompositor() async {
@@ -9194,16 +9117,15 @@ window.__CG_NATIVE_APP__ = true;
   }
 
   static String _sanitizeChromeMobileUserAgent(String ua) {
-    var cleaned = ua
-        .replaceAll(RegExp(r';\s*wv\b', caseSensitive: false), '')
+    final cleanBaseUa = ua
+        .replaceAll(RegExp(r';\s*wv(?=\)|\b|;)', caseSensitive: false), '')
         .replaceAll(RegExp(r'\bVersion/\d+(?:\.\d+)*\s*', caseSensitive: false), '')
         .replaceAll(RegExp(r'\s{2,}'), ' ')
         .trim();
-    if (cleaned.isEmpty) return _chromeMobileUserAgent;
-    if (!cleaned.contains('CloudGuardApp/')) {
-      cleaned = '$cleaned CloudGuardApp/1.0.0';
-    }
-    return cleaned;
+    if (cleanBaseUa.isEmpty) return _chromeMobileUserAgent;
+    return cleanBaseUa.contains('CloudGuardApp/')
+        ? cleanBaseUa
+        : '$cleanBaseUa CloudGuardApp/1.0.0';
   }
 
   static bool _isUpiOrIntentUrl(String url) {
@@ -9213,6 +9135,7 @@ window.__CG_NATIVE_APP__ = true;
         lower.startsWith('gpay://') ||
         lower.startsWith('phonepe://') ||
         lower.startsWith('paytmmp://') ||
+        lower.startsWith('paytm://') ||
         lower.startsWith('bhim://') ||
         lower.startsWith('credpay://') ||
         lower.startsWith('navi://') ||
@@ -9220,14 +9143,36 @@ window.__CG_NATIVE_APP__ = true;
   }
 
   Future<void> _launchUpiIntent(String url) async {
-    if (!Platform.isAndroid) return;
-    try {
-      await _downloadsChannel.invokeMethod<bool>(
-        'launchUpiIntent',
-        <String, dynamic>{'url': url},
-      );
-    } catch (err) {
-      debugPrint('Failed to launch UPI intent ($url): $err');
+    bool launched = false;
+    if (Platform.isAndroid) {
+      try {
+        launched =
+            await _downloadsChannel.invokeMethod<bool>(
+              'launchUpiIntent',
+              <String, dynamic>{'url': url},
+            ) ??
+            false;
+      } catch (err) {
+        debugPrint('Failed to launch UPI intent ($url): $err');
+      }
+    }
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text(
+              'No UPI app found on this device',
+              style: TextStyle(color: Color(0xFFFAFAFA), fontSize: 13),
+            ),
+            backgroundColor: const Color(0xFF171717),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: Color(0xFF262626)),
+            ),
+          ),
+        );
     }
   }
 
@@ -9254,6 +9199,11 @@ window.__CG_NATIVE_APP__ = true;
   }
 
   Future<void> _handleExternalSchemeNavigation(String url) async {
+    if (_isUpiOrIntentUrl(url)) {
+      await _launchUpiIntent(url);
+      return;
+    }
+
     final uri = Uri.tryParse(url);
     final scheme = (uri?.scheme ?? '').toLowerCase();
     bool launched = false;
@@ -9375,10 +9325,6 @@ window.__CG_NATIVE_APP__ = true;
         onMessageReceived: _handleGoogleAuthChannelMessage,
       )
       ..addJavaScriptChannel(
-        'CloudGuardPayment',
-        onMessageReceived: _handlePaymentChannelMessage,
-      )
-      ..addJavaScriptChannel(
         'CloudGuardLaunch',
         onMessageReceived: (_) => _dismissInitialLaunchOverlay(),
       )
@@ -9389,6 +9335,10 @@ window.__CG_NATIVE_APP__ = true;
           if (targetUrl.isEmpty) return;
           unawaited(_handleExternalSchemeNavigation(targetUrl));
         },
+      )
+      ..addJavaScriptChannel(
+        'CloudGuardPayment',
+        onMessageReceived: _handlePaymentChannelMessage,
       )
       ..setNavigationDelegate(
         NavigationDelegate(
@@ -9456,20 +9406,6 @@ window.__CG_NATIVE_APP__ = true;
               return NavigationDecision.prevent;
             }
             final host = (uri?.host ?? '').toLowerCase();
-            final isCashfreeCheckout =
-                host == 'payments.cashfree.com' ||
-                host == 'sandbox.cashfree.com' ||
-                (host.endsWith('.cashfree.com') &&
-                    host != 'sdk.cashfree.com' &&
-                    request.isMainFrame);
-            if (isCashfreeCheckout) {
-              final capturedOrderId = (_lastCapturedCashfreeOrderId != null &&
-                      _lastCapturedCashfreeOrderId!.isNotEmpty)
-                  ? _lastCapturedCashfreeOrderId
-                  : uri?.queryParameters['order_id'];
-              unawaited(_openCashfreeCustomTab(url, capturedOrderId));
-              return NavigationDecision.prevent;
-            }
             if (host == 'challenges.cloudflare.com' ||
                 host.endsWith('.cloudflare.com')) {
               return NavigationDecision.navigate;
@@ -12018,78 +11954,257 @@ window.__CG_NATIVE_APP__ = true;
     } catch (_) {}
   }
 
-  Future<dynamic> _handleShareChannelCall(MethodCall call) async {
-    if (call.method == 'onSharedFilesReceived') {
-      _applyIncomingSharedPayload(call.arguments);
+  void _cancelActivePaymentVerification() {
+    _checkoutEpoch++;
+    _resumePaymentVerifyTimer?.cancel();
+    _resumePaymentVerifyTimer = null;
+    for (final completer in _paymentVerifyCompleters.values) {
+      if (!completer.isCompleted) {
+        completer.complete(<String, dynamic>{'paid': false, 'status': 'CANCELLED'});
+      }
     }
-    return null;
+    _paymentVerifyCompleters.clear();
+    if (mounted && _isVerifyingPayment) {
+      setState(() {
+        _isVerifyingPayment = false;
+      });
+    } else {
+      _isVerifyingPayment = false;
+    }
   }
 
   Future<dynamic> _handleDownloadsChannelCall(MethodCall call) async {
-    if (call.method == 'onCashfreeCheckoutReturned') {
+    if (call.method == 'onPaymentReturn') {
       final args = call.arguments;
-      String? orderId;
-      if (args is Map) {
-        orderId = args['orderId']?.toString().trim();
-      } else if (args != null) {
-        orderId = args.toString().trim();
-      }
-      orderId = (orderId != null && orderId.isNotEmpty)
-          ? orderId
-          : _lastCapturedCashfreeOrderId;
-      if (orderId != null && orderId.isNotEmpty && !_cashfreeVerifyInFlight) {
-        _cashfreeVerifyInFlight = true;
-        try {
-          await _controller.runJavaScript(
-            'window.__cgVerifyCashfreeOrder && window.__cgVerifyCashfreeOrder(${jsonEncode(orderId)});',
-          );
-        } catch (err) {
-          _cashfreeVerifyInFlight = false;
-          debugPrint('Cashfree return verification call failed: $err');
-        }
+      final rawOrderId = args is Map ? (args['orderId'] ?? '').toString().trim() : '';
+      final fallbackOrderId = (_activeCheckoutMeta?['orderId'] ?? '').toString().trim();
+      final orderId = rawOrderId.isNotEmpty ? rawOrderId : fallbackOrderId;
+      _cancelActivePaymentVerification();
+      if (orderId.isNotEmpty) {
+        unawaited(_verifyActiveCashfreeCheckout(orderId, triggeredByDeepLink: true));
+      } else if (_activeCheckoutMeta != null && mounted) {
+        setState(() => _activeCheckoutMeta = null);
       }
     }
     return null;
   }
 
-  Future<void> _openCashfreeCustomTab(String url, String? orderId) async {
+  Future<void> _checkPendingPaymentReturn() async {
     if (!Platform.isAndroid) return;
     try {
-      await _downloadsChannel.invokeMethod<bool>(
-        'openCashfreeCustomTab',
-        <String, dynamic>{
-          'url': url,
-          'orderId': orderId ?? '',
-        },
-      );
-    } catch (err) {
-      debugPrint('Failed to open Cashfree Custom Tab: $err');
-    }
+      final res = await _downloadsChannel.invokeMethod<dynamic>('consumePendingPaymentReturn');
+      if (res is Map && res['hasPending'] == true) {
+        final orderId = (res['orderId'] ?? '').toString().trim();
+        if (orderId.isNotEmpty) {
+          unawaited(_verifyActiveCashfreeCheckout(orderId, triggeredByDeepLink: true));
+        }
+      }
+    } catch (_) {}
   }
 
   void _handlePaymentChannelMessage(JavaScriptMessage message) {
     try {
       final decoded = jsonDecode(message.message);
-      if (decoded is! Map<String, dynamic>) return;
-      final type = decoded['type']?.toString() ?? '';
-      final orderId = decoded['orderId']?.toString().trim() ?? '';
-      if (type == 'orderCreated' && orderId.isNotEmpty) {
-        _lastCapturedCashfreeOrderId = orderId;
-      } else if (type == 'verifyResult') {
-        _cashfreeVerifyInFlight = false;
-        final paid = decoded['paid'] == true;
-        if (paid) {
-          _lastCapturedCashfreeOrderId = null;
+      if (decoded is! Map) return;
+      final type = (decoded['type'] ?? '').toString().trim();
+      if (type == 'verifyResult') {
+        final reqId = (decoded['reqId'] ?? '').toString().trim();
+        final completer = _paymentVerifyCompleters.remove(reqId);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(Map<String, dynamic>.from(decoded));
         }
-        if (Platform.isAndroid) {
-          unawaited(
-            _downloadsChannel.invokeMethod<bool>('clearPendingCashfreeOrder'),
-          );
-        }
+        return;
       }
-    } catch (_) {
-      _cashfreeVerifyInFlight = false;
+      if (type == 'startNativeCheckout' ||
+          type == 'openCheckout' ||
+          (decoded['orderId'] != null &&
+              (decoded['paymentSessionId'] != null || decoded['url'] != null))) {
+        final orderId = (decoded['orderId'] ?? '').toString().trim();
+        final paymentSessionId = (decoded['paymentSessionId'] ?? '').toString().trim();
+        final environment = (decoded['environment'] ?? 'production').toString().trim();
+        final planName = (decoded['planName'] ?? 'Pro Vault').toString().trim();
+        final storageGB = (decoded['storageGB'] is num)
+            ? (decoded['storageGB'] as num).toInt()
+            : int.tryParse((decoded['storageGB'] ?? '100').toString()) ?? 100;
+        final billingCycle = (decoded['billingCycle'] ?? 'monthly').toString().trim();
+        final explicitUrl = (decoded['url'] ?? '').toString().trim();
+
+        if (orderId.isEmpty || (paymentSessionId.isEmpty && explicitUrl.isEmpty)) {
+          return;
+        }
+        unawaited(
+          _startCustomTabCheckout(
+            orderId: orderId,
+            paymentSessionId: paymentSessionId,
+            environment: environment,
+            planName: planName,
+            storageGB: storageGB,
+            billingCycle: billingCycle,
+            explicitUrl: explicitUrl,
+          ),
+        );
+      }
+    } catch (err) {
+      debugPrint('Failed to parse CloudGuardPayment message: $err');
     }
+  }
+
+  Future<void> _startCustomTabCheckout({
+    required String orderId,
+    required String paymentSessionId,
+    required String environment,
+    required String planName,
+    required int storageGB,
+    required String billingCycle,
+    String explicitUrl = '',
+  }) async {
+    _cancelActivePaymentVerification();
+    _activeCheckoutMeta = <String, dynamic>{
+      'orderId': orderId,
+      'planName': planName,
+      'storageGB': storageGB,
+      'billingCycle': billingCycle,
+      'startedAt': DateTime.now().millisecondsSinceEpoch,
+    };
+
+    bool launched = false;
+    if (Platform.isAndroid) {
+      try {
+        launched =
+            await _downloadsChannel.invokeMethod<bool>(
+              'openCheckoutCustomTab',
+              <String, dynamic>{
+                'url': explicitUrl,
+                'paymentSessionId': paymentSessionId,
+                'environment': environment,
+                'orderId': orderId,
+              },
+            ) ??
+            false;
+      } catch (err) {
+        debugPrint('openCheckoutCustomTab error: $err');
+      }
+    }
+
+    if (!launched) {
+      _activeCheckoutMeta = null;
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text(
+                'Unable to open secure checkout browser.',
+                style: TextStyle(color: Color(0xFFFAFAFA), fontSize: 13),
+              ),
+              backgroundColor: const Color(0xFF171717),
+              behavior: SnackBarBehavior.floating,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: const BorderSide(color: Color(0xFF262626)),
+              ),
+            ),
+          );
+      }
+    }
+  }
+
+  Future<void> _verifyActiveCashfreeCheckout(
+    String orderId, {
+    required bool triggeredByDeepLink,
+  }) async {
+    final trimmedOrderId = orderId.trim();
+    if (trimmedOrderId.isEmpty || _isVerifyingPayment || !mounted) return;
+
+    final int verifyEpoch = _checkoutEpoch;
+    final int maxRetries = triggeredByDeepLink ? 3 : 0;
+    final Duration verifyTimeout = triggeredByDeepLink
+        ? const Duration(seconds: 12)
+        : const Duration(seconds: 5);
+
+    final planMeta = Map<String, dynamic>.from(
+      _activeCheckoutMeta ??
+          <String, dynamic>{
+            'orderId': trimmedOrderId,
+            'planName': 'Pro Vault',
+            'storageGB': 100,
+            'billingCycle': 'monthly',
+          },
+    );
+    setState(() {
+      _isVerifyingPayment = true;
+    });
+
+    bool isPaid = false;
+    String status = '';
+    try {
+      final reqId = 'pay_${++_paymentVerifySeq}_${DateTime.now().millisecondsSinceEpoch}';
+      final completer = Completer<Map<String, dynamic>>();
+      _paymentVerifyCompleters[reqId] = completer;
+
+      await _controller.runJavaScript(
+        'window.__cgVerifyCashfreeOrder && '
+        'window.__cgVerifyCashfreeOrder(${jsonEncode(reqId)}, ${jsonEncode(trimmedOrderId)}, ${jsonEncode(jsonEncode(planMeta))}, $maxRetries);',
+      );
+
+      final result = await completer.future.timeout(
+        verifyTimeout,
+        onTimeout: () {
+          _paymentVerifyCompleters.remove(reqId);
+          return <String, dynamic>{'paid': false, 'status': 'TIMEOUT'};
+        },
+      );
+      isPaid = result['paid'] == true;
+      status = (result['status'] ?? '').toString().toUpperCase();
+    } catch (err) {
+      debugPrint('Payment verification error: $err');
+    }
+
+    if (!mounted || verifyEpoch != _checkoutEpoch) return;
+    _activeCheckoutMeta = null;
+    setState(() {
+      _isVerifyingPayment = false;
+    });
+
+    if (isPaid) {
+      try {
+        await _controller.loadRequest(
+          Uri.parse('https://cloudguard.site/dashboard?upgraded=true'),
+        );
+      } catch (_) {}
+    } else {
+      final String msg;
+      if (triggeredByDeepLink) {
+        msg = (status == 'ACTIVE' || status == 'PENDING' || status == 'TIMEOUT')
+            ? 'Payment is still confirming. Check Settings if your plan does not update shortly.'
+            : 'Payment cancelled';
+      } else {
+        msg = 'Payment cancelled';
+      }
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              msg,
+              style: const TextStyle(color: Color(0xFFFAFAFA), fontSize: 13),
+            ),
+            backgroundColor: const Color(0xFF171717),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: Color(0xFF262626)),
+            ),
+          ),
+        );
+    }
+  }
+
+  Future<dynamic> _handleShareChannelCall(MethodCall call) async {
+    if (call.method == 'onSharedFilesReceived') {
+      _applyIncomingSharedPayload(call.arguments);
+    }
+    return null;
   }
 
   Future<void> _checkPendingSharedFiles() async {
@@ -12356,6 +12471,59 @@ window.__CG_NATIVE_APP__ = true;
                         onRequestSignIn: _handleShareRequestSignIn,
                         onDismissed: _handleShareDismissed,
                         onUploadCompleted: _handleShareUploadCompleted,
+                      ),
+                    ),
+                  if (_isVerifyingPayment)
+                    Positioned.fill(
+                      child: ColoredBox(
+                        color: const Color(0xD909090B),
+                        child: Center(
+                          child: Container(
+                            margin: const EdgeInsets.symmetric(horizontal: 32),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 24,
+                              vertical: 22,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF141414),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: const Color(0xFF27272A),
+                              ),
+                            ),
+                            child: const Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SizedBox(
+                                  width: 28,
+                                  height: 28,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.6,
+                                    color: _emerald,
+                                  ),
+                                ),
+                                SizedBox(height: 16),
+                                Text(
+                                  'Verifying payment...',
+                                  style: TextStyle(
+                                    color: Color(0xFFFAFAFA),
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                SizedBox(height: 6),
+                                Text(
+                                  'Confirming your Vault plan activation',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Color(0xFFA1A1AA),
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                 ],

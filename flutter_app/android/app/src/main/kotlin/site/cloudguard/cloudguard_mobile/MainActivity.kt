@@ -185,12 +185,15 @@ class MainActivity : FlutterActivity() {
     private var pendingSharedFiles: List<Map<String, Any>>? = null
     @Volatile
     private var launchedPurelyFromShare: Boolean = false
+    private data class CheckoutSessionTarget(
+        val paymentSessionId: String,
+        val environment: String,
+        val orderId: String
+    )
+
+    private val checkoutSessionTargets = ConcurrentHashMap<String, CheckoutSessionTarget>()
     @Volatile
-    private var pendingCashfreeOrderId: String? = null
-    @Volatile
-    private var pendingCashfreePaused: Boolean = false
-    @Volatile
-    private var pendingCashfreeLaunchedAtMs: Long = 0L
+    private var pendingPaymentReturnOrderId: String? = null
     @Volatile
     private var isFlutterUiReady: Boolean = false
 
@@ -215,24 +218,19 @@ class MainActivity : FlutterActivity() {
             enforceUnifiedCacheBudget()
         }
         handleShareIntentIfPresent(intent, emitToFlutter = false)
+        handlePaymentReturnIntent(intent, emitToFlutter = false)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntentIfPresent(intent, emitToFlutter = true)
+        handlePaymentReturnIntent(intent, emitToFlutter = true)
     }
 
     override fun onFlutterUiDisplayed() {
         super.onFlutterUiDisplayed()
         isFlutterUiReady = true
-    }
-
-    override fun onPause() {
-        super.onPause()
-        if (!pendingCashfreeOrderId.isNullOrEmpty()) {
-            pendingCashfreePaused = true
-        }
     }
 
     override fun onResume() {
@@ -245,22 +243,6 @@ class MainActivity : FlutterActivity() {
                 wakeEmbeddedWebViews(window?.decorView)
             }
         }, 80L)
-        val orderId = pendingCashfreeOrderId
-        val returnedFromTab = pendingCashfreePaused ||
-            (pendingCashfreeLaunchedAtMs > 0L &&
-                SystemClock.elapsedRealtime() - pendingCashfreeLaunchedAtMs > 500L)
-        if (!orderId.isNullOrEmpty() && returnedFromTab) {
-            pendingCashfreePaused = false
-            mainHandler.post {
-                try {
-                    downloadsChannel?.invokeMethod(
-                        "onCashfreeCheckoutReturned",
-                        mapOf("orderId" to orderId)
-                    )
-                } catch (_: Throwable) {
-                }
-            }
-        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -757,21 +739,29 @@ class MainActivity : FlutterActivity() {
                         result.success(launchExternalUri(url))
                     }
 
-                    "openCashfreeCustomTab" -> {
+                    "openCheckoutCustomTab" -> {
                         val url = call.argument<String>("url")?.trim() ?: ""
-                        val orderId = call.argument<String>("orderId")?.trim()?.takeIf { it.isNotEmpty() }
-                        if (url.isEmpty()) {
-                            result.success(false)
-                            return@setMethodCallHandler
-                        }
-                        result.success(openCashfreeCustomTab(url, orderId))
+                        val paymentSessionId = call.argument<String>("paymentSessionId")?.trim() ?: ""
+                        val environment = call.argument<String>("environment")?.trim() ?: "production"
+                        val orderId = call.argument<String>("orderId")?.trim() ?: ""
+                        result.success(
+                            openCheckoutCustomTab(
+                                explicitUrl = url,
+                                paymentSessionId = paymentSessionId,
+                                environment = environment,
+                                orderId = orderId
+                            )
+                        )
                     }
 
-                    "clearPendingCashfreeOrder" -> {
-                        pendingCashfreeOrderId = null
-                        pendingCashfreePaused = false
-                        pendingCashfreeLaunchedAtMs = 0L
-                        result.success(true)
+                    "consumePendingPaymentReturn" -> {
+                        val pending = pendingPaymentReturnOrderId
+                        pendingPaymentReturnOrderId = null
+                        if (pending != null) {
+                            result.success(mapOf("hasPending" to true, "orderId" to pending))
+                        } else {
+                            result.success(mapOf("hasPending" to false, "orderId" to ""))
+                        }
                     }
 
                     else -> result.notImplemented()
@@ -1914,26 +1904,43 @@ class MainActivity : FlutterActivity() {
         if (lower.startsWith("intent://")) {
             return try {
                 val intent = Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME).apply {
+                    component = null
+                    addCategory(Intent.CATEGORY_BROWSABLE)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 try {
                     startActivity(intent)
                     true
                 } catch (_: ActivityNotFoundException) {
-                    val fallbackUrl = intent.getStringExtra("browser_fallback_url")?.trim()
-                    if (!fallbackUrl.isNullOrEmpty()) {
-                        try {
-                            val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+                    val dataUri = intent.data
+                    var handled = false
+                    if (dataUri != null) {
+                        handled = try {
+                            val genericViewIntent = Intent(Intent.ACTION_VIEW, dataUri).apply {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
-                            startActivity(fallbackIntent)
+                            startActivity(genericViewIntent)
                             true
                         } catch (_: Throwable) {
                             false
                         }
-                    } else {
-                        false
                     }
+                    if (!handled) {
+                        val fallbackUrl = intent.getStringExtra("browser_fallback_url")?.trim()
+                        if (!fallbackUrl.isNullOrEmpty()) {
+                            handled = try {
+                                val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(fallbackIntent)
+                                true
+                            } catch (_: Throwable) {
+                                false
+                            }
+                        }
+                    }
+                    handled
                 }
             } catch (_: Throwable) {
                 false
@@ -1945,6 +1952,7 @@ class MainActivity : FlutterActivity() {
             lower.startsWith("gpay://") ||
             lower.startsWith("phonepe://") ||
             lower.startsWith("paytmmp://") ||
+            lower.startsWith("paytm://") ||
             lower.startsWith("bhim://") ||
             lower.startsWith("credpay://") ||
             lower.startsWith("navi://")
@@ -2007,25 +2015,78 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * Opens Cashfree hosted checkout in Chrome Custom Tabs so all UPI PSP apps work cleanly.
-     */
-    private fun openCashfreeCustomTab(url: String, orderId: String?): Boolean {
-        return try {
-            pendingCashfreeOrderId = orderId?.trim()?.takeIf { it.isNotEmpty() }
-            pendingCashfreePaused = false
-            pendingCashfreeLaunchedAtMs = SystemClock.elapsedRealtime()
+    private fun handlePaymentReturnIntent(intent: Intent?, emitToFlutter: Boolean) {
+        val data = intent?.data ?: return
+        val scheme = (data.scheme ?: "").lowercase()
+        val host = (data.host ?: "").lowercase()
+        if (scheme != "cloudguard" || host != "payment-return") return
+        val orderId = (data.getQueryParameter("order_id")
+            ?: data.getQueryParameter("orderId")
+            ?: "").trim()
+        if (emitToFlutter && downloadsChannel != null) {
+            mainHandler.post {
+                downloadsChannel?.invokeMethod(
+                    "onPaymentReturn",
+                    mapOf("orderId" to orderId)
+                )
+            }
+        } else {
+            pendingPaymentReturnOrderId = orderId
+        }
+    }
 
-            val colorParams = CustomTabColorSchemeParams.Builder()
-                .setToolbarColor(Color.parseColor("#4F2B93"))
+    private fun registerCheckoutSessionUrl(
+        paymentSessionId: String,
+        environment: String,
+        orderId: String
+    ): String {
+        val port = ensureVideoProxyServerStarted()
+        val token = "cf_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val envNormalized = if (environment.equals("sandbox", ignoreCase = true)) "sandbox" else "production"
+        checkoutSessionTargets[token] = CheckoutSessionTarget(
+            paymentSessionId = paymentSessionId,
+            environment = envNormalized,
+            orderId = orderId
+        )
+        if (checkoutSessionTargets.size > 16) {
+            val staleKey = checkoutSessionTargets.keys.firstOrNull { it != token }
+            if (staleKey != null) {
+                checkoutSessionTargets.remove(staleKey)
+            }
+        }
+        return "http://127.0.0.1:$port/cf-checkout/$token"
+    }
+
+    private fun openCheckoutCustomTab(
+        explicitUrl: String,
+        paymentSessionId: String,
+        environment: String,
+        orderId: String
+    ): Boolean {
+        val targetUrl = when {
+            explicitUrl.startsWith("https://", ignoreCase = true) ||
+                explicitUrl.startsWith("http://", ignoreCase = true) -> explicitUrl
+            paymentSessionId.isNotBlank() ->
+                registerCheckoutSessionUrl(paymentSessionId, environment, orderId)
+            else -> return false
+        }
+
+        return try {
+            val darkParams = CustomTabColorSchemeParams.Builder()
+                .setToolbarColor(Color.parseColor("#09090B"))
+                .setNavigationBarColor(Color.parseColor("#09090B"))
+                .setSecondaryToolbarColor(Color.parseColor("#141414"))
                 .build()
             val customTabsIntent = CustomTabsIntent.Builder()
-                .setDefaultColorSchemeParams(colorParams)
-                .setShowTitle(true)
+                .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+                .setDefaultColorSchemeParams(darkParams)
+                .setUrlBarHidingEnabled(true)
+                .setShowTitle(false)
                 .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
                 .build()
+            customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY)
 
-            val uri = Uri.parse(url)
+            val uri = Uri.parse(targetUrl)
             val chromeProbe = Intent(Intent.ACTION_VIEW, uri).apply {
                 setPackage("com.android.chrome")
             }
@@ -2036,15 +2097,12 @@ class MainActivity : FlutterActivity() {
             true
         } catch (_: Throwable) {
             try {
-                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY)
                 }
                 startActivity(fallback)
                 true
             } catch (_: Throwable) {
-                pendingCashfreeOrderId = null
-                pendingCashfreePaused = false
-                pendingCashfreeLaunchedAtMs = 0L
                 false
             }
         }
@@ -2076,6 +2134,7 @@ class MainActivity : FlutterActivity() {
                 view.settings.databaseEnabled = true
                 view.settings.javaScriptEnabled = true
                 view.settings.javaScriptCanOpenWindowsAutomatically = true
+                view.settings.setSupportMultipleWindows(false)
                 view.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 view.settings.setSupportZoom(false)
                 view.settings.builtInZoomControls = false
@@ -2083,7 +2142,7 @@ class MainActivity : FlutterActivity() {
                 val ua = view.settings.userAgentString
                 if (!ua.isNullOrEmpty()) {
                     var cleaned = ua
-                        .replace(Regex(""";\s*wv\b""", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex(""";\s*wv(?=\)|\b|;)""", RegexOption.IGNORE_CASE), "")
                         .replace(Regex("""\bVersion/\d+(?:\.\d+)*\s*""", RegexOption.IGNORE_CASE), "")
                         .replace(Regex("""\s{2,}"""), " ")
                         .trim()
@@ -3545,6 +3604,21 @@ class MainActivity : FlutterActivity() {
             if (parts.size < 2) return
             val method = parts[0].uppercase()
             val rawPath = parts[1].substringBefore("?")
+            if (rawPath.startsWith("/cf-checkout/")) {
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                }
+                val cfToken = URLDecoder.decode(rawPath.removePrefix("/cf-checkout/"), "UTF-8")
+                val target = checkoutSessionTargets[cfToken]
+                val out = socket.getOutputStream()
+                if (target == null) {
+                    writeSimpleHttpError(out, 404, "Checkout session expired")
+                    return
+                }
+                writeCheckoutLauncherHtml(out, target)
+                return
+            }
             val token = URLDecoder.decode(rawPath.removePrefix("/video/"), "UTF-8")
 
             var rangeHeader: String? = null
@@ -3666,6 +3740,146 @@ class MainActivity : FlutterActivity() {
             } catch (_: Throwable) {
             }
         }
+    }
+
+    private fun escapeJsString(raw: String): String {
+        return raw
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("'", "\\'")
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("\r", "")
+            .replace("\n", "")
+    }
+
+    private fun writeCheckoutLauncherHtml(out: OutputStream, target: CheckoutSessionTarget) {
+        val safeSession = escapeJsString(target.paymentSessionId)
+        val safeMode = escapeJsString(target.environment)
+        val html = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <title>CloudGuard Checkout</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #09090B;
+      color: #FAFAFA;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .card {
+      text-align: center;
+      padding: 24px;
+      max-width: 320px;
+    }
+    .spinner {
+      width: 36px;
+      height: 36px;
+      margin: 0 auto 16px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.14);
+      border-top-color: #10B981;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    p {
+      margin: 0;
+      font-size: 14px;
+      color: #A1A1AA;
+      line-height: 1.5;
+    }
+    .err {
+      margin-top: 12px;
+      color: #F87171;
+      font-size: 13px;
+      display: none;
+    }
+    .retry {
+      margin-top: 16px;
+      display: none;
+      background: #10B981;
+      color: #09090B;
+      border: none;
+      border-radius: 10px;
+      padding: 10px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+  <script src="https://sdk.cashfree.com/js/v3/cashfree.js"></script>
+</head>
+<body>
+  <div class="card">
+    <div class="spinner" id="sp"></div>
+    <p id="msg">Opening secure checkout...</p>
+    <p class="err" id="err"></p>
+    <button class="retry" id="ret" onclick="window.location.href='cloudguard://payment-return'">Return to CloudGuard</button>
+  </div>
+  <script>
+    (function() {
+      var session = '$safeSession';
+      var mode = '$safeMode';
+      function fail(text) {
+        var sp = document.getElementById('sp');
+        var err = document.getElementById('err');
+        var ret = document.getElementById('ret');
+        if (sp) sp.style.display = 'none';
+        if (err) { err.textContent = text; err.style.display = 'block'; }
+        if (ret) ret.style.display = 'inline-block';
+      }
+      function start() {
+        try {
+          if (typeof window.Cashfree !== 'function') {
+            fail('Unable to load Cashfree checkout SDK.');
+            return;
+          }
+          var cf = window.Cashfree({ mode: mode });
+          cf.checkout({
+            paymentSessionId: session,
+            redirectTarget: '_self'
+          }).then(function(res) {
+            if (res && res.error) {
+              fail(res.error.message || 'Checkout could not be opened.');
+            }
+          }).catch(function(e) {
+            fail((e && e.message) || 'Checkout initialization failed.');
+          });
+        } catch (e) {
+          fail((e && e.message) || 'Unexpected checkout error.');
+        }
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+      } else {
+        start();
+      }
+    })();
+  </script>
+</body>
+</html>"""
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        val header = StringBuilder()
+            .append("HTTP/1.1 200 OK\r\n")
+            .append("Content-Type: text/html; charset=utf-8\r\n")
+            .append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
+            .append("Pragma: no-cache\r\n")
+            .append("Content-Length: ").append(bytes.size).append("\r\n")
+            .append("Connection: close\r\n\r\n")
+            .toString()
+        out.write(header.toByteArray(Charsets.US_ASCII))
+        out.write(bytes)
+        out.flush()
     }
 
     private fun writeSimpleHttpError(out: OutputStream, status: Int, text: String) {
