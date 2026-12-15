@@ -484,10 +484,15 @@ export default function Pricing() {
     setIsProcessingPayment(true);
     setPaymentError('');
 
+    const isCloudGuardAndroid =
+      typeof window !== 'undefined' &&
+      (window.__CG_NATIVE_APP__ === true || /CloudGuardApp/i.test(navigator.userAgent || ''));
+
     try {
       const res = await api.post('/payments/create-order', {
         planId: targetTierId,
         billingCycle: targetCycle,
+        mobileReturn: isCloudGuardAndroid,
       });
 
       // CASE 1: Deferred Downgrade Scheduled (₹0 today)
@@ -516,11 +521,47 @@ export default function Pricing() {
       const { paymentSessionId, orderId } = res.data;
       if (!paymentSessionId) throw new Error(res.data.error || 'Payment session initialization failed');
 
-      await ensureCashfreeSdk();
       const cfMode = (
         import.meta.env.VITE_CASHFREE_ENV ||
         (window.location.hostname.endsWith('cloudguard.site') ? 'production' : 'sandbox')
       ).toLowerCase() === 'sandbox' ? 'sandbox' : 'production';
+
+      if (isCloudGuardAndroid) {
+        const storageGB = targetTierId === 'tier_200gb' ? 200 : (targetTierId === 'tier_100gb' ? 100 : 50);
+        const planName = plan.name || (targetTierId === 'tier_200gb' ? 'Ultra Vault' : targetTierId === 'tier_100gb' ? 'Pro Vault' : 'Essential Vault');
+        const nativePayload = {
+          orderId,
+          paymentSessionId,
+          environment: cfMode,
+          planName,
+          storageGB,
+          billingCycle: targetCycle,
+        };
+        let dispatchedNative = false;
+        if (typeof window.CloudGuardNative?.openCheckout === 'function') {
+          window.CloudGuardNative.openCheckout(nativePayload);
+          dispatchedNative = true;
+        } else if (typeof window.flutter_inappwebview?.callHandler === 'function') {
+          window.flutter_inappwebview.callHandler('openCheckout', nativePayload);
+          dispatchedNative = true;
+        } else if (typeof window.CloudGuardPayment?.postMessage === 'function') {
+          window.CloudGuardPayment.postMessage(JSON.stringify({
+            type: 'startNativeCheckout',
+            ...nativePayload,
+          }));
+          dispatchedNative = true;
+        }
+        if (dispatchedNative) {
+          setLoadingPlanId(null);
+          setIsProcessingPayment(false);
+          setOrderSummaryPlan(null);
+          setSelectedPlan(null);
+          isSubmittingOrderRef.current = false;
+          return;
+        }
+      }
+
+      await ensureCashfreeSdk();
 
       if (typeof window.Cashfree !== 'function') {
         throw new Error('Cashfree SDK is not available. Please refresh and try again.');

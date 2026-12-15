@@ -301,9 +301,15 @@ router.post('/create-order', auth, async (req, res) => {
       .map((part) => part.trim().toLowerCase())
       .filter(Boolean);
     const isNativeAndroidApp =
-      /CloudGuardApp\//i.test(req.get('user-agent') || '') ||
+      req.body?.mobileReturn === true ||
+      req.body?.isMobileApp === true ||
+      /CloudGuardApp/i.test(req.get('user-agent') || '') ||
       platformTokens.includes('android');
-    const apiBase = (process.env.API_PUBLIC_URL || 'https://api.cloudguard.site').replace(/\/+$/, '');
+    const apiBase = (
+      process.env.BACKEND_URL ||
+      process.env.API_PUBLIC_URL ||
+      'https://api.cloudguard.site'
+    ).replace(/\/+$/, '');
     const returnUrl = isNativeAndroidApp
       ? `${apiBase}/api/payments/mobile-return?order_id={order_id}`
       : `${getClientUrl(req.headers.origin)}/dashboard?order_id={order_id}`;
@@ -821,11 +827,11 @@ router.get('/mobile-return', (req, res) => {
     <h1>Payment Completed &mdash; Returning to CloudGuard...</h1>
     <p>Tap below if Chrome does not return to the app automatically.</p>
     ${orderId ? `<div class="order-id">Order: ${orderId}</div>` : ''}
-    <a class="cta" href="${deepLinkUrl}">Return to CloudGuard App</a>
+    <a class="cta" href="${deepLinkUrl}">Return to CloudGuard</a>
   </main>
   <script>
     (function () {
-      var customUrl = ${JSON.stringify(deepLinkUrl)};
+      var customUrl = 'cloudguard://payment-return?order_id=' + encodeURIComponent(${JSON.stringify(orderId)});
       var intentUrl = ${JSON.stringify(intentUrl)};
       try { window.location.replace(customUrl); } catch (_) {}
       setTimeout(function () {
