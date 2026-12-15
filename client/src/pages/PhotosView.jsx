@@ -447,7 +447,8 @@ export default function PhotosView({ token: propToken }) {
   const pendingScrollYRef = useRef(null);
   const inactivityTimerRef = useRef(null);
   const lastDateLabelRef = useRef('');
-  const thumbYRef = useRef(76);
+  const thumbYRef = useRef(80);
+  const scrollTargetRef = useRef(null);
 
   const [isScrolling, setIsScrolling] = useState(false);
   const [isScrubbing, setIsScrubbing] = useState(false);
@@ -583,8 +584,38 @@ export default function PhotosView({ token: propToken }) {
     return groups;
   }, [mediaList]);
 
+  const detectScrollRoot = useCallback((el) => {
+    let node = el ? el.parentElement : null;
+    while (node && node !== document.body && node !== document.documentElement) {
+      const style = window.getComputedStyle(node);
+      const oy = style.overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && node.scrollHeight > node.clientHeight + 20) {
+        return { isWindow: false, el: node, eventTarget: node };
+      }
+      node = node.parentElement;
+    }
+    const docEl = document.scrollingElement || document.documentElement;
+    return { isWindow: true, el: docEl, eventTarget: window };
+  }, []);
+
+  const readScrollTop = useCallback((root) => {
+    if (!root) return window.scrollY || 0;
+    return root.isWindow ? (window.scrollY || root.el.scrollTop || 0) : root.el.scrollTop;
+  }, []);
+
+  const scrollRootTo = useCallback((root, top) => {
+    if (!root || root.isWindow) {
+      window.scrollTo({ top, behavior: 'auto' });
+      return;
+    }
+    if (typeof root.el.scrollTo === 'function') {
+      root.el.scrollTo({ top, behavior: 'auto' });
+    } else {
+      root.el.scrollTop = top;
+    }
+  }, []);
+
   const recomputeGroupOffsets = useCallback(() => {
-    const scrollEl = document.scrollingElement || document.documentElement;
     const gridEl = gridContainerRef.current;
     if (!gridEl || mediaList.length === 0) {
       groupOffsetsRef.current = [];
@@ -593,16 +624,21 @@ export default function PhotosView({ token: propToken }) {
       return;
     }
 
-    const scrollY = window.scrollY || scrollEl.scrollTop || 0;
+    const root = detectScrollRoot(gridEl);
+    scrollTargetRef.current = root;
+    const scrollTop = readScrollTop(root);
+    const viewportH = root.isWindow ? window.innerHeight : root.el.clientHeight;
+    const containerTopOffset = root.isWindow ? 0 : root.el.getBoundingClientRect().top;
+
     const gridRect = gridEl.getBoundingClientRect();
-    const gridTop = Math.max(0, gridRect.top + scrollY);
+    const gridTop = Math.max(0, gridRect.top - containerTopOffset + scrollTop);
     const gridHeight = gridRect.height;
-    const maxDocScroll = Math.max(0, scrollEl.scrollHeight - window.innerHeight);
+    const maxDocScroll = Math.max(0, root.el.scrollHeight - viewportH);
 
     const startY = gridTop < 180 ? 0 : Math.max(0, gridTop - 76);
     const endY = Math.max(
       startY,
-      Math.min(maxDocScroll, gridTop + gridHeight - window.innerHeight + 24),
+      Math.min(maxDocScroll, gridTop + gridHeight - viewportH + 24),
     );
     gridBoundsRef.current = { startY, endY };
     const hasScrollRoom = endY - startY > 120;
@@ -616,23 +652,23 @@ export default function PhotosView({ token: propToken }) {
       if (!label) continue;
       offsets.push({
         label,
-        top: Math.max(0, el.getBoundingClientRect().top + scrollY),
+        offsetTop: Math.max(0, el.getBoundingClientRect().top - containerTopOffset + scrollTop),
       });
     }
-    offsets.sort((a, b) => a.top - b.top);
+    offsets.sort((a, b) => a.offsetTop - b.offsetTop);
     groupOffsetsRef.current = offsets;
-  }, [mediaList.length]);
+  }, [detectScrollRoot, mediaList.length, readScrollTop]);
 
-  const resolveActiveDateAtScroll = useCallback((currentScrollY) => {
+  const resolveActiveDateAtScroll = useCallback((currentScrollTop) => {
     const offsets = groupOffsetsRef.current;
     if (!offsets || offsets.length === 0) return '';
-    const target = currentScrollY + 96;
+    const target = currentScrollTop + 96;
     let lo = 0;
     let hi = offsets.length - 1;
     let matchIdx = 0;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      if (offsets[mid].top <= target) {
+      if (offsets[mid].offsetTop <= target) {
         matchIdx = mid;
         lo = mid + 1;
       } else {
@@ -686,6 +722,9 @@ export default function PhotosView({ token: propToken }) {
   }, [loading, mediaList.length, gridSize, viewMode, recomputeGroupOffsets]);
 
   useEffect(() => {
+    const root = detectScrollRoot(gridContainerRef.current);
+    scrollTargetRef.current = root;
+
     const handleScroll = () => {
       if (isScrubbingRef.current || previewIndex !== null || loading || mediaList.length === 0) {
         return;
@@ -695,15 +734,15 @@ export default function PhotosView({ token: propToken }) {
         rafRef.current = 0;
         if (isScrubbingRef.current) return;
 
-        const scrollEl = document.scrollingElement || document.documentElement;
-        const scrollY = window.scrollY || scrollEl.scrollTop || 0;
+        const currentRoot = scrollTargetRef.current || detectScrollRoot(gridContainerRef.current);
+        const scrollTop = readScrollTop(currentRoot);
         const { startY, endY } = gridBoundsRef.current;
         const span = endY - startY;
         if (span <= 120) return;
 
-        const progress = Math.max(0, Math.min(1, (scrollY - startY) / span));
+        const progress = Math.max(0, Math.min(1, (scrollTop - startY) / span));
         const topBound = 76;
-        const bottomBound = Math.max(topBound + 40, window.innerHeight - 64);
+        const bottomBound = Math.max(topBound + 40, window.innerHeight - 68);
         const y = topBound + progress * (bottomBound - topBound);
         thumbYRef.current = y;
 
@@ -711,7 +750,7 @@ export default function PhotosView({ token: propToken }) {
           thumbRef.current.style.transform = `translate3d(0, ${y}px, 0)`;
         }
 
-        const nextLabel = resolveActiveDateAtScroll(scrollY);
+        const nextLabel = resolveActiveDateAtScroll(scrollTop);
         if (nextLabel && nextLabel !== lastDateLabelRef.current) {
           lastDateLabelRef.current = nextLabel;
           setActiveDateLabel(nextLabel);
@@ -724,9 +763,10 @@ export default function PhotosView({ token: propToken }) {
       });
     };
 
-    window.addEventListener('scroll', handleScroll, { passive: true });
+    const eventTarget = root.eventTarget;
+    eventTarget.addEventListener('scroll', handleScroll, { passive: true });
     return () => {
-      window.removeEventListener('scroll', handleScroll);
+      eventTarget.removeEventListener('scroll', handleScroll);
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = 0;
@@ -740,11 +780,11 @@ export default function PhotosView({ token: propToken }) {
         inactivityTimerRef.current = null;
       }
     };
-  }, [loading, mediaList.length, previewIndex, resolveActiveDateAtScroll, scheduleIdleFadeOut]);
+  }, [detectScrollRoot, loading, mediaList.length, previewIndex, readScrollTop, resolveActiveDateAtScroll, scheduleIdleFadeOut]);
 
   const updateScrubFromPointerY = useCallback((clientY) => {
     const topBound = 76;
-    const bottomBound = Math.max(topBound + 40, window.innerHeight - 64);
+    const bottomBound = Math.max(topBound + 40, window.innerHeight - 68);
     const trackSpan = Math.max(1, bottomBound - topBound);
     const clampedY = Math.max(topBound, Math.min(bottomBound, clientY - 20));
     thumbYRef.current = clampedY;
@@ -769,10 +809,11 @@ export default function PhotosView({ token: propToken }) {
         scrubRafRef.current = 0;
         const target = pendingScrollYRef.current;
         if (target === null) return;
-        window.scrollTo({ top: target, behavior: 'auto' });
+        const currentRoot = scrollTargetRef.current || detectScrollRoot(gridContainerRef.current);
+        scrollRootTo(currentRoot, target);
       });
     }
-  }, [resolveActiveDateAtScroll]);
+  }, [detectScrollRoot, resolveActiveDateAtScroll, scrollRootTo]);
 
   const handleThumbPointerDown = useCallback((e) => {
     if (!canScrub) return;
@@ -814,14 +855,15 @@ export default function PhotosView({ token: propToken }) {
       cancelAnimationFrame(scrubRafRef.current);
       scrubRafRef.current = 0;
       if (pendingScrollYRef.current !== null) {
-        window.scrollTo({ top: pendingScrollYRef.current, behavior: 'auto' });
+        const currentRoot = scrollTargetRef.current || detectScrollRoot(gridContainerRef.current);
+        scrollRootTo(currentRoot, pendingScrollYRef.current);
       }
     }
     pendingScrollYRef.current = null;
     isScrubbingRef.current = false;
     setIsScrubbing(false);
     scheduleIdleFadeOut();
-  }, [scheduleIdleFadeOut]);
+  }, [detectScrollRoot, scheduleIdleFadeOut, scrollRootTo]);
 
   // Responsive grid classes
   const gridColumnClass = useMemo(() => {
@@ -1700,9 +1742,9 @@ export default function PhotosView({ token: propToken }) {
             touchAction: 'none',
             transform: `translate3d(0, ${thumbYRef.current}px, 0)`,
           }}
-          className={`fixed right-2.5 top-0 z-30 select-none will-change-transform rounded-full bg-neutral-900/95 dark:bg-neutral-800/95 text-white border border-neutral-700/80 shadow-xl flex items-center justify-center transition-opacity duration-200 ${
+          className={`fixed right-3 top-0 z-30 select-none will-change-transform rounded-full bg-neutral-900/95 dark:bg-neutral-800/95 text-white border border-neutral-700/80 shadow-xl flex items-center justify-center transition-opacity duration-200 ${
             isScrubbing
-              ? 'px-3.5 py-2 gap-2.5 text-xs font-semibold cursor-grabbing'
+              ? 'h-10 px-3.5 gap-2.5 text-xs font-semibold cursor-grabbing'
               : 'w-10 h-10 cursor-grab'
           } ${
             isScrolling || isScrubbing
