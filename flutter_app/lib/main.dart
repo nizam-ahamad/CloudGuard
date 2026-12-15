@@ -70,16 +70,23 @@ Future<void> _prewarmLauncherSplashLogo() async {
   await _predecodeMemoryImage(_resolvedSplashLogoBytes);
 }
 
+SystemUiOverlayStyle _cloudGuardOverlayStyle(Brightness brightness) {
+  final isDark = brightness == Brightness.dark;
+  return SystemUiOverlayStyle(
+    statusBarColor: isDark ? const Color(0xFF0A0A0A) : const Color(0xFFFFFFFF),
+    statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+    statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+    systemNavigationBarColor: isDark ? const Color(0xFF0A0A0A) : const Color(0xFFFFFFFF),
+    systemNavigationBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+  );
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await _prewarmLauncherSplashLogo();
   SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Color(0xFF0A0A0A),
-      statusBarIconBrightness: Brightness.light,
-      statusBarBrightness: Brightness.dark,
-      systemNavigationBarColor: Color(0xFF0A0A0A),
-      systemNavigationBarIconBrightness: Brightness.light,
+    _cloudGuardOverlayStyle(
+      WidgetsBinding.instance.platformDispatcher.platformBrightness,
     ),
   );
   runApp(const CloudGuardApp());
@@ -4050,8 +4057,13 @@ window.__CG_NATIVE_APP__ = true;
 
   // Gallery scroll predictive prefetch (+1, +2, +3 ahead) + Instagram idle feed pre-warming
   var galleryScrollPrefetchTimer = null;
+  var lastScrollPauseTick = 0;
   window.addEventListener('scroll', function() {
-    window.__cgPauseIdlePrewarm(600);
+    var now = Date.now();
+    if (now - lastScrollPauseTick >= 200) {
+      lastScrollPauseTick = now;
+      window.__cgPauseIdlePrewarm(600);
+    }
     if (galleryScrollPrefetchTimer) clearTimeout(galleryScrollPrefetchTimer);
     galleryScrollPrefetchTimer = setTimeout(function() {
       galleryScrollPrefetchTimer = null;
@@ -8133,6 +8145,14 @@ window.__CG_NATIVE_APP__ = true;
     var fastScrollEmitTimer = 0;
     var lastEmittedSignature = '';
     var pendingUserScrollFlag = false;
+    var cachedRawSections = [];
+    var cachedSectionsList = [];
+    var cachedMarkersList = [];
+    var cachedIsPhotosRoute = false;
+    var cachedSectionsPath = '';
+    var cachedSectionsMaxScroll = -1;
+    var cachedSectionsAt = 0;
+    var sectionsDirty = true;
 
     function getScrollMetrics() {
       var se = document.scrollingElement || document.documentElement || document.body;
@@ -8167,51 +8187,69 @@ window.__CG_NATIVE_APP__ = true;
     function collectSections(metrics) {
       var path = window.location.pathname || '';
       var isPhotosRoute = path === '/dashboard/photos' || path.indexOf('/photos') !== -1;
-      var mainEl = document.querySelector('main') || document;
-      var headings = mainEl.querySelectorAll('section h2, [data-cg-date-section]');
-      var rawSections = [];
       var maxScroll = metrics.maxScroll;
       var scrollY = metrics.scrollY;
+      var now = Date.now();
+      var needsSectionScan = sectionsDirty ||
+        path !== cachedSectionsPath ||
+        Math.abs(maxScroll - cachedSectionsMaxScroll) > 4 ||
+        (now - cachedSectionsAt) > 1500;
 
-      for (var i = 0; i < headings.length; i++) {
-        var h = headings[i];
-        var label = (h.textContent || '').trim();
-        if (!label || label.length > 48) continue;
-        var rectAnchor = h.closest ? (h.closest('section') || h) : h;
-        if (!rectAnchor || typeof rectAnchor.getBoundingClientRect !== 'function') continue;
-        var rect = rectAnchor.getBoundingClientRect();
-        if (rect.width === 0 && rect.height === 0) continue;
-        var docTop = Math.max(0, rect.top + scrollY);
-        var frac = maxScroll > 0 ? Math.max(0, Math.min(1, (docTop - 56) / maxScroll)) : 0;
-        rawSections.push({
-          docTop: docTop,
-          frac: Number(frac.toFixed(4)),
-          label: label,
-          marker: extractMarkerLabel(label)
-        });
+      if (needsSectionScan) {
+        var mainEl = document.querySelector('main') || document;
+        var headings = mainEl.querySelectorAll('section h2, [data-cg-date-section]');
+        var rawSections = [];
+        for (var i = 0; i < headings.length; i++) {
+          var h = headings[i];
+          var label = (h.textContent || '').trim();
+          if (!label || label.length > 48) continue;
+          var rectAnchor = h.closest ? (h.closest('section') || h) : h;
+          if (!rectAnchor || typeof rectAnchor.getBoundingClientRect !== 'function') continue;
+          var rect = rectAnchor.getBoundingClientRect();
+          if (rect.width === 0 && rect.height === 0) continue;
+          var docTop = Math.max(0, rect.top + scrollY);
+          var frac = maxScroll > 0 ? Math.max(0, Math.min(1, (docTop - 56) / maxScroll)) : 0;
+          rawSections.push({
+            docTop: docTop,
+            frac: Number(frac.toFixed(4)),
+            label: label,
+            marker: extractMarkerLabel(label)
+          });
+        }
+        rawSections.sort(function(a, b) { return a.docTop - b.docTop; });
+
+        var sections = [];
+        var markers = [];
+        var lastMarkerText = '';
+        var lastMarkerFrac = -1;
+        for (var s = 0; s < rawSections.length; s++) {
+          var sec = rawSections[s];
+          sections.push({ frac: sec.frac, label: sec.label });
+          if (sec.marker && (sec.marker !== lastMarkerText) && (lastMarkerFrac < 0 || (sec.frac - lastMarkerFrac) >= 0.10)) {
+            if (markers.length < 6) {
+              markers.push({ frac: sec.frac, label: sec.marker });
+              lastMarkerText = sec.marker;
+              lastMarkerFrac = sec.frac;
+            }
+          }
+        }
+        cachedRawSections = rawSections;
+        cachedSectionsList = sections;
+        cachedMarkersList = markers.length > 1 ? markers : [];
+        cachedIsPhotosRoute = isPhotosRoute;
+        cachedSectionsPath = path;
+        cachedSectionsMaxScroll = maxScroll;
+        cachedSectionsAt = now;
+        sectionsDirty = false;
       }
 
-      rawSections.sort(function(a, b) { return a.docTop - b.docTop; });
-
-      var sections = [];
-      var markers = [];
-      var lastMarkerText = '';
-      var lastMarkerFrac = -1;
-      var currentLabel = rawSections.length > 0 ? rawSections[0].label : '';
+      var currentLabel = cachedRawSections.length > 0 ? cachedRawSections[0].label : '';
       var probeTop = scrollY + Math.min(180, metrics.viewportH * 0.25);
-
-      for (var s = 0; s < rawSections.length; s++) {
-        var sec = rawSections[s];
-        if (sec.docTop <= probeTop) {
-          currentLabel = sec.label;
-        }
-        sections.push({ frac: sec.frac, label: sec.label });
-        if (sec.marker && (sec.marker !== lastMarkerText) && (lastMarkerFrac < 0 || (sec.frac - lastMarkerFrac) >= 0.10)) {
-          if (markers.length < 6) {
-            markers.push({ frac: sec.frac, label: sec.marker });
-            lastMarkerText = sec.marker;
-            lastMarkerFrac = sec.frac;
-          }
+      for (var k = 0; k < cachedRawSections.length; k++) {
+        if (cachedRawSections[k].docTop <= probeTop) {
+          currentLabel = cachedRawSections[k].label;
+        } else {
+          break;
         }
       }
 
@@ -8222,15 +8260,15 @@ window.__CG_NATIVE_APP__ = true;
       );
       var eligible = !hasBlockingOverlay &&
         metrics.maxScroll > 60 &&
-        (isPhotosRoute || metrics.scrollH > metrics.viewportH * 1.5);
+        (cachedIsPhotosRoute || metrics.scrollH > metrics.viewportH * 1.5);
 
       return {
         eligible: eligible,
-        isPhotosRoute: isPhotosRoute,
+        isPhotosRoute: cachedIsPhotosRoute,
         frac: maxScroll > 0 ? Math.max(0, Math.min(1, scrollY / maxScroll)) : 0,
         label: currentLabel,
-        sections: sections,
-        markers: markers.length > 1 ? markers : []
+        sections: cachedSectionsList,
+        markers: cachedMarkersList
       };
     }
 
@@ -8330,11 +8368,12 @@ window.__CG_NATIVE_APP__ = true;
 
     window.addEventListener('scroll', function() {
       if (!window.__cgFastScrubbing) {
-        scheduleFastScrollEmit(true, 32);
+        scheduleFastScrollEmit(true, 64);
       }
     }, { passive: true });
 
     window.addEventListener('resize', function() {
+      sectionsDirty = true;
       scheduleFastScrollEmit(false, 120);
     }, { passive: true });
 
@@ -8342,6 +8381,7 @@ window.__CG_NATIVE_APP__ = true;
       var obsRoot = document.body || document.documentElement;
       if (obsRoot) {
         var fastScrollDomObserver = new MutationObserver(function() {
+          sectionsDirty = true;
           scheduleFastScrollEmit(false, 220);
         });
         fastScrollDomObserver.observe(obsRoot, { childList: true, subtree: true });
@@ -8967,6 +9007,16 @@ window.__CG_NATIVE_APP__ = true;
     _downloadsChannel.setMethodCallHandler(null);
     _videoSourceNotifier.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    super.didChangePlatformBrightness();
+    SystemChrome.setSystemUIOverlayStyle(
+      _cloudGuardOverlayStyle(
+        WidgetsBinding.instance.platformDispatcher.platformBrightness,
+      ),
+    );
   }
 
   @override
@@ -12376,19 +12426,26 @@ window.__CG_NATIVE_APP__ = true;
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
-        await _handleSystemBack();
-      },
-      child: Scaffold(
-        backgroundColor: _bgDark,
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            SafeArea(
-              child: Stack(
+    final brightness = MediaQuery.platformBrightnessOf(context);
+    final overlayStyle = _cloudGuardOverlayStyle(brightness);
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlayStyle,
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) async {
+          if (didPop) return;
+          await _handleSystemBack();
+        },
+        child: Scaffold(
+          backgroundColor:
+              brightness == Brightness.dark ? _bgDark : const Color(0xFFFFFFFF),
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              SafeArea(
+                top: true,
+                bottom: false,
+                child: Stack(
                 children: [
                   if (_hasNetworkError)
                     _buildOfflineView()
@@ -12560,6 +12617,7 @@ window.__CG_NATIVE_APP__ = true;
           ],
         ),
       ),
+    ),
     );
   }
 
