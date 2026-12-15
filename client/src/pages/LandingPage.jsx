@@ -99,30 +99,32 @@ export default function LandingPage() {
     <div className="min-h-screen w-full overflow-x-hidden bg-black text-[#e3e3e3] font-sans">
       
       {/* Subtle Grid Background */}
-      <div className="absolute inset-0 z-0 opacity-20 pointer-events-none" 
+      <div className="absolute inset-0 z-0 opacity-20 pointer-events-none transform-gpu" 
            style={{ backgroundImage: 'radial-gradient(#333 1px, transparent 1px)', backgroundSize: '32px 32px' }}>
       </div>
 
       {/* Top Navigation Bar */}
-      <nav className="w-full flex items-center justify-between px-4 sm:px-6 lg:px-8 py-5 sm:py-6 border-b border-[#222] bg-black/50 backdrop-blur-md sticky top-0 z-50">
-        <div className="flex items-center gap-2 sm:gap-2.5 cursor-pointer select-none shrink-0">
-          <CloudGuardLogo className="w-12 h-12 sm:w-12 sm:h-12 shrink-0 transition-transform active:scale-95" />
-          <span className="text-lg sm:text-xl font-bold tracking-tight text-neutral-900 dark:text-white">
-            CloudGuard
-          </span>
-        </div>
-        <div className="ml-auto flex items-center gap-3 sm:gap-5 shrink-0">
-          <Link to="/pricing" className="text-xs font-mono uppercase tracking-widest text-slate-300 hover:text-white transition-colors whitespace-nowrap">
-            Pricing
-          </Link>
-          <Link to="/login" className="px-3 py-1.5 sm:px-4 sm:py-2 text-xs font-mono uppercase tracking-widest text-slate-400 transition-all duration-300 border border-slate-700 rounded hover:border-white hover:text-white hover:bg-white/5 whitespace-nowrap">
-            LOGIN
-          </Link>
+      <nav className="sticky top-0 z-40 w-full bg-white/95 dark:bg-[#0a0a0a]/95 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-900 pt-[env(safe-area-inset-top)] transform-gpu">
+        <div className="w-full max-w-[1400px] mx-auto h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5 cursor-pointer select-none shrink-0">
+            <CloudGuardLogo className="w-10 h-10 sm:w-12 sm:h-12 shrink-0 transition-transform duration-150 ease-out active:scale-95 transform-gpu" />
+            <span className="text-lg sm:text-xl font-bold tracking-tight text-neutral-900 dark:text-white whitespace-nowrap">
+              CloudGuard
+            </span>
+          </div>
+          <div className="ml-auto flex items-center gap-3 sm:gap-5 shrink-0">
+            <Link to="/pricing" className="text-xs font-mono uppercase tracking-widest text-neutral-600 dark:text-slate-300 hover:text-neutral-900 dark:hover:text-white transition-[opacity,color] duration-150 ease-out shrink-0 whitespace-nowrap">
+              Pricing
+            </Link>
+            <Link to="/login" className="px-3 py-1.5 sm:px-4 sm:py-2 text-xs font-mono uppercase tracking-widest text-neutral-700 dark:text-slate-300 border border-neutral-300 dark:border-slate-700 rounded hover:border-neutral-900 dark:hover:border-white hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-white/5 transition-[transform,opacity,background-color,border-color] duration-150 ease-out active:scale-[0.985] transform-gpu shrink-0 whitespace-nowrap">
+              LOGIN
+            </Link>
+          </div>
         </div>
       </nav>
 
       {/* Render-Style Split Layout Hero */}
-      <section className="flex flex-col lg:flex-row items-center lg:items-start justify-between pt-16 pb-22 px-8 relative z-10 w-full max-w-[1400px] mx-auto gap-16">
+      <section className="flex flex-col lg:flex-row items-center lg:items-start justify-between pt-10 sm:pt-14 pb-22 px-6 sm:px-8 relative z-10 w-full max-w-[1400px] mx-auto gap-12 sm:gap-16">
         
         {/* Left Side: Hero Text */}
         <div className="w-full flex-1 text-left lg:pt-4">
@@ -146,7 +148,7 @@ export default function LandingPage() {
           <div className="flex items-center justify-start gap-4 w-full">
             <Link 
               to="/login" 
-              className="w-full sm:w-auto inline-flex items-center justify-center py-3.5 px-6 sm:px-6 sm:py-3 bg-[#e3e3e3] text-black hover:bg-[#c4c7c5] transition-colors rounded font-medium text-lg shadow-[0_0_30px_rgba(227,227,227,0.15)] gap-2"
+              className="w-full sm:w-auto inline-flex items-center justify-center py-3.5 px-6 sm:px-6 sm:py-3 bg-[#e3e3e3] text-black hover:bg-[#c4c7c5] transition-[transform,opacity,background-color,border-color] duration-150 ease-out active:scale-[0.985] transform-gpu rounded font-medium text-lg shadow-[0_0_30px_rgba(227,227,227,0.15)] gap-2"
             >
               <span>Initialize Vault</span>
               <ArrowRight size={18} />
@@ -193,7 +195,10 @@ export default function LandingPage() {
       </section>
 
       {/* Feature Highlights: 3 Simplified Cards */}
-      <section className="w-full max-w-[1400px] mx-auto pt-20 pb-24 px-8 border-t border-[#222] relative z-10">
+      <section
+        className="w-full max-w-[1400px] mx-auto pt-20 pb-24 px-8 border-t border-[#222] relative z-10"
+        style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 480px' }}
+      >
         <div className="max-w-2xl mb-16">
           <h2 className="text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[#e3e3e3] mb-4">
             Security and simplicity, combined.
@@ -206,8 +211,8 @@ export default function LandingPage() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
           
           {/* Card 1: Automatic Virus Scanning */}
-          <div className="group bg-[#0a0a0a] border border-neutral-800 p-8 rounded-2xl relative transition-all duration-300 hover:border-neutral-600 hover:shadow-[0_0_30px_rgba(255,255,255,0.03)] flex flex-col justify-start">
-            <div className="w-12 h-12 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400 mb-6 group-hover:scale-105 transition-transform">
+          <div className="group bg-[#0a0a0a] border border-neutral-800 p-8 rounded-2xl relative transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu hover:border-neutral-600 flex flex-col justify-start">
+            <div className="w-12 h-12 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400 mb-6 group-hover:scale-105 transition-transform duration-150 ease-out transform-gpu">
               <ShieldCheck size={24} />
             </div>
             <h3 className="text-xl font-medium text-[#e3e3e3] mb-3 tracking-tight">
@@ -219,8 +224,8 @@ export default function LandingPage() {
           </div>
 
           {/* Card 2: Private & Fully Encrypted */}
-          <div className="group bg-[#0a0a0a] border border-neutral-800 p-8 rounded-2xl relative transition-all duration-300 hover:border-neutral-600 hover:shadow-[0_0_30px_rgba(255,255,255,0.03)] flex flex-col justify-start">
-            <div className="w-12 h-12 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400 mb-6 group-hover:scale-105 transition-transform">
+          <div className="group bg-[#0a0a0a] border border-neutral-800 p-8 rounded-2xl relative transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu hover:border-neutral-600 flex flex-col justify-start">
+            <div className="w-12 h-12 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400 mb-6 group-hover:scale-105 transition-transform duration-150 ease-out transform-gpu">
               <Lock size={24} />
             </div>
             <h3 className="text-xl font-medium text-[#e3e3e3] mb-3 tracking-tight">
@@ -232,8 +237,8 @@ export default function LandingPage() {
           </div>
 
           {/* Card 3: Instant Video & File Previews */}
-          <div className="group bg-[#0a0a0a] border border-neutral-800 p-8 rounded-2xl relative transition-all duration-300 hover:border-neutral-600 hover:shadow-[0_0_30px_rgba(255,255,255,0.03)] flex flex-col justify-start">
-            <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-6 group-hover:scale-105 transition-transform">
+          <div className="group bg-[#0a0a0a] border border-neutral-800 p-8 rounded-2xl relative transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu hover:border-neutral-600 flex flex-col justify-start">
+            <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-6 group-hover:scale-105 transition-transform duration-150 ease-out transform-gpu">
               <PlayCircle size={24} />
             </div>
             <h3 className="text-xl font-medium text-[#e3e3e3] mb-3 tracking-tight">
@@ -248,7 +253,10 @@ export default function LandingPage() {
       </section>
 
       {/* FAQ Accordion Section */}
-      <section className="w-full max-w-[1000px] mx-auto py-20 px-8 border-t border-[#222] relative z-10">
+      <section
+        className="w-full max-w-[1000px] mx-auto py-20 px-8 border-t border-[#222] relative z-10"
+        style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 480px' }}
+      >
         <div className="text-center max-w-2xl mx-auto mb-16">
           <h2 className="text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[#e3e3e3] mb-4">
             Frequently Asked Questions
@@ -292,9 +300,15 @@ export default function LandingPage() {
       </section>
 
       {/* Big Bottom CTA */}
-      <section className="w-full py-12 sm:py-20 px-4 text-center relative overflow-hidden border-t border-[#222]">
-        {/* Subtle Glow Effect behind CTA */}
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[300px] bg-emerald-500/5 blur-[100px] rounded-full pointer-events-none"></div>
+      <section
+        className="w-full py-12 sm:py-20 px-4 text-center relative overflow-hidden border-t border-[#222]"
+        style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 480px' }}
+      >
+        {/* Subtle Radial Glow Effect behind CTA */}
+        <div
+          className="absolute inset-0 pointer-events-none transform-gpu"
+          style={{ background: 'radial-gradient(ellipse 55% 50% at 50% 50%, rgba(16,185,129,0.08) 0%, rgba(16,185,129,0) 72%)' }}
+        ></div>
 
         <div className="relative z-10 max-w-3xl mx-auto">
           <h2 className="text-3xl sm:text-5xl md:text-6xl font-bold text-[#e3e3e3] mb-4 sm:mb-6 tracking-tight">Ready to secure your digital assets?</h2>
@@ -303,7 +317,7 @@ export default function LandingPage() {
           </p>
           <Link 
             to="/login" 
-            className="w-full sm:w-auto inline-flex items-center justify-center px-8 py-3.5 rounded font-medium text-black bg-white hover:bg-neutral-200 transition-colors gap-2"
+            className="w-full sm:w-auto inline-flex items-center justify-center px-8 py-3.5 rounded font-medium text-black bg-white hover:bg-neutral-200 transition-[transform,opacity,background-color,border-color] duration-150 ease-out active:scale-[0.985] transform-gpu gap-2"
           >
             <span>Open Your Vault Now</span>
             <ArrowRight size={18} />

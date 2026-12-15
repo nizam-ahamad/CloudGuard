@@ -5133,7 +5133,7 @@ function AppContent() {
       </aside>
 
       {/* TopAppBar */}
-      <header className={`fixed top-0 right-0 w-full z-30 transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] select-none ${isCollapsed ? 'md:w-[calc(100%-72px)]' : 'md:w-[calc(100%-256px)]'}`}>
+      <header className={`fixed top-0 right-0 w-full z-30 transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] select-none transform-gpu ${isCollapsed ? 'md:w-[calc(100%-72px)]' : 'md:w-[calc(100%-256px)]'}`}>
         <div className="bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md h-16 border-b border-neutral-200/80 dark:border-neutral-800/80 flex justify-between items-center px-2.5 sm:px-6">
           {/* 1. Left: Hamburger & Brand Title */}
           <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 shrink-0">
@@ -5815,7 +5815,7 @@ function AppContent() {
                                   toggleSharedSelect(folderIdStr, e);
                                 }}
                                 aria-label={isSelected ? `Deselect ${folder.name}` : `Select ${folder.name}`}
-                                className={`absolute top-2.5 left-2.5 z-20 w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer ${
+                                className={`absolute top-2.5 left-2.5 z-20 w-5 h-5 rounded-md border flex items-center justify-center transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer ${
                                   isSelected
                                     ? 'opacity-100 bg-emerald-600 border-emerald-600 text-white shadow-md'
                                     : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-white/90 dark:bg-neutral-900/80 hover:border-neutral-900 dark:hover:border-white shadow-sm'
@@ -5840,7 +5840,7 @@ function AppContent() {
                                       context: 'with-me',
                                     })
                                   }
-                                  className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-sm border border-white/15 transition-all flex items-center justify-center shrink-0 cursor-pointer opacity-100"
+                                  className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-sm border border-white/15 transition-[transform,opacity,background-color,border-color] duration-150 ease-out flex items-center justify-center shrink-0 cursor-pointer opacity-100"
                                   title="More options"
                                   aria-label="More options"
                                 >
@@ -5896,7 +5896,7 @@ function AppContent() {
                                     toggleSharedSelect(folderIdStr, e);
                                   }}
                                   aria-label={isSelected ? `Deselect ${folder.name}` : `Select ${folder.name}`}
-                                  className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-all ${
+                                  className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-[transform,opacity,background-color,border-color] duration-150 ease-out ${
                                     isSelected
                                       ? 'opacity-100 bg-emerald-600 border-emerald-600 text-white shadow-sm'
                                       : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-white dark:bg-neutral-900/80 hover:border-neutral-900 dark:hover:border-white'
@@ -5988,7 +5988,7 @@ function AppContent() {
                                   toggleSharedSelect(fileIdStr, e);
                                 }}
                                 aria-label={isSelected ? `Deselect ${fileName}` : `Select ${fileName}`}
-                                className={`absolute top-2.5 left-2.5 z-20 w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer ${
+                                className={`absolute top-2.5 left-2.5 z-20 w-5 h-5 rounded-md border flex items-center justify-center transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer ${
                                   isSelected
                                     ? 'opacity-100 bg-emerald-600 border-emerald-600 text-white shadow-md'
                                     : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-white/90 dark:bg-neutral-900/80 hover:border-neutral-900 dark:hover:border-white shadow-sm'
@@ -6013,7 +6013,7 @@ function AppContent() {
                                       context: 'with-me',
                                     })
                                   }
-                                  className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-sm border border-white/15 transition-all flex items-center justify-center shrink-0 cursor-pointer opacity-100"
+                                  className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-sm border border-white/15 transition-[transform,opacity,background-color,border-color] duration-150 ease-out flex items-center justify-center shrink-0 cursor-pointer opacity-100"
                                   title="More options"
                                   aria-label="More options"
                                 >
@@ -6090,7 +6090,7 @@ function AppContent() {
                                     toggleSharedSelect(fileIdStr, e);
                                   }}
                                   aria-label={isSelected ? `Deselect ${fileName}` : `Select ${fileName}`}
-                                  className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-all ${
+                                  className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-[transform,opacity,background-color,border-color] duration-150 ease-out ${
                                     isSelected
                                       ? 'opacity-100 bg-emerald-600 border-emerald-600 text-white shadow-sm'
                                       : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-white dark:bg-neutral-900/80 hover:border-neutral-900 dark:hover:border-white'
@@ -6700,7 +6700,7 @@ function AppContent() {
                       <div 
                         key={folder._id}
                         onClick={() => handleFolderClick(folder)}
-                        className={`group relative flex items-center justify-between px-4 py-3 rounded-xl border transition-all duration-150 cursor-pointer select-none mb-2 ${
+                        className={`group relative flex items-center justify-between px-4 py-3 rounded-xl border transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer select-none mb-2 ${
                           activeFolderMenuId === folder._id ? 'z-50' : 'z-0'
                         } ${
                           isSelected 
@@ -6716,7 +6716,7 @@ function AppContent() {
                               e.stopPropagation();
                               toggleFolderSelect(folder._id, e);
                             }}
-                            className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-all ${
+                            className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-[transform,opacity,background-color,border-color] duration-150 ease-out ${
                               isSelected
                                 ? 'opacity-100 bg-emerald-500 border-emerald-500 text-white shadow-sm'
                                 : isSelectionActive
@@ -6761,7 +6761,7 @@ function AppContent() {
                           </button>
 
                           {activeFolderMenuId === folder._id && (
-                            <div className="absolute right-0 top-full mt-1.5 w-44 sm:w-48 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] transform transition-all duration-150 ease-out origin-top-right animate-in fade-in zoom-in-95">
+                            <div className="absolute right-0 top-full mt-1.5 w-44 sm:w-48 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] transform-gpu transition-[transform,opacity] duration-150 ease-out origin-top-right animate-in fade-in zoom-in-95">
                               <button 
                                 onClick={(e) => { 
                                   e.stopPropagation(); 
@@ -7144,7 +7144,7 @@ function AppContent() {
                             <MoreVertical size={18} className="stroke-[2.5]" />
                           </button>
                           
-                          <div className={`absolute right-0 w-44 bg-white dark:bg-[#1e1f20] rounded-xl shadow-xl border border-neutral-200 dark:border-zinc-800 z-[100] overflow-hidden flex flex-col py-1 transition-all duration-200 ease-out ${index >= filteredFiles.length - 2 && filteredFiles.length > 3 ? 'bottom-full mb-2 origin-bottom-right' : 'top-full mt-2 origin-top-right'} ${activeMenuId === (file._id || file.id) ? 'opacity-100 scale-100 pointer-events-auto' : 'opacity-0 scale-95 pointer-events-none'}`}>
+                          <div className={`absolute right-0 w-44 bg-white dark:bg-[#1e1f20] rounded-xl shadow-xl border border-neutral-200 dark:border-zinc-800 z-[100] overflow-hidden flex flex-col py-1 transform-gpu transition-[transform,opacity] duration-150 ease-out ${index >= filteredFiles.length - 2 && filteredFiles.length > 3 ? 'bottom-full mb-2 origin-bottom-right' : 'top-full mt-2 origin-top-right'} ${activeMenuId === (file._id || file.id) ? 'opacity-100 scale-100 pointer-events-auto' : 'opacity-0 scale-95 pointer-events-none'}`}>
                             {!file.isFolder && (
                               <button 
                                 onClick={(e) => { e.stopPropagation(); handlePreview(file); setActiveMenuId(null); }} 
@@ -7944,7 +7944,7 @@ function AppContent() {
       {/* Upgrade Welcome Modal */}
       {upgradeWelcomeData && (
         <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150 transform-gpu"
           onClick={() => setUpgradeWelcomeData(null)}
         >
           <div 

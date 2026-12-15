@@ -464,7 +464,7 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
                   return (
                     <div
                       key={folder._id}
-                      className={`group relative p-3.5 rounded-2xl border transition-all select-none flex flex-col justify-between ${
+                      className={`group relative p-3.5 rounded-2xl border transition-[transform,opacity,background-color,border-color] duration-150 ease-out select-none flex flex-col justify-between ${
                         isSelected
                           ? 'bg-emerald-500/10 dark:bg-emerald-500/15 border-emerald-500 dark:border-emerald-500 ring-2 ring-emerald-500/40 shadow-md'
                           : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800/80 hover:border-neutral-300 dark:hover:border-neutral-700 shadow-sm'
@@ -477,7 +477,7 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
                           e.stopPropagation();
                           handleToggleSelectFolder(folder._id);
                         }}
-                        className={`absolute top-3 left-3 z-10 w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer ${
+                        className={`absolute top-3 left-3 z-10 w-5 h-5 rounded-md border flex items-center justify-center transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer ${
                           isSelected
                             ? 'opacity-100 bg-emerald-500 border-emerald-500 text-white shadow-sm'
                             : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-neutral-100 dark:bg-neutral-900/80 hover:border-emerald-500 dark:hover:border-emerald-400 shadow-sm'
@@ -560,7 +560,7 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
                   return (
                     <div
                       key={file._id}
-                      className={`group relative p-3 rounded-xl sm:rounded-2xl border transition-all select-none flex flex-col justify-between ${
+                      className={`group relative p-3 rounded-xl sm:rounded-2xl border transition-[transform,opacity,background-color,border-color] duration-150 ease-out select-none flex flex-col justify-between ${
                         isSelected
                           ? 'bg-emerald-500/10 dark:bg-emerald-500/15 border-emerald-500 dark:border-emerald-500 ring-2 ring-emerald-500/40 shadow-md'
                           : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800/80 hover:border-neutral-300 dark:hover:border-neutral-700 shadow-sm'
@@ -573,7 +573,7 @@ export default function BinView({ onStorageUpdate, searchQuery = '', token: prop
                           e.stopPropagation();
                           handleToggleSelectFile(file._id);
                         }}
-                        className={`absolute top-2.5 left-2.5 z-10 w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer ${
+                        className={`absolute top-2.5 left-2.5 z-10 w-5 h-5 rounded-md border flex items-center justify-center transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer ${
                           isSelected
                             ? 'opacity-100 bg-emerald-500 border-emerald-500 text-white shadow-sm'
                             : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 border-neutral-400 dark:border-neutral-500 bg-neutral-100 dark:bg-neutral-900/80 hover:border-emerald-500 dark:hover:border-emerald-400 shadow-sm'

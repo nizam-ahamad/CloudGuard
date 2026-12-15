@@ -397,7 +397,7 @@ export default function FileGridCard({
       onClick={() => onPreview && onPreview(file)}
       onMouseEnter={() => prefetchAccessUrl && prefetchAccessUrl(file._id, token)}
       onTouchStart={() => prefetchAccessUrl && prefetchAccessUrl(file._id, token)}
-      className={`group relative flex flex-col justify-between p-3 rounded-xl border transition-all duration-150 cursor-pointer select-none ${
+      className={`group relative flex flex-col justify-between p-3 rounded-xl border transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer select-none ${
         isMenuOpen ? 'z-50' : 'z-0'
       } ${
         isSelected
@@ -411,7 +411,7 @@ export default function FileGridCard({
           e.stopPropagation();
           onToggleSelect && onToggleSelect(file._id, e);
         }}
-        className={`absolute top-2.5 left-2.5 z-10 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-all ${
+        className={`absolute top-2.5 left-2.5 z-10 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-[transform,opacity,background-color,border-color] duration-150 ease-out ${
           isSelected
             ? 'opacity-100 bg-emerald-500 border-emerald-500 text-white shadow-sm'
             : isSelectionActive
@@ -431,7 +431,7 @@ export default function FileGridCard({
             e.stopPropagation();
             setActiveMenuId && setActiveMenuId(isMenuOpen ? null : menuKey);
           }}
-          className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-sm border border-white/15 transition-all flex items-center justify-center shrink-0 cursor-pointer opacity-100"
+          className="p-1.5 rounded-lg bg-black/80 hover:bg-black text-white shadow-md backdrop-blur-sm border border-white/15 transition-[transform,opacity,background-color,border-color] duration-150 ease-out flex items-center justify-center shrink-0 cursor-pointer opacity-100"
           title="More options"
           aria-label="More options"
         >
@@ -440,7 +440,7 @@ export default function FileGridCard({
 
         {isMenuOpen && (
           <div
-            className={`absolute w-44 sm:w-48 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] transform transition-all duration-150 ease-out animate-in fade-in zoom-in-95 ${
+            className={`absolute w-44 sm:w-48 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] transform-gpu transition-[transform,opacity] duration-150 ease-out animate-in fade-in zoom-in-95 ${
               isBottomRow ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
             } ${
               isRightColumn

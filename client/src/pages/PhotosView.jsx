@@ -1216,7 +1216,7 @@ export default function PhotosView({ token: propToken }) {
         <div className="space-y-8 pb-24">
           {Object.entries(groupedMedia).map(([dateGroup, items]) => (
             <section key={dateGroup} className="space-y-2.5">
-              <div className="sticky top-0 z-10 py-1.5 bg-zinc-50/90 dark:bg-[#09090b]/90 backdrop-blur-md flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/60 transition-colors">
+              <div className="sticky top-0 z-10 py-1.5 bg-zinc-50/90 dark:bg-[#09090b]/90 backdrop-blur-md flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/60 transition-colors transform-gpu">
                 <h2 className="text-xs sm:text-sm font-semibold text-zinc-700 dark:text-zinc-300 tracking-wide">
                   {dateGroup}
                 </h2>
@@ -1237,7 +1237,7 @@ export default function PhotosView({ token: propToken }) {
                       onClick={() => openPreview(item, globalIndex)}
                       onMouseEnter={() => prefetchFileAccessUrl(item)}
                       onTouchStart={() => prefetchFileAccessUrl(item)}
-                      className={`group relative aspect-square bg-white dark:bg-zinc-900 rounded-lg sm:rounded-xl overflow-hidden border transition-all shadow-sm active:scale-95 touch-manipulation cursor-pointer ${
+                      className={`group relative aspect-square bg-white dark:bg-zinc-900 rounded-lg sm:rounded-xl overflow-hidden border transition-[transform,opacity,background-color,border-color] duration-150 ease-out shadow-sm active:scale-95 touch-manipulation cursor-pointer ${
                         isSelected
                           ? 'ring-2 ring-emerald-500 border-emerald-500 dark:border-emerald-500'
                           : 'border-zinc-200 dark:border-zinc-800/70 hover:border-zinc-400 dark:hover:border-zinc-600'
@@ -1249,7 +1249,7 @@ export default function PhotosView({ token: propToken }) {
                           e.stopPropagation();
                           toggleSelectItem(item._id);
                         }}
-                        className={`absolute top-1.5 left-1.5 sm:top-2 sm:left-2 z-20 w-6 h-6 rounded-md flex items-center justify-center transition-all cursor-pointer ${
+                        className={`absolute top-1.5 left-1.5 sm:top-2 sm:left-2 z-20 w-6 h-6 rounded-md flex items-center justify-center transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer ${
                           isSelected
                             ? 'bg-emerald-500 text-white shadow-md'
                             : 'bg-black/50 hover:bg-black/70 text-transparent hover:text-white/80 border border-white/60 opacity-80 sm:opacity-0 sm:group-hover:opacity-100'
@@ -1313,7 +1313,7 @@ export default function PhotosView({ token: propToken }) {
         <div className="space-y-6 pb-24">
           {Object.entries(groupedMedia).map(([dateGroup, items]) => (
             <section key={dateGroup} className="space-y-2">
-              <div className="sticky top-0 z-10 py-1.5 bg-zinc-50/90 dark:bg-[#09090b]/90 backdrop-blur-md flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/60 transition-colors">
+              <div className="sticky top-0 z-10 py-1.5 bg-zinc-50/90 dark:bg-[#09090b]/90 backdrop-blur-md flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/60 transition-colors transform-gpu">
                 <h2 className="text-xs sm:text-sm font-semibold text-zinc-700 dark:text-zinc-300 tracking-wide">
                   {dateGroup}
                 </h2>
@@ -1471,7 +1471,7 @@ export default function PhotosView({ token: propToken }) {
           onClick={(e) => {
             if (e.target === e.currentTarget) closePreview();
           }}
-          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center animate-enter select-none"
+          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center animate-enter select-none transform-gpu"
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
         >
@@ -1496,7 +1496,7 @@ export default function PhotosView({ token: propToken }) {
                 }}
                 title="Move to Bin"
                 aria-label="Move to Bin"
-                className="p-2 rounded-full bg-neutral-800/80 hover:bg-red-600/80 active:scale-95 text-neutral-200 hover:text-white backdrop-blur-md border border-neutral-700/50 transition-all cursor-pointer shrink-0"
+                className="p-2 rounded-full bg-neutral-800/80 hover:bg-red-600/80 active:scale-95 text-neutral-200 hover:text-white backdrop-blur-md border border-neutral-700/50 transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer shrink-0 transform-gpu"
               >
                 <Trash2 className="w-4 h-4 sm:w-4.5 sm:h-4.5"/>
               </button>
@@ -1508,7 +1508,7 @@ export default function PhotosView({ token: propToken }) {
                 onClick={(e) => handleDownloadMedia(currentPreviewItem, e)}
                 title="Download media"
                 aria-label="Download media"
-                className="p-2 rounded-full bg-neutral-800/80 hover:bg-neutral-700 active:scale-95 disabled:opacity-50 text-neutral-200 hover:text-white backdrop-blur-md border border-neutral-700/50 transition-all cursor-pointer shrink-0"
+                className="p-2 rounded-full bg-neutral-800/80 hover:bg-neutral-700 active:scale-95 disabled:opacity-50 text-neutral-200 hover:text-white backdrop-blur-md border border-neutral-700/50 transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer shrink-0 transform-gpu"
               >
                 <Download className="w-4 h-4 sm:w-4.5 sm:h-4.5"/>
               </button>
@@ -1517,7 +1517,7 @@ export default function PhotosView({ token: propToken }) {
               <button
                 type="button"
                 onClick={closePreview}
-                className="p-2 rounded-full bg-neutral-800/80 hover:bg-neutral-700 active:scale-95 text-neutral-200 hover:text-white backdrop-blur-md border border-neutral-700/50 transition-all cursor-pointer shrink-0"
+                className="p-2 rounded-full bg-neutral-800/80 hover:bg-neutral-700 active:scale-95 text-neutral-200 hover:text-white backdrop-blur-md border border-neutral-700/50 transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer shrink-0 transform-gpu"
                 title="Close preview"
                 aria-label="Close preview"
               >

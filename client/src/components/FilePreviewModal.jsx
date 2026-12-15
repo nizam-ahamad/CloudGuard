@@ -748,7 +748,7 @@ function FilePreviewModalInner({
 
   return (
     <div
-      className="fixed inset-0 z-50 w-screen max-w-full overflow-x-hidden flex items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-xl p-2 sm:p-4 animate-enter select-none"
+      className="fixed inset-0 z-50 w-screen max-w-full overflow-x-hidden flex items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-xl p-2 sm:p-4 animate-enter select-none transform-gpu"
       onClick={handleClose}
     >
       <div
@@ -826,7 +826,7 @@ function FilePreviewModalInner({
                 e.stopPropagation();
                 handlePrev();
               }}
-              className="absolute left-2 sm:left-4 z-30 p-2 sm:p-3 rounded-full bg-black/60 hover:bg-black/80 text-white/90 hover:text-white border border-white/20 shadow-xl transition-all cursor-pointer active:scale-95"
+              className="absolute left-2 sm:left-4 z-30 p-2 sm:p-3 rounded-full bg-black/60 hover:bg-black/80 text-white/90 hover:text-white border border-white/20 shadow-xl transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer active:scale-95 transform-gpu"
               aria-label="Previous file"
               title="Previous (Left Arrow)"
             >
@@ -961,7 +961,7 @@ function FilePreviewModalInner({
                 e.stopPropagation();
                 handleNext();
               }}
-              className="absolute right-2 sm:right-4 z-30 p-2 sm:p-3 rounded-full bg-black/60 hover:bg-black/80 text-white/90 hover:text-white border border-white/20 shadow-xl transition-all cursor-pointer active:scale-95"
+              className="absolute right-2 sm:right-4 z-30 p-2 sm:p-3 rounded-full bg-black/60 hover:bg-black/80 text-white/90 hover:text-white border border-white/20 shadow-xl transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer active:scale-95 transform-gpu"
               aria-label="Next file"
               title="Next (Right Arrow)"
             >

@@ -840,19 +840,19 @@ export default function Pricing() {
   return (
     <div className="min-h-screen bg-[#0a0a0a] text-neutral-300 font-sans selection:bg-cyan-500/30 selection:text-white">
       {/* Top Header */}
-      <header className="w-full border-b border-neutral-200 dark:border-neutral-900 bg-white/95 dark:bg-[#0a0a0a]/95 backdrop-blur-md sticky top-0 z-40">
-        <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex items-center justify-between">
-          <Link to="/" className="inline-flex items-center gap-3 text-neutral-400 hover:text-white transition-colors group">
-            <ArrowLeft size={18} className="transition-transform group-hover:-translate-x-1" />
+      <header className="sticky top-0 z-40 w-full bg-white/95 dark:bg-[#0a0a0a]/95 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-900 pt-[env(safe-area-inset-top)] transform-gpu">
+        <div className="w-full max-w-7xl mx-auto h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3">
+          <Link to="/" className="inline-flex items-center gap-3 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors group shrink-0">
+            <ArrowLeft size={18} className="transition-transform duration-150 ease-out group-hover:-translate-x-1 transform-gpu" />
             <div className="flex items-center gap-2">
               <CloudGuardLogo className="h-7 w-auto flex-shrink-0 text-white fill-current invert dark:invert" />
-              <span className="font-semibold text-white tracking-tight">CloudGuard</span>
+              <span className="font-semibold text-neutral-900 dark:text-white tracking-tight whitespace-nowrap">CloudGuard</span>
             </div>
           </Link>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-4 shrink-0">
             <Link 
               to={ctaLink} 
-              className="text-xs font-mono uppercase tracking-widest text-slate-300 hover:text-white px-4 py-2 border border-[#262626] hover:border-neutral-500 rounded-lg transition-colors"
+              className="text-xs font-mono uppercase tracking-widest text-neutral-700 dark:text-slate-300 hover:text-neutral-900 dark:hover:text-white px-3 sm:px-4 py-2 border border-neutral-300 dark:border-[#262626] hover:border-neutral-500 rounded-lg transition-colors shrink-0 whitespace-nowrap"
             >
               {user ? 'Vault Dashboard' : 'Sign In'}
             </Link>
@@ -861,7 +861,7 @@ export default function Pricing() {
       </header>
 
       {/* Main Container */}
-      <main className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 lg:py-16">
+      <main className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-7 sm:pt-10 pb-12 lg:pb-16">
         {/* Title Section */}
         <div className="text-center max-w-3xl mx-auto mb-12">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-cyan-500/30 bg-cyan-500/10 text-xs font-mono text-cyan-400 mb-4">
@@ -881,7 +881,7 @@ export default function Pricing() {
             <button
               type="button"
               onClick={() => handleCycleChange('monthly')}
-              className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all cursor-pointer ${
+              className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer ${
                 billingCycle === 'monthly'
                   ? 'bg-neutral-800 text-white shadow-sm'
                   : 'text-neutral-400 hover:text-white'
@@ -892,7 +892,7 @@ export default function Pricing() {
             <button
               type="button"
               onClick={() => handleCycleChange('annual')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all cursor-pointer ${
+              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer ${
                 billingCycle === 'annual'
                   ? 'bg-cyan-500 text-black font-semibold shadow-sm shadow-cyan-500/30'
                   : 'text-neutral-400 hover:text-white'
@@ -959,7 +959,7 @@ export default function Pricing() {
             return (
               <div
                 key={plan.id}
-                className={`relative rounded-2xl flex flex-col justify-between p-6 transition-all ${
+                className={`relative rounded-2xl flex flex-col justify-between p-6 transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu ${
                   plan.popular
                     ? 'bg-[#141414] border-2 border-cyan-500/80 shadow-xl shadow-cyan-500/10'
                     : 'bg-[#141414] border border-[#262626] hover:border-neutral-700'
@@ -1014,7 +1014,7 @@ export default function Pricing() {
                         sessionStorage.removeItem('cloudguard_pending_checkout');
                         navigate('/login?mode=signup');
                       }}
-                      className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-center transition-all inline-flex items-center justify-center gap-2 cursor-pointer bg-neutral-800 text-white hover:bg-neutral-700"
+                      className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-center transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu inline-flex items-center justify-center gap-2 cursor-pointer bg-neutral-800 text-white hover:bg-neutral-700"
                     >
                       <span>Start Free Trial</span>
                       <ArrowRight size={14} />
@@ -1026,7 +1026,7 @@ export default function Pricing() {
                       onClick={(e) => e.preventDefault()}
                       className={
                         plan.ctaText === 'Active in Vault'
-                          ? 'w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-center transition-all inline-flex items-center justify-center gap-2 bg-neutral-800 text-white border border-neutral-700 cursor-not-allowed opacity-75 select-none pointer-events-none'
+                          ? 'w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-center transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu inline-flex items-center justify-center gap-2 bg-neutral-800 text-white border border-neutral-700 cursor-not-allowed opacity-75 select-none pointer-events-none'
                           : 'w-full py-2.5 px-4 rounded-xl text-xs font-semibold bg-neutral-900/60 text-neutral-500 border border-neutral-800 cursor-not-allowed flex items-center justify-center gap-1.5 select-none pointer-events-none'
                       }
                     >
@@ -1115,7 +1115,7 @@ export default function Pricing() {
                       type="button"
                       disabled={loadingPlanId === plan.tierId}
                       onClick={() => handleSelectPlan(plan)}
-                      className={`w-full py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                      className={`w-full py-2.5 rounded-xl text-xs font-semibold transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer ${
                         plan.popular
                           ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-md'
                           : 'bg-neutral-800 hover:bg-neutral-700 text-white'
@@ -1203,7 +1203,7 @@ export default function Pricing() {
 
           return (
             <div 
-              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150"
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150 transform-gpu"
               onClick={(e) => {
                 if (e.target === e.currentTarget && !loadingPlanId && !isProcessingPayment) {
                   isSubmittingOrderRef.current = false;
@@ -1347,7 +1347,7 @@ export default function Pricing() {
                     type="button"
                     disabled={Boolean(loadingPlanId || isProcessingPayment)}
                     onClick={() => executeCheckout(orderSummaryPlan.plan)}
-                    className="w-full sm:flex-1 py-2.5 px-4 rounded-xl bg-[#F5F5F4] hover:bg-[#E7E5E4] active:scale-[0.99] text-neutral-950 border border-neutral-300 dark:border-transparent font-semibold text-xs shadow-sm transition-all cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
+                    className="w-full sm:flex-1 py-2.5 px-4 rounded-xl bg-[#F5F5F4] hover:bg-[#E7E5E4] active:scale-[0.985] text-neutral-950 border border-neutral-300 dark:border-transparent font-semibold text-xs shadow-sm transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
                   >
                     {loadingPlanId ? 'Initializing...' : orderSummaryPlan.transitionType === 'SCHEDULED_DOWNGRADE' ? 'Confirm Scheduled Downgrade' : 'Proceed to Secure Checkout'}
                   </button>

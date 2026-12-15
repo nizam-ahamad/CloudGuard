@@ -737,14 +737,18 @@ export default function AuthPage() {
   };
 
   return (
-    <div className="relative min-h-[100dvh] w-full flex items-center justify-center p-4 bg-[#0a0a0c] overflow-hidden select-none">
+    <div className="relative min-h-[100svh] py-8 w-full flex items-center justify-center px-4 bg-[#0a0a0c] overflow-x-clip select-none">
       
-      {/* Subtle Background Grid Pattern */}
+      {/* Subtle Background Grid Pattern & Radial Glow */}
       <div 
-        className="absolute inset-0 bg-[linear-gradient(to_right,#ffffff08_1px,transparent_1px),linear-gradient(to_bottom,#ffffff08_1px,transparent_1px)] bg-[size:40px_40px] pointer-events-none" 
+        className="absolute inset-0 bg-[linear-gradient(to_right,#ffffff08_1px,transparent_1px),linear-gradient(to_bottom,#ffffff08_1px,transparent_1px)] bg-[size:40px_40px] pointer-events-none transform-gpu" 
+      />
+      <div
+        className="absolute inset-0 pointer-events-none transform-gpu"
+        style={{ background: 'radial-gradient(circle at 50% 45%, rgba(255,255,255,0.045) 0%, rgba(10,10,12,0) 68%)' }}
       />
 
-      <div className="relative w-full max-w-sm rounded-2xl bg-neutral-900/80 border border-neutral-800 p-5 sm:p-6 shadow-2xl backdrop-blur-xl flex flex-col my-auto">
+      <div className="relative w-full max-w-sm rounded-2xl bg-neutral-900/80 border border-neutral-800 p-5 sm:p-6 shadow-2xl backdrop-blur-xl flex flex-col my-auto transform-gpu">
         
         {/* Brand Header (Clickable Back to Landing Page) */}
         <Link 
@@ -846,7 +850,7 @@ export default function AuthPage() {
               <button
                 type="submit"
                 disabled={isLoading || !twoFactorCode.trim()}
-                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50"
+                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
               >
                 {isLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -922,7 +926,7 @@ export default function AuthPage() {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50"
+                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
               >
                 {isLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -1003,7 +1007,7 @@ export default function AuthPage() {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50"
+                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
               >
                 {isLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -1073,7 +1077,7 @@ export default function AuthPage() {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50"
+                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
               >
                 {isLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -1268,7 +1272,7 @@ export default function AuthPage() {
               <button
                 type="submit"
                 disabled={isLoading || (isSignUp && !consentAgreed)}
-                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.99] transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -1301,7 +1305,7 @@ export default function AuthPage() {
 
       {/* Google OAuth 18+ & DPDP Consent Modal */}
       {pendingGoogleAuth && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200 transform-gpu">
           <div className="bg-white dark:bg-[#1e1f20] border border-neutral-200 dark:border-zinc-800 text-neutral-900 dark:text-zinc-100 rounded-2xl p-5 sm:p-6 max-w-md w-full mx-4 shadow-2xl space-y-4">
             <div>
               <h3 className="text-base sm:text-lg font-bold text-neutral-900 dark:text-white">
@@ -1361,7 +1365,7 @@ export default function AuthPage() {
                 type="button"
                 onClick={handleConfirmGoogleConsent}
                 disabled={!googleConsentChecked || isGoogleSubmitting}
-                className="px-4 py-2 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+                className="px-4 py-2 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
               >
                 {isGoogleSubmitting ? (
                   <>

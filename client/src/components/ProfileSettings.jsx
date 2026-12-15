@@ -1917,7 +1917,7 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
                 type="button"
                 disabled={isDeletingAccount}
                 onClick={handleConfirmAccountDeletion}
-                className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs sm:text-sm font-semibold shadow-lg shadow-red-600/25 transition-all cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
+                className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs sm:text-sm font-semibold shadow-lg shadow-red-600/25 transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
               >
                 {isDeletingAccount ? (
                   <>
@@ -1938,9 +1938,9 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
 
       {/* Cancel Subscription Confirmation Modal */}
       {showCancelModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150 transform-gpu">
           <div 
-            className="relative w-full max-w-md rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-6 shadow-2xl transition-all"
+            className="relative w-full max-w-md rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] p-6 shadow-2xl transition-[transform,opacity,background-color,border-color] duration-150 ease-out"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -1999,7 +1999,7 @@ export default function ProfileSettings({ user, setUser, addToast, onClose }) {
                 type="button"
                 disabled={isCancellingSub}
                 onClick={handleConfirmCancel}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-500 text-white shadow-md shadow-red-600/20 transition-all cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-red-600 hover:bg-red-500 text-white shadow-md shadow-red-600/20 transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
               >
                 {isCancellingSub ? 'Cancelling...' : 'Yes, Cancel Plan'}
               </button>

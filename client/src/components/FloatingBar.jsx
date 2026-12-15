@@ -15,7 +15,7 @@ export default function CentralizedFloatingBar({
   if (selectedCount <= 0) return null;
 
   return (
-    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 sm:gap-3 px-3.5 sm:px-4 py-2 rounded-full bg-white/95 text-neutral-900 border border-neutral-200 shadow-xl dark:bg-neutral-900/95 dark:border-neutral-700/60 dark:text-white dark:shadow-2xl backdrop-blur-md select-none max-w-[95vw] whitespace-nowrap animate-enter">
+    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 sm:gap-3 px-3.5 sm:px-4 py-2 rounded-full bg-white/95 text-neutral-900 border border-neutral-200 shadow-xl dark:bg-neutral-900/95 dark:border-neutral-700/60 dark:text-white dark:shadow-2xl backdrop-blur-md select-none max-w-[95vw] whitespace-nowrap animate-enter transform-gpu">
       {/* 1. Counter */}
       <span className="text-xs text-neutral-600 dark:text-neutral-300 font-medium pl-1 whitespace-nowrap">
         {selectedCount} <span className="hidden sm:inline">selected</span>
@@ -77,7 +77,7 @@ export default function CentralizedFloatingBar({
         <button
           type="button"
           onClick={onDelete}
-          className="bg-red-600 hover:bg-red-500 text-white font-medium px-3.5 py-1.5 rounded-lg shadow-sm flex items-center gap-1.5 text-xs transition-all cursor-pointer whitespace-nowrap"
+          className="bg-red-600 hover:bg-red-500 text-white font-medium px-3.5 py-1.5 rounded-lg shadow-sm flex items-center gap-1.5 text-xs transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer whitespace-nowrap"
           title="Delete"
         >
           <Trash2 className="w-3.5 h-3.5" />

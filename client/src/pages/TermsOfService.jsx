@@ -35,18 +35,18 @@ export default function TermsOfService() {
   return (
     <div className="min-h-screen bg-black text-neutral-300 font-sans selection:bg-neutral-800 selection:text-white">
       {/* Top Header / Breadcrumb */}
-      <header className="w-full border-b border-neutral-900 bg-black/60 backdrop-blur-md sticky top-0 z-50">
-        <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex items-center justify-between">
-          <Link to="/" className="inline-flex items-center gap-3 text-neutral-400 hover:text-white transition-colors group">
-            <ArrowLeft size={18} className="transition-transform group-hover:-translate-x-1" />
+      <header className="sticky top-0 z-40 w-full bg-white/95 dark:bg-[#0a0a0a]/95 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-900 pt-[env(safe-area-inset-top)] transform-gpu">
+        <div className="w-full max-w-7xl mx-auto h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3">
+          <Link to="/" className="inline-flex items-center gap-3 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors group shrink-0">
+            <ArrowLeft size={18} className="transition-transform duration-150 ease-out group-hover:-translate-x-1 transform-gpu" />
             <div className="flex items-center gap-2">
               <CloudGuardLogo className="h-7 w-auto flex-shrink-0 text-white fill-current invert dark:invert" />
-              <span className="font-semibold text-white tracking-tight">CloudGuard</span>
+              <span className="font-semibold text-neutral-900 dark:text-white tracking-tight whitespace-nowrap">CloudGuard</span>
             </div>
           </Link>
           <Link 
             to="/privacy" 
-            className="text-xs font-mono text-neutral-400 hover:text-white transition-colors border border-neutral-800 px-3 py-1.5 rounded hover:border-neutral-700 flex items-center gap-1.5"
+            className="text-xs font-mono text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors border border-neutral-300 dark:border-neutral-800 px-3 py-1.5 rounded hover:border-neutral-400 dark:hover:border-neutral-700 flex items-center gap-1.5 shrink-0 whitespace-nowrap"
           >
             <span>Privacy Policy</span>
             <span>&rarr;</span>
@@ -55,7 +55,7 @@ export default function TermsOfService() {
       </header>
 
       {/* Main Container */}
-      <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12">
+      <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-7 sm:pt-10 pb-8 lg:pb-12">
         {/* Document Header */}
         <div className="mb-10 lg:mb-12 border-b border-neutral-900 pb-8">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-neutral-800 bg-neutral-900/60 text-xs md:text-sm font-mono text-neutral-400 mb-4">
@@ -73,7 +73,7 @@ export default function TermsOfService() {
         {/* Two-Column Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
           {/* Left Column: Sticky Sidebar (Desktop Only) */}
-          <aside className="hidden lg:block lg:col-span-4 lg:sticky lg:top-20 lg:self-start space-y-3">
+          <aside className="hidden lg:block lg:col-span-4 lg:sticky lg:top-20 lg:self-start space-y-3 transform-gpu">
             {/* Quick Navigation (Table of Contents) */}
             <div className="bg-neutral-900/40 border border-neutral-800/80 rounded-2xl p-4 backdrop-blur-sm">
               <div className="flex items-center gap-2.5 text-white font-semibold text-sm mb-3 pb-2.5 border-b border-neutral-800/80">
@@ -86,7 +86,7 @@ export default function TermsOfService() {
                     key={item.id}
                     href={`#${item.id}`}
                     onClick={(e) => scrollToSection(e, item.id)}
-                    className="text-xs sm:text-sm text-neutral-400 hover:text-white hover:translate-x-1 transition-all py-1.5 flex items-center justify-between group rounded-lg px-2 hover:bg-neutral-800/40"
+                    className="text-xs sm:text-sm text-neutral-400 hover:text-white hover:translate-x-1 transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu py-1.5 flex items-center justify-between group rounded-lg px-2 hover:bg-neutral-800/40"
                   >
                     <span className="flex items-center gap-2">
                       <span className="font-mono text-xs text-neutral-500 group-hover:text-neutral-400">{item.num}</span>
@@ -101,7 +101,7 @@ export default function TermsOfService() {
             {/* Companion Legal Page Link */}
             <Link
               to="/privacy"
-              className="flex items-center justify-between px-4 py-2.5 rounded-xl bg-neutral-900/40 hover:bg-neutral-800/60 border border-neutral-800/80 hover:border-neutral-700 text-xs sm:text-sm text-neutral-400 hover:text-white transition-all group backdrop-blur-sm"
+              className="flex items-center justify-between px-4 py-2.5 rounded-xl bg-neutral-900/40 hover:bg-neutral-800/60 border border-neutral-800/80 hover:border-neutral-700 text-xs sm:text-sm text-neutral-400 hover:text-white transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu group backdrop-blur-sm"
             >
               <span>View Privacy Policy</span>
               <span className="text-neutral-500 group-hover:text-neutral-300 transition-transform group-hover:translate-x-1">&rarr;</span>
@@ -110,7 +110,7 @@ export default function TermsOfService() {
             {/* Action Button */}
             <Link
               to="/"
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-neutral-900/80 hover:bg-neutral-800 text-neutral-300 hover:text-white border border-neutral-800 hover:border-neutral-700 font-medium text-xs sm:text-sm transition-all group"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-neutral-900/80 hover:bg-neutral-800 text-neutral-300 hover:text-white border border-neutral-800 hover:border-neutral-700 font-medium text-xs sm:text-sm transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu group"
             >
               <ArrowLeft size={16} className="transition-transform group-hover:-translate-x-1" />
               <span>Return to CloudGuard Vault</span>
@@ -167,7 +167,7 @@ export default function TermsOfService() {
             </section>
 
             {/* Section 4 */}
-            <section id="section-4" className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
+            <section id="section-4" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 240px' }} className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
               <div className="flex items-center gap-3">
                 <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-md bg-neutral-800 text-neutral-300 border border-neutral-700">
                   04
@@ -186,7 +186,7 @@ export default function TermsOfService() {
             </section>
 
             {/* Section 5 */}
-            <section id="section-5" className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
+            <section id="section-5" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 240px' }} className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
               <div className="flex items-center gap-3">
                 <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-md bg-neutral-800 text-neutral-300 border border-neutral-700">
                   05
@@ -204,7 +204,7 @@ export default function TermsOfService() {
             </section>
 
             {/* Section 6 */}
-            <section id="section-6" className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
+            <section id="section-6" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 280px' }} className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
               <div className="flex items-center gap-3">
                 <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-md bg-neutral-800 text-neutral-300 border border-neutral-700">
                   06
@@ -236,7 +236,7 @@ export default function TermsOfService() {
             </section>
 
             {/* Section 7 */}
-            <section id="section-7" className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
+            <section id="section-7" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 280px' }} className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
               <div className="flex items-center gap-3">
                 <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-md bg-neutral-800 text-neutral-300 border border-neutral-700">
                   07
@@ -260,7 +260,7 @@ export default function TermsOfService() {
             </section>
 
             {/* Section 8 */}
-            <section id="section-8" className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
+            <section id="section-8" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 280px' }} className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
               <div className="flex items-center gap-3">
                 <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-md bg-neutral-800 text-neutral-300 border border-neutral-700">
                   08
@@ -284,7 +284,7 @@ export default function TermsOfService() {
             </section>
 
             {/* Section 9 */}
-            <section id="section-9" className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
+            <section id="section-9" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 240px' }} className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
               <div className="flex items-center gap-3">
                 <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-md bg-neutral-800 text-neutral-300 border border-neutral-700">
                   09
@@ -300,7 +300,7 @@ export default function TermsOfService() {
             </section>
 
             {/* Section 10 */}
-            <section id="section-10" className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
+            <section id="section-10" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 180px' }} className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
               <div className="flex items-center gap-3">
                 <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-md bg-neutral-800 text-neutral-300 border border-neutral-700">
                   10
@@ -313,7 +313,7 @@ export default function TermsOfService() {
             </section>
 
             {/* Section 11 */}
-            <section id="section-11" className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
+            <section id="section-11" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 220px' }} className="scroll-mt-24 bg-neutral-900/30 border border-neutral-800/80 rounded-2xl p-6 lg:p-8 backdrop-blur-sm hover:border-neutral-700/80 transition-colors space-y-4">
               <div className="flex items-center gap-3">
                 <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-md bg-neutral-800 text-neutral-300 border border-neutral-700">
                   11
