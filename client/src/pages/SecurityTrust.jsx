@@ -27,7 +27,7 @@ export default function SecurityTrust() {
   return (
     <div className="min-h-screen flex flex-col bg-neutral-50 dark:bg-[#0a0a0a] text-neutral-700 dark:text-neutral-300 font-sans selection:bg-emerald-500/30 selection:text-neutral-900 dark:selection:text-white">
       {/* Top Header */}
-      <header className="sticky top-0 z-50 w-full bg-white dark:bg-[#0a0a0a] border-b border-neutral-200 dark:border-neutral-800/90 transform-gpu">
+      <header className="sticky top-0 z-40 w-full bg-white dark:bg-[#0a0a0a] border-b border-neutral-200 dark:border-neutral-800/90 transform-gpu">
         <div className="w-full max-w-5xl mx-auto h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3">
           <Link
             to="/"
@@ -51,7 +51,7 @@ export default function SecurityTrust() {
       </header>
 
       {/* Main Content */}
-      <main className="w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12 pb-12 lg:pb-16 flex-1">
+      <main className="w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-7 sm:pt-10 pb-12 lg:pb-16 flex-1">
         {/* Hero / Overview */}
         <section className="mb-10 pb-8 border-b border-neutral-200 dark:border-[#262626]">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-xs font-mono text-emerald-700 dark:text-emerald-400 mb-4">

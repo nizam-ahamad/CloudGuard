@@ -104,7 +104,7 @@ export default function LandingPage() {
       </div>
 
       {/* Top Navigation Bar */}
-      <nav className="sticky top-0 z-50 w-full bg-white dark:bg-[#0a0a0a] border-b border-neutral-200 dark:border-neutral-800/90 transform-gpu">
+      <nav className="sticky top-0 z-40 w-full bg-white dark:bg-[#0a0a0a] border-b border-neutral-200 dark:border-neutral-800/90 transform-gpu">
         <div className="w-full max-w-[1400px] mx-auto h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 sm:gap-2.5 cursor-pointer select-none shrink-0">
             <CloudGuardLogo className="w-10 h-10 sm:w-12 sm:h-12 shrink-0 transition-transform duration-150 ease-out active:scale-95 transform-gpu" />
@@ -124,7 +124,7 @@ export default function LandingPage() {
       </nav>
 
       {/* Render-Style Split Layout Hero */}
-      <section className="flex flex-col lg:flex-row items-center lg:items-start justify-between pt-8 sm:pt-12 pb-22 px-6 sm:px-8 relative z-10 w-full max-w-[1400px] mx-auto gap-12 sm:gap-16">
+      <section className="flex flex-col lg:flex-row items-center lg:items-start justify-between pt-7 sm:pt-10 pb-22 px-6 sm:px-8 relative z-10 w-full max-w-[1400px] mx-auto gap-12 sm:gap-16">
         
         {/* Left Side: Hero Text */}
         <div className="w-full flex-1 text-left lg:pt-4">
