@@ -840,7 +840,7 @@ export default function Pricing() {
   return (
     <div className="min-h-screen bg-[#0a0a0a] text-neutral-300 font-sans selection:bg-cyan-500/30 selection:text-white">
       {/* Top Header */}
-      <header className="w-full border-b border-[#262626] bg-[#0a0a0a]/80 backdrop-blur-md sticky top-0 z-50">
+      <header className="w-full border-b border-neutral-200 dark:border-neutral-900 bg-white/95 dark:bg-[#0a0a0a]/95 backdrop-blur-md sticky top-0 z-40">
         <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex items-center justify-between">
           <Link to="/" className="inline-flex items-center gap-3 text-neutral-400 hover:text-white transition-colors group">
             <ArrowLeft size={18} className="transition-transform group-hover:-translate-x-1" />
