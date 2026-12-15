@@ -251,9 +251,9 @@ window.__CG_NATIVE_APP__ = true;
         hdrStyle.id = 'cg-pinned-header-guard';
         hdrStyle.textContent = [
           'html, body { overflow-x: clip !important; transform: none !important; }',
-          '#root > div > header { position: fixed !important; top: 0 !important; right: 0 !important; z-index: 30 !important; visibility: visible !important; opacity: 1 !important; transform: none !important; }',
-          '@media (max-width: 767px) { #root > div > header { left: 0 !important; right: 0 !important; width: 100% !important; } }',
-          'header.sticky.top-0 { position: sticky !important; top: 0 !important; visibility: visible !important; opacity: 1 !important; }'
+          'header.fixed.top-0 { position: fixed !important; top: 0 !important; right: 0 !important; z-index: 30 !important; visibility: visible !important; opacity: 1 !important; transform: none !important; }',
+          '@media (max-width: 767px) { header.fixed.top-0 { left: 0 !important; right: 0 !important; width: 100% !important; } }',
+          'header.sticky.top-0, nav.sticky.top-0 { position: sticky !important; top: 0 !important; z-index: 50 !important; visibility: visible !important; opacity: 1 !important; }'
         ].join('\n');
         targetHead.appendChild(hdrStyle);
       }
