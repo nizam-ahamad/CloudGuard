@@ -15,6 +15,7 @@ import {
   X,
   Loader2,
   Trash2,
+  ChevronsUpDown,
 } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
 import { useDownload } from '../context/DownloadContext';
@@ -207,6 +208,32 @@ const getDateHeader = (dateString) => {
     month: 'short',
     day: 'numeric',
     year: itemDate.getFullYear() !== today.getFullYear() ? 'numeric' : undefined,
+  });
+};
+
+const getMonthYearLabel = (dateString) => {
+  if (!dateString) return 'Earlier';
+  const itemDate = new Date(dateString);
+  if (isNaN(itemDate.getTime())) return 'Earlier';
+  return itemDate.toLocaleDateString(undefined, {
+    month: 'short',
+    year: 'numeric',
+  });
+};
+
+const getShortTickLabel = (dateString) => {
+  if (!dateString) return '';
+  const itemDate = new Date(dateString);
+  if (isNaN(itemDate.getTime())) return '';
+  const currentYear = new Date().getFullYear();
+  if (itemDate.getFullYear() !== currentYear) {
+    return itemDate.toLocaleDateString(undefined, {
+      month: 'short',
+      year: '2-digit',
+    });
+  }
+  return itemDate.toLocaleDateString(undefined, {
+    month: 'short',
   });
 };
 
@@ -434,6 +461,32 @@ export default function PhotosView({ token: propToken }) {
   const urlCacheRef = useRef(new Map()); // fileId -> accessUrl
   const activeLoadIdRef = useRef(null);
 
+  // Google Photos 3-state fast scrubber refs & minimal UI state
+  const gridContainerRef = useRef(null);
+  const trackRef = useRef(null);
+  const thumbWrapRef = useRef(null);
+  const sectionRefsMap = useRef(new Map());
+  const sectionGeometryRef = useRef([]);
+  const isScrubbingRef = useRef(false);
+  const isScrollingVisibleRef = useRef(false);
+  const rafRef = useRef(0);
+  const scrubRafRef = useRef(0);
+  const pendingScrubClientYRef = useRef(null);
+  const inactivityTimerRef = useRef(null);
+  const lastDateLabelRef = useRef('');
+  const lastMonthYearRef = useRef('');
+  const scrubThumbYRef = useRef(0);
+
+  const [isScrollingVisible, setIsScrollingVisible] = useState(false);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [canScrub, setCanScrub] = useState(false);
+  const [activeDateLabel, setActiveDateLabel] = useState('');
+  const [activeMonthYear, setActiveMonthYear] = useState('');
+  const [scrubTicks, setScrubTicks] = useState([]);
+  const [activeThumbY, setActiveThumbY] = useState(0);
+
+  const SCRUB_THUMB_HEIGHT = 44;
+
   // Native CloudGuard Pill Toast (Theme-Aware & Responsive)
   const showPillToast = useCallback(({ message, actionText = null, onAction = null, duration = 6000 }) => {
     if (!toast?.custom) {
@@ -445,7 +498,7 @@ export default function PhotosView({ token: propToken }) {
         <div
           className={`${
             t.visible ? 'animate-in fade-in slide-in-from-bottom-3 duration-200' : 'animate-out fade-out slide-out-to-bottom-2 duration-150'
-          } pointer-events-auto flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl shadow-xl border backdrop-blur-md transition-all select-none
+          } pointer-events-auto flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl shadow-xl border backdrop-blur-md transition-[transform,opacity] duration-150 ease-out select-none
           w-full max-w-[calc(100vw-2rem)] sm:max-w-md mx-auto
           bg-white/95 text-neutral-900 border-neutral-200/90 shadow-neutral-900/10
           dark:bg-neutral-900/95 dark:text-neutral-100 dark:border-neutral-800/90 dark:shadow-black/50`}
@@ -472,7 +525,7 @@ export default function PhotosView({ token: propToken }) {
                     else if (toast.dismiss) toast.dismiss(t.id);
                     onAction();
                   }}
-                  className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 active:bg-emerald-500/25 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 hover:border-emerald-500/30 transition-all cursor-pointer whitespace-nowrap focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 active:bg-emerald-500/25 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 hover:border-emerald-500/30 transition-[transform,opacity] duration-150 ease-out cursor-pointer whitespace-nowrap focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 >
                   {actionText}
                 </button>
@@ -562,6 +615,305 @@ export default function PhotosView({ token: propToken }) {
     });
     return groups;
   }, [mediaList]);
+
+  const registerSectionRef = useCallback((dateGroup, el) => {
+    if (el) {
+      sectionRefsMap.current.set(dateGroup, el);
+    } else {
+      sectionRefsMap.current.delete(dateGroup);
+    }
+  }, []);
+
+  const recomputeSectionGeometry = useCallback(() => {
+    const scrollEl = document.scrollingElement || document.documentElement;
+    const scrollY = window.scrollY || scrollEl.scrollTop || 0;
+    const maxScroll = Math.max(0, scrollEl.scrollHeight - window.innerHeight);
+    const hasScrollRoom = maxScroll > 140 && mediaList.length > 0;
+    setCanScrub((prev) => (prev === hasScrollRoom ? prev : hasScrollRoom));
+
+    const entries = Object.entries(groupedMedia);
+    const measured = [];
+    for (let i = 0; i < entries.length; i++) {
+      const [dateGroup, items] = entries[i];
+      const el = sectionRefsMap.current.get(dateGroup);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      const firstDate = items[0]?.createdAt || items[0]?.uploadedAt;
+      measured.push({
+        dateGroup,
+        monthYear: getMonthYearLabel(firstDate),
+        shortTick: getShortTickLabel(firstDate),
+        docTop: Math.max(0, rect.top + scrollY),
+      });
+    }
+    measured.sort((a, b) => a.docTop - b.docTop);
+    sectionGeometryRef.current = measured;
+
+    if (!hasScrollRoom || !trackRef.current || measured.length === 0) {
+      setScrubTicks((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
+    const trackHeight = trackRef.current.clientHeight || Math.max(240, window.innerHeight - 104);
+    const maxTrackY = Math.max(0, trackHeight - SCRUB_THUMB_HEIGHT);
+    const seenMonthYear = new Set();
+    const dedupedTicks = [];
+    let lastTickTop = -999;
+
+    for (let i = 0; i < measured.length; i++) {
+      const sec = measured[i];
+      if (!sec.shortTick || seenMonthYear.has(sec.monthYear)) continue;
+      seenMonthYear.add(sec.monthYear);
+      const frac = maxScroll > 0 ? Math.max(0, Math.min(1, (sec.docTop - 80) / maxScroll)) : 0;
+      const centerTop = Math.max(8, Math.min(trackHeight - 20, frac * maxTrackY + SCRUB_THUMB_HEIGHT / 2 - 10));
+      if (centerTop - lastTickTop < 28) continue;
+      lastTickTop = centerTop;
+      dedupedTicks.push({
+        key: sec.monthYear,
+        label: sec.shortTick,
+        top: centerTop,
+      });
+    }
+    setScrubTicks(dedupedTicks);
+  }, [groupedMedia, mediaList.length]);
+
+  const resolveSectionAtScroll = useCallback((targetScrollY) => {
+    const sections = sectionGeometryRef.current;
+    if (!sections || sections.length === 0) {
+      return { dateGroup: '', monthYear: '' };
+    }
+    const probeY = targetScrollY + 120;
+    let active = sections[0];
+    for (let i = 0; i < sections.length; i++) {
+      if (sections[i].docTop <= probeY) {
+        active = sections[i];
+      } else {
+        break;
+      }
+    }
+    return {
+      dateGroup: active.dateGroup || '',
+      monthYear: active.monthYear || active.dateGroup || '',
+    };
+  }, []);
+
+  const scheduleIdleFadeOut = useCallback(() => {
+    if (inactivityTimerRef.current) {
+      clearTimeout(inactivityTimerRef.current);
+    }
+    inactivityTimerRef.current = setTimeout(() => {
+      inactivityTimerRef.current = null;
+      if (!isScrubbingRef.current) {
+        isScrollingVisibleRef.current = false;
+        setIsScrollingVisible(false);
+      }
+    }, 1200);
+  }, []);
+
+  useEffect(() => {
+    if (loading || mediaList.length === 0) {
+      sectionGeometryRef.current = [];
+      setCanScrub(false);
+      setScrubTicks([]);
+      return;
+    }
+    const rafId = requestAnimationFrame(() => {
+      recomputeSectionGeometry();
+    });
+    const gridEl = gridContainerRef.current;
+    let ro = null;
+    let roTimer = null;
+    if (typeof ResizeObserver === 'function' && gridEl) {
+      ro = new ResizeObserver(() => {
+        if (roTimer) clearTimeout(roTimer);
+        roTimer = setTimeout(recomputeSectionGeometry, 120);
+      });
+      ro.observe(gridEl);
+    }
+    const onResize = () => recomputeSectionGeometry();
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (roTimer) clearTimeout(roTimer);
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', onResize);
+    };
+  }, [loading, mediaList.length, gridSize, viewMode, recomputeSectionGeometry]);
+
+  useEffect(() => {
+    const handleScroll = () => {
+      if (isScrubbingRef.current || previewIndex !== null || loading || mediaList.length === 0) {
+        return;
+      }
+      if (rafRef.current) return;
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = 0;
+        if (isScrubbingRef.current) return;
+        const scrollEl = document.scrollingElement || document.documentElement;
+        const scrollY = window.scrollY || scrollEl.scrollTop || 0;
+        const maxScroll = Math.max(0, scrollEl.scrollHeight - window.innerHeight);
+        if (maxScroll <= 140) return;
+
+        const progress = Math.max(0, Math.min(1, scrollY / maxScroll));
+        const trackHeight = trackRef.current?.clientHeight || Math.max(240, window.innerHeight - 104);
+        const maxTrackY = Math.max(0, trackHeight - SCRUB_THUMB_HEIGHT);
+        const thumbY = progress * maxTrackY;
+        scrubThumbYRef.current = thumbY;
+
+        if (thumbWrapRef.current) {
+          thumbWrapRef.current.style.transform = `translate3d(0, ${thumbY}px, 0)`;
+        }
+
+        const resolved = resolveSectionAtScroll(scrollY);
+        if (resolved.dateGroup && resolved.dateGroup !== lastDateLabelRef.current) {
+          lastDateLabelRef.current = resolved.dateGroup;
+          setActiveDateLabel(resolved.dateGroup);
+        }
+        if (resolved.monthYear && resolved.monthYear !== lastMonthYearRef.current) {
+          lastMonthYearRef.current = resolved.monthYear;
+          setActiveMonthYear(resolved.monthYear);
+        }
+        if (!isScrollingVisibleRef.current) {
+          isScrollingVisibleRef.current = true;
+          setIsScrollingVisible(true);
+        }
+        scheduleIdleFadeOut();
+      });
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      if (scrubRafRef.current) {
+        cancelAnimationFrame(scrubRafRef.current);
+        scrubRafRef.current = 0;
+      }
+      if (inactivityTimerRef.current) {
+        clearTimeout(inactivityTimerRef.current);
+        inactivityTimerRef.current = null;
+      }
+    };
+  }, [loading, mediaList.length, previewIndex, resolveSectionAtScroll, scheduleIdleFadeOut]);
+
+  const applyScrubAtClientY = useCallback((clientY) => {
+    const trackEl = trackRef.current;
+    if (!trackEl) return;
+    const rect = trackEl.getBoundingClientRect();
+    const trackHeight = rect.height || Math.max(240, window.innerHeight - 104);
+    const maxTrackY = Math.max(1, trackHeight - SCRUB_THUMB_HEIGHT);
+    const clampedY = Math.max(0, Math.min(maxTrackY, clientY - rect.top - SCRUB_THUMB_HEIGHT / 2));
+    scrubThumbYRef.current = clampedY;
+
+    if (thumbWrapRef.current) {
+      thumbWrapRef.current.style.transform = `translate3d(0, ${clampedY}px, 0)`;
+    }
+    setActiveThumbY(clampedY);
+
+    const progress = clampedY / maxTrackY;
+    const scrollEl = document.scrollingElement || document.documentElement;
+    const maxScroll = Math.max(0, scrollEl.scrollHeight - window.innerHeight);
+    const targetScrollTop = progress * maxScroll;
+
+    const resolved = resolveSectionAtScroll(targetScrollTop);
+    if (resolved.dateGroup && resolved.dateGroup !== lastDateLabelRef.current) {
+      lastDateLabelRef.current = resolved.dateGroup;
+      setActiveDateLabel(resolved.dateGroup);
+    }
+    if (resolved.monthYear && resolved.monthYear !== lastMonthYearRef.current) {
+      lastMonthYearRef.current = resolved.monthYear;
+      setActiveMonthYear(resolved.monthYear);
+    }
+
+    pendingScrubClientYRef.current = targetScrollTop;
+    if (!scrubRafRef.current) {
+      scrubRafRef.current = requestAnimationFrame(() => {
+        scrubRafRef.current = 0;
+        const target = pendingScrubClientYRef.current;
+        if (target === null) return;
+        if (typeof window.scrollTo === 'function') {
+          window.scrollTo({ top: target, behavior: 'instant' });
+        } else {
+          scrollEl.scrollTop = target;
+        }
+      });
+    }
+  }, [resolveSectionAtScroll]);
+
+  const handleScrubStart = useCallback((e) => {
+    if (!canScrub || (!isScrollingVisibleRef.current && !isScrubbingRef.current)) return;
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
+
+    if (inactivityTimerRef.current) {
+      clearTimeout(inactivityTimerRef.current);
+      inactivityTimerRef.current = null;
+    }
+    recomputeSectionGeometry();
+    isScrubbingRef.current = true;
+    isScrollingVisibleRef.current = true;
+    setIsScrubbing(true);
+    setIsScrollingVisible(true);
+
+    const isTouchStart = e.type === 'touchstart';
+    const startClientY = typeof e.clientY === 'number'
+      ? e.clientY
+      : (e.touches && e.touches[0] ? e.touches[0].clientY : 0);
+    applyScrubAtClientY(startClientY);
+
+    const onMove = (moveEvent) => {
+      if (!isScrubbingRef.current) return;
+      if (moveEvent.cancelable) moveEvent.preventDefault();
+      const y = typeof moveEvent.clientY === 'number'
+        ? moveEvent.clientY
+        : (moveEvent.touches && moveEvent.touches[0] ? moveEvent.touches[0].clientY : null);
+      if (typeof y === 'number') {
+        applyScrubAtClientY(y);
+      }
+    };
+
+    const endScrub = () => {
+      if (isTouchStart) {
+        window.removeEventListener('touchmove', onMove);
+        window.removeEventListener('touchend', endScrub);
+        window.removeEventListener('touchcancel', endScrub);
+      } else {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', endScrub);
+        window.removeEventListener('pointercancel', endScrub);
+      }
+      if (scrubRafRef.current) {
+        cancelAnimationFrame(scrubRafRef.current);
+        scrubRafRef.current = 0;
+        if (pendingScrubClientYRef.current !== null) {
+          const scrollEl = document.scrollingElement || document.documentElement;
+          const target = pendingScrubClientYRef.current;
+          if (typeof window.scrollTo === 'function') {
+            window.scrollTo({ top: target, behavior: 'instant' });
+          } else {
+            scrollEl.scrollTop = target;
+          }
+        }
+      }
+      pendingScrubClientYRef.current = null;
+      isScrubbingRef.current = false;
+      setIsScrubbing(false);
+      scheduleIdleFadeOut();
+    };
+
+    if (isTouchStart) {
+      window.addEventListener('touchmove', onMove, { passive: false });
+      window.addEventListener('touchend', endScrub);
+      window.addEventListener('touchcancel', endScrub);
+    } else {
+      window.addEventListener('pointermove', onMove, { passive: false });
+      window.addEventListener('pointerup', endScrub);
+      window.addEventListener('pointercancel', endScrub);
+    }
+  }, [applyScrubAtClientY, canScrub, recomputeSectionGeometry, scheduleIdleFadeOut]);
 
   // Responsive grid classes
   const gridColumnClass = useMemo(() => {
@@ -1001,7 +1353,7 @@ export default function PhotosView({ token: propToken }) {
           <div
             className={`${
               t.visible ? 'animate-in fade-in slide-in-from-bottom-3 duration-200' : 'animate-out fade-out slide-out-to-bottom-2 duration-150'
-            } pointer-events-auto flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl shadow-xl border backdrop-blur-md transition-all select-none
+            } pointer-events-auto flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl shadow-xl border backdrop-blur-md transition-[transform,opacity] duration-150 ease-out select-none
             w-full max-w-[calc(100vw-2rem)] sm:max-w-md mx-auto
             bg-white/95 text-neutral-900 border-neutral-200/90 shadow-neutral-900/10
             dark:bg-neutral-900/95 dark:text-neutral-100 dark:border-neutral-800/90 dark:shadow-black/50`}
@@ -1031,7 +1383,7 @@ export default function PhotosView({ token: propToken }) {
                   else if (toast.dismiss) toast.dismiss(t.id);
                   handleUndoDelete(itemsToRestore);
                 }}
-                className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 active:bg-emerald-500/25 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 hover:border-emerald-500/30 transition-all cursor-pointer whitespace-nowrap focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 active:bg-emerald-500/25 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 hover:border-emerald-500/30 transition-[transform,opacity] duration-150 ease-out cursor-pointer whitespace-nowrap focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
               >
                 Undo
               </button>
@@ -1213,9 +1565,14 @@ export default function PhotosView({ token: propToken }) {
         </div>
       ) : viewMode === 'grid' ? (
         /* GRID VIEW (Date-Grouped) */
-        <div className="space-y-8 pb-24">
+        <div ref={gridContainerRef} className="space-y-8 pb-24">
           {Object.entries(groupedMedia).map(([dateGroup, items]) => (
-            <section key={dateGroup} className="space-y-2.5">
+            <section
+              key={dateGroup}
+              ref={(el) => registerSectionRef(dateGroup, el)}
+              data-date-group={dateGroup}
+              className="space-y-2.5"
+            >
               <div className="sticky top-0 z-10 py-1.5 bg-zinc-50/90 dark:bg-[#09090b]/90 backdrop-blur-md flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/60 transition-colors transform-gpu">
                 <h2 className="text-xs sm:text-sm font-semibold text-zinc-700 dark:text-zinc-300 tracking-wide">
                   {dateGroup}
@@ -1237,7 +1594,7 @@ export default function PhotosView({ token: propToken }) {
                       onClick={() => openPreview(item, globalIndex)}
                       onMouseEnter={() => prefetchFileAccessUrl(item)}
                       onTouchStart={() => prefetchFileAccessUrl(item)}
-                      className={`group relative aspect-square bg-white dark:bg-zinc-900 rounded-lg sm:rounded-xl overflow-hidden border transition-[transform,opacity,background-color,border-color] duration-150 ease-out shadow-sm active:scale-95 touch-manipulation cursor-pointer ${
+                      className={`group relative aspect-square bg-neutral-200 dark:bg-neutral-900 rounded-lg sm:rounded-xl overflow-hidden border transition-[transform,opacity] duration-150 ease-out shadow-sm active:scale-95 touch-manipulation cursor-pointer ${
                         isSelected
                           ? 'ring-2 ring-emerald-500 border-emerald-500 dark:border-emerald-500'
                           : 'border-zinc-200 dark:border-zinc-800/70 hover:border-zinc-400 dark:hover:border-zinc-600'
@@ -1249,7 +1606,7 @@ export default function PhotosView({ token: propToken }) {
                           e.stopPropagation();
                           toggleSelectItem(item._id);
                         }}
-                        className={`absolute top-1.5 left-1.5 sm:top-2 sm:left-2 z-20 w-6 h-6 rounded-md flex items-center justify-center transition-[transform,opacity,background-color,border-color] duration-150 ease-out cursor-pointer ${
+                        className={`absolute top-1.5 left-1.5 sm:top-2 sm:left-2 z-20 w-6 h-6 rounded-md flex items-center justify-center transition-[transform,opacity] duration-150 ease-out cursor-pointer ${
                           isSelected
                             ? 'bg-emerald-500 text-white shadow-md'
                             : 'bg-black/50 hover:bg-black/70 text-transparent hover:text-white/80 border border-white/60 opacity-80 sm:opacity-0 sm:group-hover:opacity-100'
@@ -1260,12 +1617,12 @@ export default function PhotosView({ token: propToken }) {
                       </div>
 
                       {/* Card Thumbnail Container */}
-                      <div className="relative w-full h-full overflow-hidden bg-zinc-900 flex items-center justify-center">
+                      <div className="relative w-full h-full overflow-hidden bg-neutral-200 dark:bg-neutral-900 flex items-center justify-center">
                         {(() => {
                           const displayThumbnail = item.thumbnailUrl || item.thumbnail || (!isHeicFile(item) ? (item.url || item.accessUrl) : null);
                           if (!displayThumbnail || brokenThumbIds.has(String(item._id))) {
                             return (
-                              <div className="w-full h-full flex items-center justify-center bg-zinc-900">
+                              <div className="w-full h-full flex items-center justify-center bg-neutral-200 dark:bg-neutral-900">
                                 {isVideo ? (
                                   <Play className="w-8 h-8 text-zinc-500" />
                                 ) : (
@@ -1310,9 +1667,14 @@ export default function PhotosView({ token: propToken }) {
         </div>
       ) : (
         /* LIST VIEW */
-        <div className="space-y-6 pb-24">
+        <div ref={gridContainerRef} className="space-y-6 pb-24">
           {Object.entries(groupedMedia).map(([dateGroup, items]) => (
-            <section key={dateGroup} className="space-y-2">
+            <section
+              key={dateGroup}
+              ref={(el) => registerSectionRef(dateGroup, el)}
+              data-date-group={dateGroup}
+              className="space-y-2"
+            >
               <div className="sticky top-0 z-10 py-1.5 bg-zinc-50/90 dark:bg-[#09090b]/90 backdrop-blur-md flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/60 transition-colors transform-gpu">
                 <h2 className="text-xs sm:text-sm font-semibold text-zinc-700 dark:text-zinc-300 tracking-wide">
                   {dateGroup}
@@ -1356,12 +1718,12 @@ export default function PhotosView({ token: propToken }) {
                         </div>
 
                         {/* 40x40 Thumbnail */}
-                        <div className="w-10 h-10 rounded-lg bg-zinc-900 overflow-hidden shrink-0 flex items-center justify-center border border-zinc-200 dark:border-zinc-700/50 relative">
+                        <div className="w-10 h-10 rounded-lg bg-neutral-200 dark:bg-neutral-900 overflow-hidden shrink-0 flex items-center justify-center border border-zinc-200 dark:border-zinc-700/50 relative">
                           {(() => {
                             const displayThumbnail = item.thumbnailUrl || item.thumbnail || (!isHeicFile(item) ? (item.url || item.accessUrl) : null);
                             if (!displayThumbnail || brokenThumbIds.has(String(item._id))) {
                               return (
-                                <div className="w-full h-full flex items-center justify-center bg-zinc-900">
+                                <div className="w-full h-full flex items-center justify-center bg-neutral-200 dark:bg-neutral-900">
                                   {isVideo ? (
                                     <Play className="w-4 h-4 text-zinc-500" />
                                   ) : (
@@ -1415,6 +1777,95 @@ export default function PhotosView({ token: propToken }) {
               </div>
             </section>
           ))}
+        </div>
+      )}
+
+      {/* State 2/3 Single Top-Center Floating Date Pill (Hidden when idle) */}
+      {canScrub && previewIndex === null && !loading && activeDateLabel && (
+        <div
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1 rounded-full bg-neutral-900/90 dark:bg-neutral-800/95 text-white text-xs font-medium shadow-lg backdrop-blur-md pointer-events-none transition-[transform,opacity] duration-150 ease-out transform-gpu ${
+            isScrollingVisible || isScrubbing
+              ? 'opacity-100 translate-y-0'
+              : 'opacity-0 -translate-y-1'
+          }`}
+        >
+          {activeDateLabel}
+        </div>
+      )}
+
+      {/* Right-Edge Google Photos Fast Scrubber (3-State: Idle / Scroll Thumb / Active Drag HUD) */}
+      {canScrub && previewIndex === null && !loading && (
+        <div
+          ref={trackRef}
+          className="fixed top-16 bottom-6 right-1 z-30 w-11 pointer-events-none select-none"
+        >
+          {/* State 3 Only: Subtle rail & deduplicated non-overlapping month/year ticks */}
+          {isScrubbing && (
+            <>
+              <div
+                className="absolute right-4 w-[2px] rounded-full bg-neutral-400/35 dark:bg-white/20 pointer-events-none"
+                style={{
+                  top: `${SCRUB_THUMB_HEIGHT / 2}px`,
+                  bottom: `${SCRUB_THUMB_HEIGHT / 2}px`,
+                }}
+              />
+              {scrubTicks.map((tick) => {
+                const activePillCenter = activeThumbY + SCRUB_THUMB_HEIGHT / 2 - 10;
+                if (Math.abs(tick.top - activePillCenter) < 28) {
+                  return null;
+                }
+                return (
+                  <div
+                    key={tick.key}
+                    className="absolute right-11 px-2 py-0.5 rounded-md bg-neutral-900/80 dark:bg-neutral-800/90 text-neutral-200 text-[10px] font-semibold tracking-tight whitespace-nowrap pointer-events-none shadow-sm border border-white/10"
+                    style={{ transform: `translate3d(0, ${tick.top}px, 0)` }}
+                  >
+                    {tick.label}
+                  </div>
+                );
+              })}
+            </>
+          )}
+
+          {/* GPU-positioned thumb wrapper (transform mutated directly on scroll at 120Hz) */}
+          <div
+            ref={thumbWrapRef}
+            className={`absolute top-0 right-0 flex items-center pointer-events-none transition-opacity duration-150 ease-out transform-gpu ${
+              isScrollingVisible || isScrubbing ? 'opacity-100' : 'opacity-0'
+            }`}
+            style={{
+              height: `${SCRUB_THUMB_HEIGHT}px`,
+              transform: `translate3d(0, ${scrubThumbYRef.current}px, 0)`,
+            }}
+          >
+            {/* State 3 Only: Active Month/Year pill anchored 1:1 to the left of the thumb */}
+            {isScrubbing && activeMonthYear && (
+              <div className="mr-2 px-3.5 py-1.5 rounded-full bg-neutral-900/95 dark:bg-neutral-800/95 text-white text-xs font-semibold whitespace-nowrap shadow-xl border border-white/10 pointer-events-none">
+                {activeMonthYear}
+              </div>
+            )}
+
+            {/* Narrow ↕ scrubber handle button (only interactive element in the track) */}
+            <button
+              type="button"
+              onPointerDown={handleScrubStart}
+              onTouchStart={(e) => {
+                e.stopPropagation();
+                if (!window.PointerEvent) {
+                  handleScrubStart(e);
+                }
+              }}
+              aria-label="Fast scroll timeline"
+              style={{ touchAction: 'none' }}
+              className={`w-10 h-11 rounded-l-full flex items-center justify-center bg-white/95 dark:bg-neutral-800/95 text-neutral-700 dark:text-neutral-200 border border-r-0 border-neutral-200 dark:border-neutral-700/80 shadow-lg transition-[transform,opacity] duration-150 ease-out ${
+                isScrollingVisible || isScrubbing
+                  ? 'pointer-events-auto cursor-grab active:cursor-grabbing active:scale-95'
+                  : 'pointer-events-none'
+              }`}
+            >
+              <ChevronsUpDown className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1533,7 +1984,7 @@ export default function PhotosView({ token: propToken }) {
                 e.stopPropagation();
                 navigatePrev();
               }}
-              className="absolute left-2 sm:left-6 z-20 p-2 sm:p-3 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-zinc-700/60 shadow-xl transition-all cursor-pointer active:scale-95"
+              className="absolute left-2 sm:left-6 z-20 p-2 sm:p-3 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-zinc-700/60 shadow-xl transition-[transform,opacity] duration-150 ease-out cursor-pointer active:scale-95 transform-gpu"
               aria-label="Previous item"
             >
               <ChevronLeft className="w-5 h-5 sm:w-6 sm:h-6" />
@@ -1547,7 +1998,7 @@ export default function PhotosView({ token: propToken }) {
                 e.stopPropagation();
                 navigateNext();
               }}
-              className="absolute right-2 sm:right-6 z-20 p-2 sm:p-3 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-zinc-700/60 shadow-xl transition-all cursor-pointer active:scale-95"
+              className="absolute right-2 sm:right-6 z-20 p-2 sm:p-3 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-zinc-700/60 shadow-xl transition-[transform,opacity] duration-150 ease-out cursor-pointer active:scale-95 transform-gpu"
               aria-label="Next item"
             >
               <ChevronRight className="w-5 h-5 sm:w-6 sm:h-6" />
@@ -1615,6 +2066,7 @@ export default function PhotosView({ token: propToken }) {
                         key={fullMediaUrl}
                         src={fullMediaUrl}
                         alt={currentPreviewItem.name}
+                        decoding="async"
                         onLoad={() => setLoadingFullMedia(false)}
                         crossOrigin={typeof fullMediaUrl === 'string' && (fullMediaUrl.startsWith('https://files.cloudguard.site') || fullMediaUrl.includes('files.cloudguard.site')) ? 'use-credentials' : undefined}
                         className="max-h-[80vh] max-w-full object-contain rounded-lg shadow-2xl transition-opacity duration-300 opacity-100"
