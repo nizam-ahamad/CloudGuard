@@ -177,7 +177,21 @@
         try {
           if (window.__cgBootSucceeded) return;
           var root = document.getElementById('root');
-          if (!root || (root.firstChild && root.innerHTML && root.innerHTML.replace(/\s+/g, '') !== '')) {
+          if (!root || root.children.length > 0) return;
+          root.innerHTML =
+            '<div data-cg-boot-loader="true" style="min-height:100vh;background:#090d16;color:#94a3b8;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;font-family:system-ui,-apple-system,sans-serif;">' +
+            '  <style>@keyframes cg-boot-spin{to{transform:rotate(360deg);}}</style>' +
+            '  <div style="width:28px;height:28px;border-radius:9999px;border:2.5px solid rgba(148,163,184,0.22);border-top-color:#38bdf8;animation:cg-boot-spin 0.8s linear infinite;"></div>' +
+            '  <div style="font-size:13px;font-weight:500;letter-spacing:0.01em;color:#94a3b8;">Loading CloudGuard...</div>' +
+            '</div>';
+        } catch (_) {}
+      }, 1500);
+      setTimeout(function () {
+        try {
+          if (window.__cgBootSucceeded) return;
+          var root = document.getElementById('root');
+          if (!root) return;
+          if (root.children.length > 0 && !root.querySelector('[data-cg-boot-loader]')) {
             return;
           }
           var errText = window.__cgBootError ? window.__cgBootError.replace(/[<>&"]/g, '') : '';
@@ -185,13 +199,13 @@
             '<div style="min-height:100vh;background:#090d16;color:#f8fafc;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;">' +
             '  <div style="max-width:440px;width:100%;background:#111827;border:1px solid #1f2937;border-radius:16px;padding:24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.6);">' +
             '    <h1 style="margin:0 0 8px;font-size:18px;font-weight:700;color:#ffffff;">Unable to finish loading CloudGuard</h1>' +
-            '    <p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:#9ca3af;">This browser may need a reload or an updated WebView to display the app.</p>' +
+            '    <p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:#9ca3af;">Connection timed out while loading the app. Check your internet connection and tap Reload.</p>' +
             (errText ? ('<div style="margin:0 0 16px;padding:10px;border-radius:8px;background:#090d16;border:1px solid #374151;color:#fca5a5;font-size:12px;word-break:break-word;">' + errText + '</div>') : '') +
-            '    <button type="button" onclick="window.location.reload()" style="background:#38bdf8;color:#090d16;border:none;border-radius:10px;padding:10px 20px;font-size:14px;font-weight:700;cursor:pointer;">Reload</button>' +
+            '    <button type="button" onclick="window.location.replace(window.location.href)" style="background:#38bdf8;color:#090d16;border:none;border-radius:10px;padding:10px 20px;font-size:14px;font-weight:700;cursor:pointer;">Reload</button>' +
             '  </div>' +
             '</div>';
         } catch (_) {}
-      }, 6000);
+      }, 18000);
     })();
   </script>
   <noscript>
