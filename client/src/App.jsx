@@ -37,7 +37,6 @@ import RefundPolicy from './pages/RefundPolicy';
 import ContactUs from './pages/ContactUs';
 import DownloadApp from './pages/DownloadApp';
 import AppUpdateBanner from './components/AppUpdateBanner';
-import MobileAppPrompt from './components/MobileAppPrompt';
 import { isInstalledAppEnvironment } from './utils/appInstallDetect';
 import AdminMonitor from './pages/AdminMonitor';
 import PublicShareView from './pages/PublicShareView';
@@ -4898,7 +4897,6 @@ function AppContent() {
         <GoogleAnalytics />
         <RouteSeo />
         <AppUpdateBanner />
-        <MobileAppPrompt />
       </>
     );
   }
@@ -8024,7 +8022,6 @@ function AppContent() {
       <GoogleAnalytics />
       <RouteSeo />
       <AppUpdateBanner />
-      <MobileAppPrompt />
       <QuotaUpgradeModal
         quotaData={quotaUpgradeState}
         onResume={resumePausedUpload}

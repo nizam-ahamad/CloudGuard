@@ -99,11 +99,6 @@ export default function LandingPage() {
 
   return (
     <div className="min-h-screen w-full overflow-x-clip bg-white dark:bg-black text-neutral-900 dark:text-[#e3e3e3] font-sans transition-colors duration-200 relative">
-      
-      {/* Subtle Grid Background */}
-      <div className="absolute inset-0 z-0 opacity-[0.07] dark:opacity-20 pointer-events-none transform-gpu" 
-           style={{ backgroundImage: 'radial-gradient(currentColor 1px, transparent 1px)', backgroundSize: '32px 32px' }}>
-      </div>
 
       {/* Top Navigation Bar */}
       <nav className="sticky top-0 z-40 w-full bg-white dark:bg-[#0a0a0a] border-b border-neutral-200 dark:border-neutral-800/90 transform-gpu">
@@ -116,9 +111,6 @@ export default function LandingPage() {
           </div>
           <div className="ml-auto flex items-center gap-2 sm:gap-4 shrink-0">
             <PublicThemeToggle />
-            <Link to="/download" className="text-xs font-mono uppercase tracking-widest text-neutral-600 dark:text-slate-300 hover:text-neutral-900 dark:hover:text-white transition-[opacity,color] duration-150 ease-out shrink-0 whitespace-nowrap">
-              Download App
-            </Link>
             <Link to="/pricing" className="text-xs font-mono uppercase tracking-widest text-neutral-600 dark:text-slate-300 hover:text-neutral-900 dark:hover:text-white transition-[opacity,color] duration-150 ease-out shrink-0 whitespace-nowrap">
               Pricing
             </Link>
