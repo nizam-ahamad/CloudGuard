@@ -25,8 +25,8 @@ const DEFAULT_ANDROID_INFO = {
   latestVersion: '1.0.0',
   minSupportedVersion: '1.0.0',
   forceUpdate: false,
-  installUrl: 'https://files.cloudguard.site/releases/cloudguard-v1.0.0.apk',
-  fileSize: '25 MB',
+  installUrl: `${API_BASE_URL}/api/app/download/android`,
+  fileSize: '54.9 MB',
   sha256: '',
   releasedAt: '2026-12-16',
 };
@@ -299,10 +299,19 @@ export default function DownloadApp() {
                       Official APK
                     </span>
                   </div>
-                  <p className="text-xs sm:text-sm text-neutral-500 dark:text-neutral-400 mt-1.5 font-mono">
-                    {loadingVersion
-                      ? 'Checking latest release...'
-                      : `v${android.latestVersion} • ${android.fileSize} • Android 8.0+`}
+                  <p className="text-xs sm:text-sm text-neutral-500 dark:text-neutral-400 mt-1.5 font-mono flex items-center gap-1.5 flex-wrap">
+                    <span>v{android.latestVersion}</span>
+                    <span>•</span>
+                    {loadingVersion ? (
+                      <span
+                        aria-label="Loading APK size"
+                        className="inline-block h-4 w-14 rounded bg-neutral-200 dark:bg-neutral-800 animate-pulse align-middle"
+                      />
+                    ) : (
+                      <span>{android.fileSize}</span>
+                    )}
+                    <span>•</span>
+                    <span>Android 8.0+</span>
                   </p>
                 </div>
 
