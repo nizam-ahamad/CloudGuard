@@ -35,6 +35,8 @@ import SecurityTrust from './pages/SecurityTrust';
 import Pricing from './pages/Pricing';
 import RefundPolicy from './pages/RefundPolicy';
 import ContactUs from './pages/ContactUs';
+import DownloadApp from './pages/DownloadApp';
+import AppUpdateBanner from './components/AppUpdateBanner';
 import AdminMonitor from './pages/AdminMonitor';
 import PublicShareView from './pages/PublicShareView';
 import PublicDropView from './pages/PublicDropView';
@@ -4854,6 +4856,7 @@ function AppContent() {
           <Route path="/signup" element={<AuthPage />} />
           <Route path="/pricing" element={<Pricing />} />
           <Route path="/security" element={<SecurityTrust />} />
+          <Route path="/download" element={<DownloadApp />} />
           <Route path="/privacy" element={<PrivacyPolicy />} />
           <Route path="/privacy-policy" element={<Navigate to="/privacy" replace />} />
           <Route path="/terms" element={<TermsOfService />} />
@@ -4869,6 +4872,7 @@ function AppContent() {
         <CookieConsent />
         <GoogleAnalytics />
         <RouteSeo />
+        <AppUpdateBanner />
       </>
     );
   }
@@ -7941,6 +7945,7 @@ function AppContent() {
         <Route path="/dashboard/photos" element={dashboardContent} />
         <Route path="/pricing" element={<Pricing />} />
         <Route path="/security" element={<SecurityTrust />} />
+        <Route path="/download" element={<DownloadApp />} />
         <Route path="/privacy" element={<PrivacyPolicy />} />
         <Route path="/privacy-policy" element={<Navigate to="/privacy" replace />} />
         <Route path="/terms" element={<TermsOfService />} />
@@ -7969,6 +7974,7 @@ function AppContent() {
       <CookieConsent />
       <GoogleAnalytics />
       <RouteSeo />
+      <AppUpdateBanner />
       <QuotaUpgradeModal
         quotaData={quotaUpgradeState}
         onResume={resumePausedUpload}

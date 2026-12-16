@@ -19,6 +19,11 @@ const PUBLIC_SEO_MAP = {
     description:
       'Learn how CloudGuard protects your files with TLS 1.3 encryption in transit, AES-256 encryption at rest, automated AI malware defense, and DPDP Act, 2023 privacy safeguards.',
   },
+  '/download': {
+    title: 'Download CloudGuard – Android App & iOS Web App',
+    description:
+      'Download the CloudGuard Android APK or install the full-screen CloudGuard Vault Web App on iPhone and iPad directly from Safari.',
+  },
   '/login': {
     title: 'Sign In or Create Account – CloudGuard Vault',
     description:

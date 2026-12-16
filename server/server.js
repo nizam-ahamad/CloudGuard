@@ -974,6 +974,9 @@ async function getGlobalStorageUsed() {
   return 0;
 }
 
+// Public App Distribution Metadata
+app.use('/api/app', require('./routes/appVersion'));
+
 // Auth & Files Modular Routes
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/files', require('./routes/files'));
