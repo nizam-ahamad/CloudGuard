@@ -336,7 +336,7 @@ function StorageCleanerModal({ isOpen, onClose, token: propToken, onCleaned }) {
         </div>
 
         {/* Scrollable Modal Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 bg-neutral-50/50 dark:bg-[#0a0a0a]">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-4 sm:p-6 space-y-4 bg-neutral-50/50 dark:bg-[#0a0a0a]">
           {loading ? (
             <div className="py-16 flex flex-col items-center justify-center gap-3 text-neutral-500 dark:text-neutral-400">
               <Loader2 className="w-7 h-7 animate-spin text-emerald-500" />

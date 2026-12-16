@@ -748,7 +748,7 @@ function FilePreviewModalInner({
 
   return (
     <div
-      className="fixed inset-0 z-50 w-screen max-w-full overflow-x-hidden flex items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-xl p-2 sm:p-4 animate-enter select-none transform-gpu"
+      className="fixed inset-0 z-50 w-screen max-w-full overflow-x-hidden flex items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-xl p-2 sm:p-4 animate-enter select-none transform-gpu overscroll-y-contain"
       onClick={handleClose}
     >
       <div
@@ -916,7 +916,7 @@ function FilePreviewModalInner({
               )}
             </div>
           ) : isText ? (
-            <pre className="relative z-10 w-full h-full max-h-[75vh] text-left bg-white dark:bg-neutral-950 text-neutral-800 dark:text-neutral-200 p-6 rounded-lg overflow-auto text-sm font-mono whitespace-pre-wrap shadow-inner border border-neutral-200 dark:border-neutral-800">
+            <pre className="relative z-10 w-full h-full max-h-[75vh] text-left bg-white dark:bg-neutral-950 text-neutral-800 dark:text-neutral-200 p-6 rounded-lg overflow-auto overscroll-y-contain text-sm font-mono whitespace-pre-wrap shadow-inner border border-neutral-200 dark:border-neutral-800">
               {previewText || 'Loading preview...'}
             </pre>
           ) : (isAudio && effectiveUrl) ? (

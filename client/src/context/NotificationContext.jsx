@@ -267,7 +267,7 @@ export const NotificationFeedList = ({ onNavigateToShared, onItemClick }) => {
         )}
       </div>
 
-      <div className="max-h-60 overflow-y-auto divide-y divide-neutral-100 dark:divide-zinc-800/70">
+      <div className="max-h-60 overflow-y-auto overscroll-y-contain divide-y divide-neutral-100 dark:divide-zinc-800/70">
         {unreadNotifications.map((n) => {
           const isFolder = n.itemType === 'folder';
           return (

@@ -388,7 +388,7 @@ export default function ShareModal({ isOpen, onClose, item, itemType = 'file' })
                   </p>
                 </div>
               ) : (
-                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-56 overflow-y-auto overscroll-y-contain pr-1">
                   {shares.map((share) => {
                     const displayName = share.recipientId?.name || share.recipientEmail;
                     const displayEmail = share.recipientId?.email || share.recipientEmail;
@@ -550,7 +550,7 @@ export default function ShareModal({ isOpen, onClose, item, itemType = 'file' })
                   </p>
                 </div>
               ) : (
-                <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-52 overflow-y-auto overscroll-y-contain pr-1">
                   {publicLinks.map((link) => {
                     const isRevoking = revokingLinkId === link._id;
                     const isCopied = copiedToken === link.token;

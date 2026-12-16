@@ -2,11 +2,14 @@
 @config "../tailwind.config.js";
 
 @layer base {
+  html, body {
+    overscroll-behavior-y: none;
+    -webkit-overflow-scrolling: touch;
+    -webkit-tap-highlight-color: transparent;
+  }
   html {
     overflow-y: auto;
     overflow-x: clip;
-    -webkit-tap-highlight-color: transparent;
-    overscroll-behavior-y: none;
     scroll-behavior: smooth;
   }
   @media (prefers-reduced-motion: reduce) {

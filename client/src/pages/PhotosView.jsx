@@ -603,17 +603,28 @@ export default function PhotosView({ token: propToken }) {
     return root.isWindow ? (window.scrollY || root.el.scrollTop || 0) : root.el.scrollTop;
   }, []);
 
+  const getLiveMaxScroll = useCallback((root) => {
+    const targetRoot = root || scrollTargetRef.current || detectScrollRoot(gridContainerRef.current);
+    const scrollEl = targetRoot?.el || document.scrollingElement || document.documentElement;
+    if (!scrollEl) return 0;
+    return Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+  }, [detectScrollRoot]);
+
   const scrollRootTo = useCallback((root, top) => {
-    if (!root || root.isWindow) {
-      window.scrollTo({ top, behavior: 'auto' });
+    const targetRoot = root || scrollTargetRef.current || detectScrollRoot(gridContainerRef.current);
+    const scrollEl = targetRoot?.el || document.scrollingElement || document.documentElement;
+    const maxScroll = scrollEl ? Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight) : 0;
+    const clampedTop = Math.min(maxScroll, Math.max(0, Number(top) || 0));
+    if (!targetRoot || targetRoot.isWindow) {
+      window.scrollTo({ top: clampedTop, behavior: 'auto' });
       return;
     }
-    if (typeof root.el.scrollTo === 'function') {
-      root.el.scrollTo({ top, behavior: 'auto' });
+    if (typeof targetRoot.el.scrollTo === 'function') {
+      targetRoot.el.scrollTo({ top: clampedTop, behavior: 'auto' });
     } else {
-      root.el.scrollTop = top;
+      targetRoot.el.scrollTop = clampedTop;
     }
-  }, []);
+  }, [detectScrollRoot]);
 
   const recomputeGroupOffsets = useCallback(() => {
     const gridEl = gridContainerRef.current;
@@ -627,18 +638,19 @@ export default function PhotosView({ token: propToken }) {
     const root = detectScrollRoot(gridEl);
     scrollTargetRef.current = root;
     const scrollTop = readScrollTop(root);
-    const viewportH = root.isWindow ? window.innerHeight : root.el.clientHeight;
+    const scrollEl = root.el || document.scrollingElement || document.documentElement;
+    const viewportH = scrollEl ? scrollEl.clientHeight : window.innerHeight;
     const containerTopOffset = root.isWindow ? 0 : root.el.getBoundingClientRect().top;
 
     const gridRect = gridEl.getBoundingClientRect();
     const gridTop = Math.max(0, gridRect.top - containerTopOffset + scrollTop);
     const gridHeight = gridRect.height;
-    const maxDocScroll = Math.max(0, root.el.scrollHeight - viewportH);
+    const maxDocScroll = scrollEl ? Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight) : 0;
 
     const startY = gridTop < 180 ? 0 : Math.max(0, gridTop - 76);
     const endY = Math.max(
       startY,
-      Math.min(maxDocScroll, gridTop + gridHeight - viewportH + 24),
+      Math.min(maxDocScroll, gridTop + gridHeight - viewportH),
     );
     gridBoundsRef.current = { startY, endY };
     const hasScrollRoom = endY - startY > 120;
@@ -735,9 +747,11 @@ export default function PhotosView({ token: propToken }) {
         if (isScrubbingRef.current) return;
 
         const currentRoot = scrollTargetRef.current || detectScrollRoot(gridContainerRef.current);
-        const scrollTop = readScrollTop(currentRoot);
+        const maxScroll = getLiveMaxScroll(currentRoot);
+        const scrollTop = Math.min(maxScroll, Math.max(0, readScrollTop(currentRoot)));
         const { startY, endY } = gridBoundsRef.current;
-        const span = endY - startY;
+        const effectiveEndY = Math.min(maxScroll, Math.max(startY, endY));
+        const span = effectiveEndY - startY;
         if (span <= 120) return;
 
         const progress = Math.max(0, Math.min(1, (scrollTop - startY) / span));
@@ -780,7 +794,7 @@ export default function PhotosView({ token: propToken }) {
         inactivityTimerRef.current = null;
       }
     };
-  }, [detectScrollRoot, loading, mediaList.length, previewIndex, readScrollTop, resolveActiveDateAtScroll, scheduleIdleFadeOut]);
+  }, [detectScrollRoot, getLiveMaxScroll, loading, mediaList.length, previewIndex, readScrollTop, resolveActiveDateAtScroll, scheduleIdleFadeOut]);
 
   const updateScrubFromPointerY = useCallback((clientY) => {
     const topBound = 76;
@@ -793,9 +807,15 @@ export default function PhotosView({ token: propToken }) {
       thumbRef.current.style.transform = `translate3d(0, ${clampedY}px, 0)`;
     }
 
+    const currentRoot = scrollTargetRef.current || detectScrollRoot(gridContainerRef.current);
+    const maxScroll = getLiveMaxScroll(currentRoot);
     const ratio = Math.max(0, Math.min(1, (clampedY - topBound) / trackSpan));
     const { startY, endY } = gridBoundsRef.current;
-    const targetScrollY = startY + ratio * Math.max(0, endY - startY);
+    const effectiveEndY = Math.min(maxScroll, Math.max(startY, endY));
+    const targetScrollY = Math.min(
+      maxScroll,
+      Math.max(0, startY + ratio * Math.max(0, effectiveEndY - startY)),
+    );
 
     const nextLabel = resolveActiveDateAtScroll(targetScrollY);
     if (nextLabel && nextLabel !== lastDateLabelRef.current) {
@@ -809,11 +829,12 @@ export default function PhotosView({ token: propToken }) {
         scrubRafRef.current = 0;
         const target = pendingScrollYRef.current;
         if (target === null) return;
-        const currentRoot = scrollTargetRef.current || detectScrollRoot(gridContainerRef.current);
-        scrollRootTo(currentRoot, target);
+        const liveRoot = scrollTargetRef.current || detectScrollRoot(gridContainerRef.current);
+        const liveMaxScroll = getLiveMaxScroll(liveRoot);
+        scrollRootTo(liveRoot, Math.min(liveMaxScroll, Math.max(0, target)));
       });
     }
-  }, [detectScrollRoot, resolveActiveDateAtScroll, scrollRootTo]);
+  }, [detectScrollRoot, getLiveMaxScroll, resolveActiveDateAtScroll, scrollRootTo]);
 
   const handleThumbPointerDown = useCallback((e) => {
     if (!canScrub) return;
@@ -856,14 +877,15 @@ export default function PhotosView({ token: propToken }) {
       scrubRafRef.current = 0;
       if (pendingScrollYRef.current !== null) {
         const currentRoot = scrollTargetRef.current || detectScrollRoot(gridContainerRef.current);
-        scrollRootTo(currentRoot, pendingScrollYRef.current);
+        const liveMaxScroll = getLiveMaxScroll(currentRoot);
+        scrollRootTo(currentRoot, Math.min(liveMaxScroll, Math.max(0, pendingScrollYRef.current)));
       }
     }
     pendingScrollYRef.current = null;
     isScrubbingRef.current = false;
     setIsScrubbing(false);
     scheduleIdleFadeOut();
-  }, [detectScrollRoot, scheduleIdleFadeOut, scrollRootTo]);
+  }, [detectScrollRoot, getLiveMaxScroll, scheduleIdleFadeOut, scrollRootTo]);
 
   // Responsive grid classes
   const gridColumnClass = useMemo(() => {
@@ -1515,7 +1537,7 @@ export default function PhotosView({ token: propToken }) {
         </div>
       ) : viewMode === 'grid' ? (
         /* GRID VIEW (Date-Grouped) */
-        <div ref={gridContainerRef} className="space-y-8 pb-24">
+        <div ref={gridContainerRef} className="space-y-8 pb-4">
           {Object.entries(groupedMedia).map(([dateGroup, items]) => (
             <section
               key={dateGroup}
@@ -1616,7 +1638,7 @@ export default function PhotosView({ token: propToken }) {
         </div>
       ) : (
         /* LIST VIEW */
-        <div ref={gridContainerRef} className="space-y-6 pb-24">
+        <div ref={gridContainerRef} className="space-y-6 pb-4">
           {Object.entries(groupedMedia).map(([dateGroup, items]) => (
             <section
               key={dateGroup}
@@ -1812,7 +1834,7 @@ export default function PhotosView({ token: propToken }) {
           onClick={(e) => {
             if (e.target === e.currentTarget) closePreview();
           }}
-          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center animate-enter select-none transform-gpu"
+          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center animate-enter select-none transform-gpu overscroll-y-contain"
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
         >

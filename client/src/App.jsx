@@ -493,7 +493,7 @@ function DocxPreviewModalInner({ previewFile, previewUrl, closePreview, handleDo
 
   return (
     <div
-      className="fixed inset-0 z-50 w-screen max-w-full overflow-x-hidden flex items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-xl p-2 sm:p-4 animate-enter select-none"
+      className="fixed inset-0 z-50 w-screen max-w-full overflow-x-hidden flex items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-xl p-2 sm:p-4 animate-enter select-none overscroll-y-contain"
       onClick={closePreview}
     >
       <div
@@ -534,7 +534,7 @@ function DocxPreviewModalInner({ previewFile, previewUrl, closePreview, handleDo
         </div>
 
         {/* Body Container */}
-        <div className="relative flex-1 overflow-y-auto bg-neutral-100/90 dark:bg-neutral-950 p-4 sm:p-6 flex justify-center items-start">
+        <div className="relative flex-1 overflow-y-auto overscroll-y-contain bg-neutral-100/90 dark:bg-neutral-950 p-4 sm:p-6 flex justify-center items-start">
           <div
             aria-hidden="true"
             className="absolute inset-0 bg-gradient-to-br from-neutral-100 via-white to-neutral-200/80 dark:from-white/5 dark:via-neutral-900/60 dark:to-black/80 backdrop-blur-md pointer-events-none select-none"
@@ -722,7 +722,7 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
 
   return (
     <div
-      className="fixed inset-0 z-50 w-screen max-w-full overflow-x-hidden flex items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-xl p-2 sm:p-4 animate-enter select-none"
+      className="fixed inset-0 z-50 w-screen max-w-full overflow-x-hidden flex items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-xl p-2 sm:p-4 animate-enter select-none overscroll-y-contain"
       onClick={closePreview}
     >
       <div
@@ -917,7 +917,7 @@ function UnifiedFilePreviewModalInner({ previewFile, previewUrl, previewText, cl
               )}
             </div>
           ) : isText ? (
-            <pre className="relative z-10 w-full h-full max-h-[75vh] text-left bg-white dark:bg-neutral-950 text-neutral-800 dark:text-neutral-200 p-6 rounded-lg overflow-auto text-sm font-mono whitespace-pre-wrap shadow-inner border border-neutral-200 dark:border-neutral-800">
+            <pre className="relative z-10 w-full h-full max-h-[75vh] text-left bg-white dark:bg-neutral-950 text-neutral-800 dark:text-neutral-200 p-6 rounded-lg overflow-auto overscroll-y-contain text-sm font-mono whitespace-pre-wrap shadow-inner border border-neutral-200 dark:border-neutral-800">
               {previewText || 'Loading preview...'}
             </pre>
           ) : isAudio ? (
@@ -2835,6 +2835,14 @@ function AppContent() {
     }
   }, [token, fetchSharedByMe]);
 
+  const activeTabParam = searchParams.get('tab');
+  const activeViewParam = searchParams.get('view');
+
+  // Snap outer scroll to top cleanly when switching tabs or opening/closing folders
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [location.pathname, viewMode, currentFolderId, sharedFolderId, activeTabParam, activeViewParam]);
+
   useEffect(() => {
     if (viewMode === 'shared' || searchParams.get('tab') === 'shared') {
       fetchSharedItems(sharedFolderId);
@@ -4378,7 +4386,7 @@ function AppContent() {
         ref={sharedMenuRef}
         onClick={(e) => e.stopPropagation()}
         style={{ position: 'fixed', top: `${top}px`, left: `${left}px`, width: `${MENU_WIDTH}px` }}
-        className="z-[9999] rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 select-none animate-in fade-in zoom-in-95"
+        className="z-[9999] rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 select-none overscroll-y-contain animate-in fade-in zoom-in-95"
       >
         <button
           type="button"
@@ -4880,7 +4888,7 @@ function AppContent() {
         </div>
       )}
       {/* SideNavBar */}
-      <aside className={`bg-slate-50 dark:bg-[#1e1f20] h-screen ${isCollapsed ? 'w-[72px]' : 'w-64'} fixed left-0 top-0 border-r border-slate-200 dark:border-zinc-800 flex flex-col shrink-0 overflow-hidden pb-3 z-50 transform transition-[width,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] md:translate-x-0 ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+      <aside className={`bg-slate-50 dark:bg-[#1e1f20] h-screen ${isCollapsed ? 'w-[72px]' : 'w-64'} fixed left-0 top-0 border-r border-slate-200 dark:border-zinc-800 flex flex-col shrink-0 overflow-hidden overscroll-y-contain pb-3 z-50 transform transition-[width,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] md:translate-x-0 ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
         {/* Fixed Single-Row Sidebar Header (h-16 locked in both states) */}
         <div className="h-16 px-3 mb-1 flex items-center justify-between shrink-0 relative">
           <div
@@ -5256,7 +5264,7 @@ function AppContent() {
                 onClick={(e) => e.stopPropagation()}
                 className={`absolute right-0 mt-2 ${
                   unreadCount > 0 ? 'w-72 max-w-[calc(100vw-1.5rem)] sm:w-48' : 'w-48'
-                } bg-white dark:bg-[#1e1f20] border border-neutral-200 dark:border-zinc-800 shadow-xl rounded-xl overflow-hidden z-50 transition-all duration-200 ease-out origin-top-right ${showProfileMenu ? 'opacity-100 scale-100 visible translate-y-0' : 'opacity-0 scale-95 invisible -translate-y-2 pointer-events-none'}`}
+                } bg-white dark:bg-[#1e1f20] border border-neutral-200 dark:border-zinc-800 shadow-xl rounded-xl overflow-hidden overscroll-y-contain z-50 transition-all duration-200 ease-out origin-top-right ${showProfileMenu ? 'opacity-100 scale-100 visible translate-y-0' : 'opacity-0 scale-95 invisible -translate-y-2 pointer-events-none'}`}
               >
                 <div className="px-4 py-3 border-b border-neutral-200 dark:border-zinc-800 bg-neutral-50 dark:bg-[#131314] cursor-default">
                   <p className="text-sm font-bold text-neutral-900 dark:text-[#e3e3e3] truncate">{user?.name || 'User'}</p>
@@ -6583,7 +6591,7 @@ function AppContent() {
 
                           {activeFolderMenuId === folder._id && (
                             <div
-                              className={`absolute top-full mt-1.5 w-44 sm:w-48 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] transform transition-all duration-150 ease-out ${
+                              className={`absolute top-full mt-1.5 w-44 sm:w-48 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] overscroll-y-contain transform transition-all duration-150 ease-out ${
                                 isRightColumn 
                                   ? 'right-0 sm:right-0 sm:left-auto origin-top-right' 
                                   : 'left-0 sm:left-auto sm:right-0 origin-top-left'
@@ -6761,7 +6769,7 @@ function AppContent() {
                           </button>
 
                           {activeFolderMenuId === folder._id && (
-                            <div className="absolute right-0 top-full mt-1.5 w-44 sm:w-48 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] transform-gpu transition-[transform,opacity] duration-150 ease-out origin-top-right animate-in fade-in zoom-in-95">
+                            <div className="absolute right-0 top-full mt-1.5 w-44 sm:w-48 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] overscroll-y-contain transform-gpu transition-[transform,opacity] duration-150 ease-out origin-top-right animate-in fade-in zoom-in-95">
                               <button 
                                 onClick={(e) => { 
                                   e.stopPropagation(); 
@@ -7144,7 +7152,7 @@ function AppContent() {
                             <MoreVertical size={18} className="stroke-[2.5]" />
                           </button>
                           
-                          <div className={`absolute right-0 w-44 bg-white dark:bg-[#1e1f20] rounded-xl shadow-xl border border-neutral-200 dark:border-zinc-800 z-[100] overflow-hidden flex flex-col py-1 transform-gpu transition-[transform,opacity] duration-150 ease-out ${index >= filteredFiles.length - 2 && filteredFiles.length > 3 ? 'bottom-full mb-2 origin-bottom-right' : 'top-full mt-2 origin-top-right'} ${activeMenuId === (file._id || file.id) ? 'opacity-100 scale-100 pointer-events-auto' : 'opacity-0 scale-95 pointer-events-none'}`}>
+                          <div className={`absolute right-0 w-44 bg-white dark:bg-[#1e1f20] rounded-xl shadow-xl border border-neutral-200 dark:border-zinc-800 z-[100] overflow-hidden overscroll-y-contain flex flex-col py-1 transform-gpu transition-[transform,opacity] duration-150 ease-out ${index >= filteredFiles.length - 2 && filteredFiles.length > 3 ? 'bottom-full mb-2 origin-bottom-right' : 'top-full mt-2 origin-top-right'} ${activeMenuId === (file._id || file.id) ? 'opacity-100 scale-100 pointer-events-auto' : 'opacity-0 scale-95 pointer-events-none'}`}>
                             {!file.isFolder && (
                               <button 
                                 onClick={(e) => { e.stopPropagation(); handlePreview(file); setActiveMenuId(null); }} 

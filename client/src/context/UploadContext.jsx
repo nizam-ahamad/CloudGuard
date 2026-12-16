@@ -2763,7 +2763,7 @@ export const HeaderUploadButton = () => {
               Building folder structure before initiating file transfers...
             </div>
           ) : (
-            <div className="overflow-y-auto p-2 space-y-1.5 divide-y divide-neutral-100 dark:divide-neutral-800/60 max-h-80">
+            <div className="overflow-y-auto overscroll-y-contain p-2 space-y-1.5 divide-y divide-neutral-100 dark:divide-neutral-800/60 max-h-80">
               {visibleItems.map((item) => (
                 <div key={item.id} className="pt-1.5 first:pt-0">
                   <div className="flex items-start justify-between gap-2 mb-1.5">

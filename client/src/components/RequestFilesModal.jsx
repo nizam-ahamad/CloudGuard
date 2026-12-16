@@ -231,7 +231,7 @@ export default function RequestFilesModal({ isOpen, onClose, initialFolder = nul
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-6">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-5 space-y-6">
           <form onSubmit={handleCreateDrop} className="space-y-4">
             {/* Target Folder */}
             <div>

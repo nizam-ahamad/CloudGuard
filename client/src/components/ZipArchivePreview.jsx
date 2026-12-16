@@ -257,7 +257,7 @@ function ZipPdfCanvasViewer({ pdfBytes, fileName, onDownload }) {
           <div
             ref={scrollRef}
             onScroll={handleScroll}
-            className="w-full h-full overflow-y-auto px-2 sm:px-3 py-3"
+            className="w-full h-full overflow-y-auto overscroll-y-contain px-2 sm:px-3 py-3"
           >
             <div ref={pagesRef} className="w-full max-w-[760px] mx-auto flex flex-col items-center space-y-3" />
           </div>
@@ -898,7 +898,7 @@ export default function ZipArchivePreview({ fileId, fileUrl, fileName, fileSize,
       </div>
 
       {/* Entry List */}
-      <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800/70">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain divide-y divide-neutral-100 dark:divide-neutral-800/70">
         {visibleEntries.length === 0 ? (
           <div className="h-full min-h-[180px] flex items-center justify-center text-xs text-neutral-500 dark:text-neutral-400 px-4">
             {isSearching

@@ -440,7 +440,7 @@ export default function FileGridCard({
 
         {isMenuOpen && (
           <div
-            className={`absolute w-44 sm:w-48 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] transform-gpu transition-[transform,opacity] duration-150 ease-out animate-in fade-in zoom-in-95 ${
+            className={`absolute w-44 sm:w-48 rounded-xl bg-white/95 dark:bg-[#18181b]/95 backdrop-blur-md border border-neutral-200 dark:border-neutral-800 shadow-2xl p-1.5 z-[100] overscroll-y-contain transform-gpu transition-[transform,opacity] duration-150 ease-out animate-in fade-in zoom-in-95 ${
               isBottomRow ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
             } ${
               isRightColumn

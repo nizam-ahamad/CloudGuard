@@ -228,7 +228,7 @@ export default function MobilePdfViewer({ url, fileName, onDownload }) {
           <div
             ref={scrollContainerRef}
             onScroll={handleScroll}
-            className="w-full h-full overflow-y-auto px-2 py-3 space-y-3"
+            className="w-full h-full overflow-y-auto overscroll-y-contain px-2 py-3 space-y-3"
           >
             <div ref={pagesContainerRef} className="w-full flex flex-col space-y-3" />
           </div>

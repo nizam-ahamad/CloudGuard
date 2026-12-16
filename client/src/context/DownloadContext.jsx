@@ -384,7 +384,7 @@ export const HeaderDownloadButton = () => {
             </button>
           </div>
 
-          <div className="overflow-y-auto overflow-x-hidden flex-1 py-2 divide-y divide-neutral-100 dark:divide-neutral-800/60">
+          <div className="overflow-y-auto overflow-x-hidden overscroll-y-contain flex-1 py-2 divide-y divide-neutral-100 dark:divide-neutral-800/60">
             {/* Active Downloads List */}
             {hasActive && (
               <div className="space-y-3 pb-2">
