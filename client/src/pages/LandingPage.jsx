@@ -105,7 +105,7 @@ export default function LandingPage() {
 
       {/* Top Navigation Bar */}
       <nav className="sticky top-0 z-40 w-full bg-white dark:bg-[#0a0a0a] border-b border-neutral-200 dark:border-neutral-800/90 transform-gpu">
-        <div className="w-full max-w-[1400px] mx-auto h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3">
+        <div className="w-full h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 sm:gap-2.5 cursor-pointer select-none shrink-0">
             <CloudGuardLogo className="w-10 h-10 sm:w-12 sm:h-12 shrink-0 transition-transform duration-150 ease-out active:scale-95 transform-gpu" />
             <span className="text-lg sm:text-xl font-bold tracking-tight text-neutral-900 dark:text-white whitespace-nowrap">

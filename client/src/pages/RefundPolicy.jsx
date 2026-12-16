@@ -21,7 +21,7 @@ export default function RefundPolicy() {
     <div className="min-h-screen bg-[#0a0a0a] text-neutral-300 font-sans selection:bg-cyan-500/30 selection:text-white">
       {/* Top Header */}
       <header className="sticky top-0 z-40 w-full bg-white dark:bg-[#0a0a0a] border-b border-neutral-200 dark:border-neutral-800/90 transform-gpu">
-        <div className="w-full max-w-5xl mx-auto h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3">
+        <div className="w-full h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
           <Link to="/" className="inline-flex items-center gap-3 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors group shrink-0">
             <ArrowLeft size={18} className="transition-transform duration-150 ease-out group-hover:-translate-x-1 transform-gpu" />
             <div className="flex items-center gap-2">
