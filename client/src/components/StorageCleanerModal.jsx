@@ -248,7 +248,7 @@ function StorageCleanerModal({ isOpen, onClose, token: propToken, onCleaned }) {
               <h2 className="text-base sm:text-lg font-bold text-neutral-900 dark:text-white leading-tight">
                 Smart Storage Cleaner
               </h2>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5 truncate">
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5 leading-snug break-words">
                 {loading
                   ? 'Scanning vault for exact duplicates and large files...'
                   : cleanerData.duplicateGroups.length > 0
@@ -267,7 +267,7 @@ function StorageCleanerModal({ isOpen, onClose, token: propToken, onCleaned }) {
               disabled={loading || isMovingBatch}
               title="Rescan vault"
               aria-label="Rescan vault"
-              className="p-2 rounded-lg text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white hover:bg-neutral-200/60 dark:hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-50"
+              className="p-2 rounded-lg text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white hover:bg-neutral-200/60 dark:hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
@@ -277,28 +277,28 @@ function StorageCleanerModal({ isOpen, onClose, token: propToken, onCleaned }) {
               disabled={isMovingBatch || Boolean(movingSingleId)}
               title="Close"
               aria-label="Close cleaner"
-              className="p-2 rounded-lg text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white hover:bg-neutral-200/60 dark:hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-50"
+              className="p-2 rounded-lg text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white hover:bg-neutral-200/60 dark:hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Tabs */}
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 pt-3 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] shrink-0">
-          <div className="flex items-center gap-2">
+        {/* Tabs & Selection Bar */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] shrink-0 sm:px-6">
+          <div className="grid grid-cols-2 sm:flex sm:items-center sm:gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setActiveTab('duplicates')}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
+              className={`flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-4 py-3 whitespace-nowrap text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
                 activeTab === 'duplicates'
                   ? 'border-emerald-500 text-emerald-600 dark:text-emerald-400'
                   : 'border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
               }`}
             >
-              <Copy className="w-3.5 h-3.5" />
+              <Copy className="w-3.5 h-3.5 shrink-0" />
               <span>Exact Duplicates</span>
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shrink-0">
                 {cleanerData.duplicateGroups.length}
               </span>
             </button>
@@ -306,32 +306,37 @@ function StorageCleanerModal({ isOpen, onClose, token: propToken, onCleaned }) {
             <button
               type="button"
               onClick={() => setActiveTab('largest')}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
+              className={`flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-4 py-3 whitespace-nowrap text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
                 activeTab === 'largest'
                   ? 'border-emerald-500 text-emerald-600 dark:text-emerald-400'
                   : 'border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
               }`}
             >
-              <HardDrive className="w-3.5 h-3.5" />
+              <HardDrive className="w-3.5 h-3.5 shrink-0" />
               <span>Largest Files</span>
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shrink-0">
                 {cleanerData.largestFiles.length}
               </span>
             </button>
           </div>
 
           {activeTab === 'duplicates' && cleanerData.duplicateGroups.length > 0 && (
-            <button
-              type="button"
-              onClick={() =>
-                selectedIds.size >= totalNonOriginalCount
-                  ? setSelectedIds(new Set())
-                  : applyPreselectedDuplicates(cleanerData.duplicateGroups)
-              }
-              className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer pb-2 shrink-0"
-            >
-              {selectedIds.size >= totalNonOriginalCount ? 'Deselect All' : 'Select Duplicates'}
-            </button>
+            <div className="flex items-center justify-between sm:justify-end px-4 sm:px-0 py-2 sm:py-0 border-t sm:border-t-0 border-neutral-200/80 dark:border-neutral-800/80 bg-neutral-50/70 dark:bg-neutral-900/50 sm:bg-transparent shrink-0">
+              <span className="sm:hidden text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                {selectedIds.size} selected
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  selectedIds.size >= totalNonOriginalCount
+                    ? setSelectedIds(new Set())
+                    : applyPreselectedDuplicates(cleanerData.duplicateGroups)
+                }
+                className="whitespace-nowrap shrink-0 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 hover:underline cursor-pointer"
+              >
+                {selectedIds.size >= totalNonOriginalCount ? 'Deselect All' : 'Select Duplicates'}
+              </button>
+            </div>
           )}
         </div>
 
