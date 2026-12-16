@@ -6,6 +6,7 @@ import axios from 'axios';
 import { Eye, EyeOff, ArrowRight, Loader2 } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
 import SharkLogo from '../components/SharkLogo';
+import { PublicThemeToggle, useCloudGuardTheme } from '../components/Footer';
 import { API_BASE_URL } from '../config';
 
 const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY || '';
@@ -28,6 +29,7 @@ const getNativeAuthConfig = (extra = {}) =>
       : undefined;
 
 export default function AuthPage() {
+  const { isDark } = useCloudGuardTheme();
   const [searchParams] = useSearchParams();
   const urlRedirect = searchParams.get('redirect') || '';
   const urlPlan = searchParams.get('plan') || '';
@@ -737,18 +739,22 @@ export default function AuthPage() {
   };
 
   return (
-    <div className="relative min-h-[100svh] py-8 w-full flex items-center justify-center px-4 bg-[#0a0a0c] overflow-x-clip select-none">
-      
+    <div className="relative min-h-[100svh] py-8 w-full flex items-center justify-center px-4 bg-neutral-50 dark:bg-[#0a0a0c] overflow-x-clip select-none">
+      {/* Subtle Top-Right Theme Toggle */}
+      <div className="fixed top-4 right-4 z-30">
+        <PublicThemeToggle className="bg-white/90 dark:bg-neutral-900/90 border border-neutral-200 dark:border-neutral-800 shadow-sm backdrop-blur-md" />
+      </div>
+
       {/* Subtle Background Grid Pattern & Radial Glow */}
       <div 
-        className="absolute inset-0 bg-[linear-gradient(to_right,#ffffff08_1px,transparent_1px),linear-gradient(to_bottom,#ffffff08_1px,transparent_1px)] bg-[size:40px_40px] pointer-events-none transform-gpu" 
+        className="absolute inset-0 bg-[linear-gradient(to_right,#0000000a_1px,transparent_1px),linear-gradient(to_bottom,#0000000a_1px,transparent_1px)] dark:bg-[linear-gradient(to_right,#ffffff08_1px,transparent_1px),linear-gradient(to_bottom,#ffffff08_1px,transparent_1px)] bg-[size:40px_40px] pointer-events-none transform-gpu" 
       />
       <div
-        className="absolute inset-0 pointer-events-none transform-gpu"
+        className="absolute inset-0 pointer-events-none transform-gpu hidden dark:block"
         style={{ background: 'radial-gradient(circle at 50% 45%, rgba(255,255,255,0.045) 0%, rgba(10,10,12,0) 68%)' }}
       />
 
-      <div className="relative w-full max-w-sm rounded-2xl bg-neutral-900/80 border border-neutral-800 p-5 sm:p-6 shadow-2xl backdrop-blur-xl flex flex-col my-auto transform-gpu">
+      <div className="relative w-full max-w-sm rounded-2xl bg-white/90 dark:bg-neutral-900/80 border border-neutral-200 dark:border-neutral-800 p-5 sm:p-6 shadow-xl dark:shadow-2xl backdrop-blur-xl flex flex-col my-auto transform-gpu">
         
         {/* Brand Header (Clickable Back to Landing Page) */}
         <Link 
@@ -760,7 +766,7 @@ export default function AuthPage() {
           <SharkLogo className="w-14 h-14 sm:w-16 sm:h-16 shrink-0 transition-transform group-hover:scale-105" />
 
           {/* Restored Brand Title */}
-          <h1 className="text-2xl font-bold tracking-tight text-white group-hover:text-neutral-200 transition-colors">
+          <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white group-hover:text-neutral-700 dark:group-hover:text-neutral-200 transition-colors">
             CloudGuard
           </h1>
         </Link>
@@ -769,18 +775,18 @@ export default function AuthPage() {
         {is2FAMode ? (
           /* 2FA CHALLENGE VIEW */
           <div className="flex flex-col">
-            <div className="flex items-center justify-between border-b border-neutral-800 mb-3.5 pb-2">
-              <span className="text-xs font-semibold text-white">Two-Factor Authentication</span>
+            <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 mb-3.5 pb-2">
+              <span className="text-xs font-semibold text-neutral-900 dark:text-white">Two-Factor Authentication</span>
               <button
                 type="button"
                 onClick={handleCancel2FA}
-                className="text-[11px] text-neutral-400 hover:text-white transition-colors cursor-pointer"
+                className="text-[11px] text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
               >
                 ← Back
               </button>
             </div>
 
-            <p className="text-[11px] text-neutral-400 text-center mb-3 leading-relaxed">
+            <p className="text-[11px] text-neutral-600 dark:text-neutral-400 text-center mb-3 leading-relaxed">
               {useBackupCode
                 ? 'Enter one of your 8-character single-use recovery backup codes.'
                 : 'Enter the 6-digit verification code from your authenticator app.'}
@@ -788,7 +794,7 @@ export default function AuthPage() {
 
             <form onSubmit={handleVerify2FA} className="space-y-3">
               <div>
-                <label className="block text-[10px] font-semibold text-neutral-400 uppercase tracking-wider mb-1">
+                <label className="block text-[10px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider mb-1">
                   {useBackupCode ? 'Recovery Backup Code' : 'Authenticator Code'}
                 </label>
                 {useBackupCode ? (
@@ -805,7 +811,7 @@ export default function AuthPage() {
                       if (twoFactorError) setTwoFactorError('');
                     }}
                     placeholder="XXXX-XXXX"
-                    className="w-full px-3 py-2 text-center text-sm font-mono tracking-widest rounded-xl bg-neutral-800/90 border border-neutral-700 text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    className="w-full px-3 py-2 text-center text-sm font-mono tracking-widest rounded-xl bg-neutral-100 dark:bg-neutral-800/90 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                   />
                 ) : (
                   <input
@@ -822,13 +828,13 @@ export default function AuthPage() {
                       if (twoFactorError) setTwoFactorError('');
                     }}
                     placeholder="000000"
-                    className="w-full px-3 py-2 text-center text-lg font-mono tracking-[0.3em] rounded-xl bg-neutral-800/90 border border-neutral-700 text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    className="w-full px-3 py-2 text-center text-lg font-mono tracking-[0.3em] rounded-xl bg-neutral-100 dark:bg-neutral-800/90 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                   />
                 )}
               </div>
 
               {twoFactorError && (
-                <p className="text-[11px] text-red-400 text-center">{twoFactorError}</p>
+                <p className="text-[11px] text-red-500 dark:text-red-400 text-center">{twoFactorError}</p>
               )}
 
               <div className="text-center pt-1">
@@ -839,7 +845,7 @@ export default function AuthPage() {
                     setTwoFactorCode('');
                     setTwoFactorError('');
                   }}
-                  className="text-[11px] text-blue-400 hover:text-blue-300 transition-colors cursor-pointer"
+                  className="text-[11px] text-blue-600 dark:text-blue-400 hover:text-blue-500 dark:hover:text-blue-300 transition-colors cursor-pointer"
                 >
                   {useBackupCode
                     ? 'Use Authenticator App (6-digit code)'
@@ -850,7 +856,7 @@ export default function AuthPage() {
               <button
                 type="submit"
                 disabled={isLoading || !twoFactorCode.trim()}
-                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
+                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
               >
                 {isLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -866,8 +872,8 @@ export default function AuthPage() {
         ) : isOtpMode ? (
           /* OTP VERIFICATION VIEW */
           <div className="flex flex-col">
-            <div className="flex items-center justify-between border-b border-neutral-800 mb-3.5 pb-2">
-              <span className="text-xs font-semibold text-white">Verify Email</span>
+            <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 mb-3.5 pb-2">
+              <span className="text-xs font-semibold text-neutral-900 dark:text-white">Verify Email</span>
               <button
                 type="button"
                 onClick={() => {
@@ -876,14 +882,14 @@ export default function AuthPage() {
                   setFormError('');
                   setOtpError('');
                 }}
-                className="text-[11px] text-neutral-400 hover:text-white transition-colors cursor-pointer"
+                className="text-[11px] text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
               >
                 ← Back
               </button>
             </div>
 
-            <p className="text-[11px] text-neutral-400 text-center mb-3">
-              Check your email for the 6-digit verification code sent to <span className="text-white font-medium">{pendingEmail || formData.email}</span>.
+            <p className="text-[11px] text-neutral-600 dark:text-neutral-400 text-center mb-3">
+              Check your email for the 6-digit verification code sent to <span className="text-neutral-900 dark:text-white font-medium">{pendingEmail || formData.email}</span>.
             </p>
 
             <form onSubmit={handleSubmit} className="space-y-3">
@@ -899,16 +905,16 @@ export default function AuthPage() {
                     onChange={(e) => handleOtpChange(idx, e.target.value)}
                     onKeyDown={(e) => handleOtpKeyDown(idx, e)}
                     onPaste={handleOtpPaste}
-                    className="w-8 h-10 sm:w-9 sm:h-11 text-center text-base font-semibold rounded-lg bg-neutral-800/90 border border-neutral-700 text-white focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    className="w-8 h-10 sm:w-9 sm:h-11 text-center text-base font-semibold rounded-lg bg-neutral-100 dark:bg-neutral-800/90 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                   />
                 ))}
               </div>
 
               {otpError && (
-                <p className="text-[11px] text-red-400 text-center">{otpError}</p>
+                <p className="text-[11px] text-red-500 dark:text-red-400 text-center">{otpError}</p>
               )}
 
-              <div className="text-[11px] text-center text-neutral-400">
+              <div className="text-[11px] text-center text-neutral-600 dark:text-neutral-400">
                 {timer > 0 ? (
                   <span>Resend code in {timer}s</span>
                 ) : (
@@ -916,7 +922,7 @@ export default function AuthPage() {
                     type="button"
                     onClick={handleResendOtp}
                     disabled={isLoading}
-                    className="text-white underline hover:text-neutral-200 cursor-pointer"
+                    className="text-neutral-900 dark:text-white underline hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer"
                   >
                     Resend Code
                   </button>
@@ -926,7 +932,7 @@ export default function AuthPage() {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
+                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
               >
                 {isLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -942,14 +948,14 @@ export default function AuthPage() {
         ) : isNewPasswordMode ? (
           /* NEW PASSWORD VIEW */
           <div className="flex flex-col">
-            <div className="border-b border-neutral-800 mb-3.5 pb-2 text-center">
-              <h3 className="text-xs font-semibold text-white">Secure Your Vault</h3>
-              <p className="text-[10px] text-neutral-400 mt-0.5">Enter your new password below.</p>
+            <div className="border-b border-neutral-200 dark:border-neutral-800 mb-3.5 pb-2 text-center">
+              <h3 className="text-xs font-semibold text-neutral-900 dark:text-white">Secure Your Vault</h3>
+              <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-0.5">Enter your new password below.</p>
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-3">
               <div>
-                <label className="block text-[10px] font-semibold text-neutral-400 uppercase tracking-wider mb-1">
+                <label className="block text-[10px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider mb-1">
                   New Password
                 </label>
                 <div className="relative">
@@ -962,12 +968,12 @@ export default function AuthPage() {
                     value={formData.password}
                     onChange={handleInputChange}
                     placeholder="••••••••"
-                    className="w-full px-3 py-2 pr-9 text-xs rounded-xl bg-neutral-800/90 border border-neutral-700 text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    className="w-full px-3 py-2 pr-9 text-xs rounded-xl bg-neutral-100 dark:bg-neutral-800/90 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
@@ -975,7 +981,7 @@ export default function AuthPage() {
               </div>
 
               <div>
-                <label className="block text-[10px] font-semibold text-neutral-400 uppercase tracking-wider mb-1">
+                <label className="block text-[10px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider mb-1">
                   Confirm Password
                 </label>
                 <div className="relative">
@@ -988,12 +994,12 @@ export default function AuthPage() {
                     value={formData.confirmPassword}
                     onChange={handleInputChange}
                     placeholder="••••••••"
-                    className="w-full px-3 py-2 pr-9 text-xs rounded-xl bg-neutral-800/90 border border-neutral-700 text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    className="w-full px-3 py-2 pr-9 text-xs rounded-xl bg-neutral-100 dark:bg-neutral-800/90 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                   />
                   <button
                     type="button"
                     onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
                   >
                     {showConfirmPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
@@ -1001,13 +1007,13 @@ export default function AuthPage() {
               </div>
 
               {formError && (
-                <p className="text-[11px] text-red-400 text-center">{formError}</p>
+                <p className="text-[11px] text-red-500 dark:text-red-400 text-center">{formError}</p>
               )}
 
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
+                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
               >
                 {isLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -1023,8 +1029,8 @@ export default function AuthPage() {
         ) : isForgotPassword ? (
           /* FORGOT PASSWORD VIEW */
           <div className="flex flex-col">
-            <div className="flex items-center justify-between border-b border-neutral-800 mb-3.5 pb-2">
-              <span className="text-xs font-semibold text-white">Reset Password</span>
+            <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 mb-3.5 pb-2">
+              <span className="text-xs font-semibold text-neutral-900 dark:text-white">Reset Password</span>
               <button
                 type="button"
                 onClick={() => {
@@ -1032,19 +1038,19 @@ export default function AuthPage() {
                   setFormError('');
                   resetTurnstile();
                 }}
-                className="text-[11px] text-neutral-400 hover:text-white transition-colors cursor-pointer"
+                className="text-[11px] text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
               >
                 ← Back to Login
               </button>
             </div>
 
-            <p className="text-[11px] text-neutral-400 mb-3">
+            <p className="text-[11px] text-neutral-600 dark:text-neutral-400 mb-3">
               Enter your email and we'll send a 6-digit verification code to reset your password.
             </p>
 
             <form onSubmit={handleSubmit} className="space-y-3">
               <div>
-                <label className="block text-[10px] font-semibold text-neutral-400 uppercase tracking-wider mb-1">
+                <label className="block text-[10px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider mb-1">
                   Email Address
                 </label>
                 <input
@@ -1056,12 +1062,12 @@ export default function AuthPage() {
                   value={formData.email}
                   onChange={handleInputChange}
                   placeholder="name@domain.com"
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-800/90 border border-neutral-700 text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-100 dark:bg-neutral-800/90 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                 />
               </div>
 
               {formError && (
-                <p className="text-[11px] text-red-400 text-center">{formError}</p>
+                <p className="text-[11px] text-red-500 dark:text-red-400 text-center">{formError}</p>
               )}
 
               {/* Turnstile Bot Protection Widget */}
@@ -1069,7 +1075,7 @@ export default function AuthPage() {
                 <div className="flex flex-col items-center justify-center my-2">
                   <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
                   {turnstileError && (
-                    <p className="text-[11px] text-amber-400 mt-1 text-center">{turnstileError}</p>
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 text-center">{turnstileError}</p>
                   )}
                 </div>
               )}
@@ -1077,7 +1083,7 @@ export default function AuthPage() {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
+                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50"
               >
                 {isLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -1094,7 +1100,7 @@ export default function AuthPage() {
           /* STANDARD LOGIN / SIGN UP VIEW */
           <>
             {/* Tab Switcher */}
-            <div className="flex items-center border-b border-neutral-800 mb-3.5 pb-1">
+            <div className="flex items-center border-b border-neutral-200 dark:border-neutral-800 mb-3.5 pb-1">
               <button
                 type="button"
                 onClick={() => {
@@ -1104,7 +1110,7 @@ export default function AuthPage() {
                   resetTurnstile();
                 }}
                 className={`pb-1.5 text-sm font-semibold transition-colors cursor-pointer mr-5 ${
-                  !isSignUp ? 'text-white border-b-2 border-white' : 'text-neutral-500 hover:text-neutral-300'
+                  !isSignUp ? 'text-neutral-900 border-b-2 border-neutral-900 dark:text-white dark:border-white' : 'text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300'
                 }`}
               >
                 Login
@@ -1118,7 +1124,7 @@ export default function AuthPage() {
                   resetTurnstile();
                 }}
                 className={`pb-1.5 text-sm font-semibold transition-colors cursor-pointer ${
-                  isSignUp ? 'text-white border-b-2 border-white' : 'text-neutral-500 hover:text-neutral-300'
+                  isSignUp ? 'text-neutral-900 border-b-2 border-neutral-900 dark:text-white dark:border-white' : 'text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300'
                 }`}
               >
                 Create Vault
@@ -1132,7 +1138,7 @@ export default function AuthPage() {
                 onError={handleGoogleError}
                 text={isSignUp ? 'signup_with' : 'signin_with'}
                 shape="pill"
-                theme="filled_black"
+                theme={isDark ? 'filled_black' : 'outline'}
                 size="large"
               />
             </div>
@@ -1140,10 +1146,10 @@ export default function AuthPage() {
             {/* 2. Compact "OR" Divider */}
             <div className="relative my-3.5 select-none">
               <div className="absolute inset-0 flex items-center">
-                <div className="w-full border-t border-neutral-800" />
+                <div className="w-full border-t border-neutral-200 dark:border-neutral-800" />
               </div>
               <div className="relative flex justify-center text-[10px] uppercase font-semibold tracking-wider">
-                <span className="bg-neutral-900 px-2.5 text-neutral-500">
+                <span className="bg-white dark:bg-neutral-900 px-2.5 text-neutral-500">
                   Or with email
                 </span>
               </div>
@@ -1153,7 +1159,7 @@ export default function AuthPage() {
             <form onSubmit={handleSubmit} className="space-y-3">
               {isSignUp && (
                 <div>
-                  <label className="block text-[10px] font-semibold text-neutral-400 uppercase tracking-wider mb-1">
+                  <label className="block text-[10px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider mb-1">
                     Full Name
                   </label>
                   <input
@@ -1165,13 +1171,13 @@ export default function AuthPage() {
                     value={formData.name}
                     onChange={handleInputChange}
                     placeholder="John Doe"
-                    className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-800/90 border border-neutral-700 text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-100 dark:bg-neutral-800/90 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                   />
                 </div>
               )}
 
               <div>
-                <label className="block text-[10px] font-semibold text-neutral-400 uppercase tracking-wider mb-1">
+                <label className="block text-[10px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider mb-1">
                   Email Address
                 </label>
                 <input
@@ -1183,13 +1189,13 @@ export default function AuthPage() {
                   value={formData.email}
                   onChange={handleInputChange}
                   placeholder="name@domain.com"
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-800/90 border border-neutral-700 text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-neutral-100 dark:bg-neutral-800/90 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                 />
               </div>
 
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="block text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">
+                  <label className="block text-[10px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
                     Password
                   </label>
                   {!isSignUp && (
@@ -1200,7 +1206,7 @@ export default function AuthPage() {
                         setFormError('');
                         resetTurnstile();
                       }}
-                      className="text-[10px] text-neutral-400 hover:text-white transition-colors cursor-pointer"
+                      className="text-[10px] text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
                     >
                       Forgot Password?
                     </button>
@@ -1216,12 +1222,12 @@ export default function AuthPage() {
                     value={formData.password}
                     onChange={handleInputChange}
                     placeholder="••••••••"
-                    className="w-full px-3 py-2 pr-9 text-xs rounded-xl bg-neutral-800/90 border border-neutral-700 text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    className="w-full px-3 py-2 pr-9 text-xs rounded-xl bg-neutral-100 dark:bg-neutral-800/90 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-white placeholder-neutral-400 dark:placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
@@ -1229,7 +1235,7 @@ export default function AuthPage() {
               </div>
 
               {formError && (
-                <p className="text-[11px] text-red-400 text-center">{formError}</p>
+                <p className="text-[11px] text-red-500 dark:text-red-400 text-center">{formError}</p>
               )}
 
               {/* DPDP Act 2023 Statutory Consent & Age Gating Checkbox */}
@@ -1243,15 +1249,15 @@ export default function AuthPage() {
                       setConsentAgreed(e.target.checked);
                       if (formError) setFormError('');
                     }}
-                    className="mt-0.5 h-4 w-4 rounded border-neutral-700 bg-neutral-900 text-emerald-500 focus:ring-emerald-500/20 cursor-pointer"
+                    className="mt-0.5 h-4 w-4 rounded border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-emerald-500 focus:ring-emerald-500/20 cursor-pointer"
                   />
-                  <label htmlFor="dpdp-consent" className="text-xs text-neutral-400 leading-snug cursor-pointer select-none">
+                  <label htmlFor="dpdp-consent" className="text-xs text-neutral-600 dark:text-neutral-400 leading-snug cursor-pointer select-none">
                     I confirm I am 18 years of age or older, and I consent to the collection and processing of my personal data as described in the{' '}
-                    <a href="/privacy" target="_blank" rel="noreferrer" className="text-emerald-400 hover:underline">
+                    <a href="/privacy" target="_blank" rel="noreferrer" className="text-emerald-600 dark:text-emerald-400 hover:underline">
                       Privacy Policy
                     </a>{' '}
                     and{' '}
-                    <a href="/terms" target="_blank" rel="noreferrer" className="text-emerald-400 hover:underline">
+                    <a href="/terms" target="_blank" rel="noreferrer" className="text-emerald-600 dark:text-emerald-400 hover:underline">
                       Terms of Service
                     </a>.
                   </label>
@@ -1263,7 +1269,7 @@ export default function AuthPage() {
                 <div className="flex flex-col items-center justify-center my-2">
                   <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
                   {turnstileError && (
-                    <p className="text-[11px] text-amber-400 mt-1 text-center">{turnstileError}</p>
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 text-center">{turnstileError}</p>
                   )}
                 </div>
               )}
@@ -1272,7 +1278,7 @@ export default function AuthPage() {
               <button
                 type="submit"
                 disabled={isLoading || (isSignUp && !consentAgreed)}
-                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full mt-2 flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold rounded-xl bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200 active:scale-[0.985] transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -1291,11 +1297,11 @@ export default function AuthPage() {
         {!isSignUp && (
           <p className="mt-3.5 text-[10px] text-center text-neutral-500 leading-relaxed">
             By continuing, you agree to CloudGuard's{' '}
-            <Link className="underline hover:text-neutral-300" to="/terms">
+            <Link className="underline hover:text-neutral-800 dark:hover:text-neutral-300" to="/terms">
               Terms of Service
             </Link>{' '}
             and{' '}
-            <Link className="underline hover:text-neutral-300" to="/privacy">
+            <Link className="underline hover:text-neutral-800 dark:hover:text-neutral-300" to="/privacy">
               Privacy Policy
             </Link>.
           </p>

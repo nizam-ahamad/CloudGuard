@@ -12,7 +12,7 @@ import {
   Smartphone
 } from 'lucide-react';
 import CloudGuardLogo from '../CloudGuardLogo';
-import Footer from '../components/Footer';
+import Footer, { PublicThemeToggle } from '../components/Footer';
 import { isInstalledAppEnvironment } from '../utils/appInstallDetect';
 
 export default function LandingPage() {
@@ -98,11 +98,11 @@ export default function LandingPage() {
   ];
 
   return (
-    <div className="min-h-screen w-full overflow-x-clip bg-black text-[#e3e3e3] font-sans">
+    <div className="min-h-screen w-full overflow-x-clip bg-white dark:bg-black text-neutral-900 dark:text-[#e3e3e3] font-sans transition-colors duration-200 relative">
       
       {/* Subtle Grid Background */}
-      <div className="absolute inset-0 z-0 opacity-20 pointer-events-none transform-gpu" 
-           style={{ backgroundImage: 'radial-gradient(#333 1px, transparent 1px)', backgroundSize: '32px 32px' }}>
+      <div className="absolute inset-0 z-0 opacity-[0.07] dark:opacity-20 pointer-events-none transform-gpu" 
+           style={{ backgroundImage: 'radial-gradient(currentColor 1px, transparent 1px)', backgroundSize: '32px 32px' }}>
       </div>
 
       {/* Top Navigation Bar */}
@@ -114,7 +114,8 @@ export default function LandingPage() {
               CloudGuard
             </span>
           </div>
-          <div className="ml-auto flex items-center gap-2.5 sm:gap-5 shrink-0">
+          <div className="ml-auto flex items-center gap-2 sm:gap-4 shrink-0">
+            <PublicThemeToggle />
             <Link to="/download" className="text-xs font-mono uppercase tracking-widest text-neutral-600 dark:text-slate-300 hover:text-neutral-900 dark:hover:text-white transition-[opacity,color] duration-150 ease-out shrink-0 whitespace-nowrap">
               Download App
             </Link>
@@ -133,27 +134,27 @@ export default function LandingPage() {
         
         {/* Left Side: Hero Text */}
         <div className="w-full flex-1 text-left lg:pt-4">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-neutral-800 bg-neutral-900/60 text-xs font-mono text-neutral-400 mb-6">
-            <Sparkles size={13} className="text-emerald-400" />
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-neutral-200 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900/60 text-xs font-mono text-neutral-600 dark:text-neutral-400 mb-6">
+            <Sparkles size={13} className="text-emerald-600 dark:text-emerald-400" />
             <span>Zero-Trust Cloud Storage Architecture</span>
           </div>
           
           {/* Heading with fixed min-height to eliminate CLS during typewriter transitions */}
-          <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-white mb-8 leading-[1.15]">
+          <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-neutral-900 dark:text-white mb-8 leading-[1.15]">
             <span className="block">CloudGuard Vault.</span>
-            <span className="block text-neutral-400 whitespace-nowrap text-3xl sm:text-4xl lg:text-5xl font-semibold mt-1 min-h-[1.25em] sm:min-h-[1.3em]">
+            <span className="block text-neutral-500 dark:text-neutral-400 whitespace-nowrap text-3xl sm:text-4xl lg:text-5xl font-semibold mt-1 min-h-[1.25em] sm:min-h-[1.3em]">
               {heroText}
               <span className="animate-pulse">|</span>
             </span>
           </h1>
 
-          <p className="text-xl text-[#888] max-w-xl mb-12 font-light leading-relaxed">
+          <p className="text-xl text-neutral-600 dark:text-[#888] max-w-xl mb-12 font-light leading-relaxed">
             A secure cloud file vault with real-time malware defense. Store, preview, and share your personal and enterprise files with full privacy.
           </p>
           <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-start gap-3 sm:gap-4 w-full">
             <Link 
               to="/login" 
-              className="w-full sm:w-auto inline-flex items-center justify-center py-3.5 px-6 sm:px-6 sm:py-3 bg-[#e3e3e3] text-black hover:bg-[#c4c7c5] transition-[transform,opacity,background-color,border-color] duration-150 ease-out active:scale-[0.985] transform-gpu rounded font-medium text-lg shadow-[0_0_30px_rgba(227,227,227,0.15)] gap-2 whitespace-nowrap"
+              className="w-full sm:w-auto inline-flex items-center justify-center py-3.5 px-6 sm:px-6 sm:py-3 bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-[#e3e3e3] dark:text-black dark:hover:bg-[#c4c7c5] transition-[transform,opacity,background-color,border-color] duration-150 ease-out active:scale-[0.985] transform-gpu rounded font-medium text-lg shadow-sm dark:shadow-[0_0_30px_rgba(227,227,227,0.15)] gap-2 whitespace-nowrap"
             >
               <span>Initialize Vault</span>
               <ArrowRight size={18} />
@@ -173,7 +174,7 @@ export default function LandingPage() {
         {/* Right Side: Terminal Window */}
         <div className="w-full lg:w-5/12 flex flex-col gap-6 min-w-0">
           
-          <div className="w-full bg-[#050505] border border-[#222] rounded-xl shadow-2xl overflow-hidden">
+          <div className="w-full bg-[#050505] border border-neutral-200 dark:border-[#222] rounded-xl shadow-xl dark:shadow-2xl overflow-hidden">
             <div className="flex items-center gap-2 px-4 py-3 border-b border-[#333] bg-[#0a0a0a]">
               <Terminal className="text-[#888]" size={16} />
               <span className="font-mono text-xs text-[#888]">ml_pipeline.py</span>
@@ -190,17 +191,17 @@ export default function LandingPage() {
             </div>
           </div>
 
-          <div className="w-full bg-[#0a0a0a] border border-[#222] rounded-xl shadow-2xl p-6">
+          <div className="w-full bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-[#222] rounded-xl shadow-sm dark:shadow-2xl p-6">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="font-mono text-xs text-[#888]">/src/dashboard/MyFiles.jsx</h3>
-              <ShieldCheck className="text-[#555]" size={18} />
+              <h3 className="font-mono text-xs text-neutral-500 dark:text-[#888]">/src/dashboard/MyFiles.jsx</h3>
+              <ShieldCheck className="text-neutral-400 dark:text-[#555]" size={18} />
             </div>
-            <div className="p-3 bg-[#111] border border-[#222] rounded flex items-center justify-between">
+            <div className="p-3 bg-neutral-50 dark:bg-[#111] border border-neutral-200 dark:border-[#222] rounded flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <FileCode2 className="text-[#888]" size={18} />
-                <span className="font-medium text-[#e3e3e3] text-sm">cloud_storage_keys.pem</span>
+                <FileCode2 className="text-neutral-500 dark:text-[#888]" size={18} />
+                <span className="font-medium text-neutral-900 dark:text-[#e3e3e3] text-sm">cloud_storage_keys.pem</span>
               </div>
-              <span className="font-mono text-[10px] text-green-500 bg-green-500/10 px-2 py-1 rounded border border-green-500/20">CLEAN</span>
+              <span className="font-mono text-[10px] text-emerald-700 dark:text-green-500 bg-emerald-500/10 px-2 py-1 rounded border border-emerald-500/20 dark:border-green-500/20">CLEAN</span>
             </div>
           </div>
 
@@ -210,14 +211,14 @@ export default function LandingPage() {
 
       {/* Feature Highlights: 3 Simplified Cards */}
       <section
-        className="w-full max-w-[1400px] mx-auto pt-20 pb-24 px-8 border-t border-[#222] relative z-10"
+        className="w-full max-w-[1400px] mx-auto pt-20 pb-24 px-8 border-t border-neutral-200 dark:border-[#222] relative z-10"
         style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 480px' }}
       >
         <div className="max-w-2xl mb-16">
-          <h2 className="text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[#e3e3e3] mb-4">
+          <h2 className="text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-neutral-900 dark:text-[#e3e3e3] mb-4">
             Security and simplicity, combined.
           </h2>
-          <p className="text-neutral-400 font-light leading-relaxed">
+          <p className="text-neutral-600 dark:text-neutral-400 font-light leading-relaxed">
             Everything you need to store, inspect, and access your files without worrying about security threats.
           </p>
         </div>
@@ -225,40 +226,40 @@ export default function LandingPage() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
           
           {/* Card 1: Automatic Virus Scanning */}
-          <div className="group bg-[#0a0a0a] border border-neutral-800 p-8 rounded-2xl relative transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu hover:border-neutral-600 flex flex-col justify-start">
-            <div className="w-12 h-12 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400 mb-6 group-hover:scale-105 transition-transform duration-150 ease-out transform-gpu">
+          <div className="group bg-neutral-50 dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-8 rounded-2xl relative transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu hover:border-neutral-400 dark:hover:border-neutral-600 flex flex-col justify-start">
+            <div className="w-12 h-12 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-600 dark:text-purple-400 mb-6 group-hover:scale-105 transition-transform duration-150 ease-out transform-gpu">
               <ShieldCheck size={24} />
             </div>
-            <h3 className="text-xl font-medium text-[#e3e3e3] mb-3 tracking-tight">
+            <h3 className="text-xl font-medium text-neutral-900 dark:text-[#e3e3e3] mb-3 tracking-tight">
               Automatic Virus Scanning
             </h3>
-            <p className="text-neutral-400 text-sm leading-relaxed font-light">
+            <p className="text-neutral-600 dark:text-neutral-400 text-sm leading-relaxed font-light">
               Every file you upload is checked for malware and hidden threats in real time. Dangerous files are stopped before they ever reach your storage.
             </p>
           </div>
 
           {/* Card 2: Private & Fully Encrypted */}
-          <div className="group bg-[#0a0a0a] border border-neutral-800 p-8 rounded-2xl relative transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu hover:border-neutral-600 flex flex-col justify-start">
-            <div className="w-12 h-12 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400 mb-6 group-hover:scale-105 transition-transform duration-150 ease-out transform-gpu">
+          <div className="group bg-neutral-50 dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-8 rounded-2xl relative transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu hover:border-neutral-400 dark:hover:border-neutral-600 flex flex-col justify-start">
+            <div className="w-12 h-12 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-600 dark:text-blue-400 mb-6 group-hover:scale-105 transition-transform duration-150 ease-out transform-gpu">
               <Lock size={24} />
             </div>
-            <h3 className="text-xl font-medium text-[#e3e3e3] mb-3 tracking-tight">
+            <h3 className="text-xl font-medium text-neutral-900 dark:text-[#e3e3e3] mb-3 tracking-tight">
               Private & Fully Encrypted
             </h3>
-            <p className="text-neutral-400 text-sm leading-relaxed font-light">
+            <p className="text-neutral-600 dark:text-neutral-400 text-sm leading-relaxed font-light">
               Your files are stored in an encrypted vault built on secure cloud infrastructure. Only you hold the access to open, download, or share them.
             </p>
           </div>
 
           {/* Card 3: Instant Video & File Previews */}
-          <div className="group bg-[#0a0a0a] border border-neutral-800 p-8 rounded-2xl relative transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu hover:border-neutral-600 flex flex-col justify-start">
-            <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-6 group-hover:scale-105 transition-transform duration-150 ease-out transform-gpu">
+          <div className="group bg-neutral-50 dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 p-8 rounded-2xl relative transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu hover:border-neutral-400 dark:hover:border-neutral-600 flex flex-col justify-start">
+            <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400 mb-6 group-hover:scale-105 transition-transform duration-150 ease-out transform-gpu">
               <PlayCircle size={24} />
             </div>
-            <h3 className="text-xl font-medium text-[#e3e3e3] mb-3 tracking-tight">
+            <h3 className="text-xl font-medium text-neutral-900 dark:text-[#e3e3e3] mb-3 tracking-tight">
               Instant Video & File Previews
             </h3>
-            <p className="text-neutral-400 text-sm leading-relaxed font-light">
+            <p className="text-neutral-600 dark:text-neutral-400 text-sm leading-relaxed font-light">
               Watch videos and preview documents directly in your browser with zero lag and no forced downloads.
             </p>
           </div>
@@ -268,14 +269,14 @@ export default function LandingPage() {
 
       {/* FAQ Accordion Section */}
       <section
-        className="w-full max-w-[1000px] mx-auto py-20 px-8 border-t border-[#222] relative z-10"
+        className="w-full max-w-[1000px] mx-auto py-20 px-8 border-t border-neutral-200 dark:border-[#222] relative z-10"
         style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 480px' }}
       >
         <div className="text-center max-w-2xl mx-auto mb-16">
-          <h2 className="text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[#e3e3e3] mb-4">
+          <h2 className="text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-neutral-900 dark:text-[#e3e3e3] mb-4">
             Frequently Asked Questions
           </h2>
-          <p className="text-neutral-400 font-light leading-relaxed">
+          <p className="text-neutral-600 dark:text-neutral-400 font-light leading-relaxed">
             Everything you need to know about using CloudGuard Vault to secure and access your files.
           </p>
         </div>
@@ -286,7 +287,7 @@ export default function LandingPage() {
             return (
               <div 
                 key={index}
-                className="bg-[#0a0a0a] border border-neutral-800 rounded-xl overflow-hidden transition-colors hover:border-neutral-700"
+                className="bg-neutral-50 dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 rounded-xl overflow-hidden transition-colors hover:border-neutral-400 dark:hover:border-neutral-700"
               >
                 <button
                   type="button"
@@ -294,16 +295,16 @@ export default function LandingPage() {
                   className="w-full text-left px-6 py-5 flex items-center justify-between gap-4 focus:outline-none"
                   aria-expanded={isOpen}
                 >
-                  <span className="text-base sm:text-lg font-medium text-[#e3e3e3] tracking-tight">
+                  <span className="text-base sm:text-lg font-medium text-neutral-900 dark:text-[#e3e3e3] tracking-tight">
                     {item.question || item.q}
                   </span>
                   <ChevronDown 
                     size={20} 
-                    className={`text-neutral-400 flex-shrink-0 transition-transform duration-300 ${isOpen ? 'rotate-180 text-white' : ''}`}
+                    className={`text-neutral-500 dark:text-neutral-400 flex-shrink-0 transition-transform duration-300 ${isOpen ? 'rotate-180 text-neutral-900 dark:text-white' : ''}`}
                   />
                 </button>
                 {isOpen && (
-                  <div className="px-6 pb-6 pt-1 text-sm text-neutral-400 font-light leading-relaxed border-t border-neutral-900">
+                  <div className="px-6 pb-6 pt-1 text-sm text-neutral-600 dark:text-neutral-400 font-light leading-relaxed border-t border-neutral-200 dark:border-neutral-900">
                     {item.answer || item.a}
                   </div>
                 )}
@@ -315,7 +316,7 @@ export default function LandingPage() {
 
       {/* Big Bottom CTA */}
       <section
-        className="w-full py-12 sm:py-20 px-4 text-center relative overflow-hidden border-t border-[#222]"
+        className="w-full py-12 sm:py-20 px-4 text-center relative overflow-hidden border-t border-neutral-200 dark:border-[#222]"
         style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 480px' }}
       >
         {/* Subtle Radial Glow Effect behind CTA */}
@@ -325,13 +326,13 @@ export default function LandingPage() {
         ></div>
 
         <div className="relative z-10 max-w-3xl mx-auto">
-          <h2 className="text-3xl sm:text-5xl md:text-6xl font-bold text-[#e3e3e3] mb-4 sm:mb-6 tracking-tight">Ready to secure your digital assets?</h2>
-          <p className="text-neutral-400 text-base sm:text-lg mb-8 sm:mb-10 font-light max-w-xl mx-auto">
+          <h2 className="text-3xl sm:text-5xl md:text-6xl font-bold text-neutral-900 dark:text-[#e3e3e3] mb-4 sm:mb-6 tracking-tight">Ready to secure your digital assets?</h2>
+          <p className="text-neutral-600 dark:text-neutral-400 text-base sm:text-lg mb-8 sm:mb-10 font-light max-w-xl mx-auto">
             Join the next generation of cloud storage. Experience zero-trust file management with real-time AI threat detection.
           </p>
           <Link 
             to="/login" 
-            className="w-full sm:w-auto inline-flex items-center justify-center px-8 py-3.5 rounded font-medium text-black bg-white hover:bg-neutral-200 transition-[transform,opacity,background-color,border-color] duration-150 ease-out active:scale-[0.985] transform-gpu gap-2"
+            className="w-full sm:w-auto inline-flex items-center justify-center px-8 py-3.5 rounded font-medium bg-neutral-900 text-white hover:bg-neutral-800 dark:text-black dark:bg-white dark:hover:bg-neutral-200 transition-[transform,opacity,background-color,border-color] duration-150 ease-out active:scale-[0.985] transform-gpu gap-2"
           >
             <span>Open Your Vault Now</span>
             <ArrowRight size={18} />

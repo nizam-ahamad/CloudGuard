@@ -13,7 +13,7 @@ import {
   Info
 } from 'lucide-react';
 import CloudGuardLogo from '../CloudGuardLogo';
-import Footer from '../components/Footer';
+import Footer, { PublicThemeToggle } from '../components/Footer';
 import axios from 'axios';
 import toast, { Toaster } from 'react-hot-toast';
 
@@ -838,18 +838,19 @@ export default function Pricing() {
   const modalPeriodSuffix = billingCycle === 'annual' ? '/yr' : '/mo';
 
   return (
-    <div className="min-h-screen bg-[#0a0a0a] text-neutral-300 font-sans selection:bg-cyan-500/30 selection:text-white">
+    <div className="min-h-screen bg-neutral-50 dark:bg-[#0a0a0a] text-neutral-700 dark:text-neutral-300 font-sans selection:bg-cyan-500/30 selection:text-neutral-900 dark:selection:text-white">
       {/* Top Header */}
       <header className="sticky top-0 z-40 w-full bg-white dark:bg-[#0a0a0a] border-b border-neutral-200 dark:border-neutral-800/90 transform-gpu">
         <div className="w-full h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
           <Link to="/" className="inline-flex items-center gap-3 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors group shrink-0">
             <ArrowLeft size={18} className="transition-transform duration-150 ease-out group-hover:-translate-x-1 transform-gpu" />
             <div className="flex items-center gap-2">
-              <CloudGuardLogo className="h-7 w-auto flex-shrink-0 text-white fill-current invert dark:invert" />
+              <CloudGuardLogo className="h-7 w-auto flex-shrink-0" />
               <span className="font-semibold text-neutral-900 dark:text-white tracking-tight whitespace-nowrap">CloudGuard</span>
             </div>
           </Link>
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+            <PublicThemeToggle />
             <Link 
               to={ctaLink} 
               className="text-xs font-mono uppercase tracking-widest text-neutral-700 dark:text-slate-300 hover:text-neutral-900 dark:hover:text-white px-3 sm:px-4 py-2 border border-neutral-300 dark:border-[#262626] hover:border-neutral-500 rounded-lg transition-colors shrink-0 whitespace-nowrap"
@@ -864,27 +865,27 @@ export default function Pricing() {
       <main className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-7 sm:pt-10 pb-12 lg:pb-16">
         {/* Title Section */}
         <div className="text-center max-w-3xl mx-auto mb-12">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-cyan-500/30 bg-cyan-500/10 text-xs font-mono text-cyan-400 mb-4">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-cyan-500/30 bg-cyan-500/10 text-xs font-mono text-cyan-700 dark:text-cyan-400 mb-4">
             <ShieldCheck size={14} />
             <span>Transparent, Zero-Surprise Cloud Storage</span>
           </div>
-          <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold tracking-tight text-white mb-4">
+          <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold tracking-tight text-neutral-900 dark:text-white mb-4">
             Predictable Capacity. Uncompromised Security.
           </h1>
-          <p className="text-base sm:text-lg text-neutral-400 leading-relaxed">
+          <p className="text-base sm:text-lg text-neutral-600 dark:text-neutral-400 leading-relaxed">
             Every plan includes our complete suite of zero-trust cryptography and real-time threat scanning. 
             Choose the capacity your vault demands.
           </p>
 
           {/* Billing Switch */}
-          <div className="mt-8 inline-flex items-center p-1.5 rounded-xl bg-[#141414] border border-[#262626]">
+          <div className="mt-8 inline-flex items-center p-1.5 rounded-xl bg-neutral-200/80 dark:bg-[#141414] border border-neutral-300/80 dark:border-[#262626]">
             <button
               type="button"
               onClick={() => handleCycleChange('monthly')}
               className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer ${
                 billingCycle === 'monthly'
-                  ? 'bg-neutral-800 text-white shadow-sm'
-                  : 'text-neutral-400 hover:text-white'
+                  ? 'bg-white dark:bg-neutral-800 text-neutral-900 dark:text-white shadow-sm'
+                  : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
               }`}
             >
               Monthly Billing
@@ -895,12 +896,12 @@ export default function Pricing() {
               className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu cursor-pointer ${
                 billingCycle === 'annual'
                   ? 'bg-cyan-500 text-black font-semibold shadow-sm shadow-cyan-500/30'
-                  : 'text-neutral-400 hover:text-white'
+                  : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
               }`}
             >
               <span>Annual Billing</span>
               <span className={`text-[10px] uppercase font-mono px-1.5 py-0.5 rounded ${
-                billingCycle === 'annual' ? 'bg-black/20 text-black' : 'bg-cyan-500/20 text-cyan-400'
+                billingCycle === 'annual' ? 'bg-black/20 text-black' : 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-400'
               }`}>
                 Save ~20%
               </span>
@@ -961,8 +962,8 @@ export default function Pricing() {
                 key={plan.id}
                 className={`relative rounded-2xl flex flex-col justify-between p-6 transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu ${
                   plan.popular
-                    ? 'bg-[#141414] border-2 border-cyan-500/80 shadow-xl shadow-cyan-500/10'
-                    : 'bg-[#141414] border border-[#262626] hover:border-neutral-700'
+                    ? 'bg-white dark:bg-[#141414] border-2 border-cyan-500/80 shadow-xl shadow-cyan-500/10'
+                    : 'bg-white dark:bg-[#141414] border border-neutral-200 dark:border-[#262626] hover:border-neutral-300 dark:hover:border-neutral-700 shadow-sm dark:shadow-none'
                 }`}
               >
                 {plan.badge && (
@@ -975,19 +976,19 @@ export default function Pricing() {
 
                 <div>
                   <div className="mb-4">
-                    <h2 className="text-xl font-bold text-white tracking-tight">{plan.name}</h2>
-                    <p className="text-xs text-neutral-400 mt-1 min-h-[32px]">{plan.tagline}</p>
+                    <h2 className="text-xl font-bold text-neutral-900 dark:text-white tracking-tight">{plan.name}</h2>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 min-h-[32px]">{plan.tagline}</p>
                   </div>
 
-                  <div className="py-4 border-y border-[#262626] mb-6">
+                  <div className="py-4 border-y border-neutral-200 dark:border-[#262626] mb-6">
                     <div className="flex items-baseline gap-1">
-                      <span className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">{plan.price}</span>
-                      <span className="text-xs text-neutral-400 font-mono">{plan.periodText}</span>
+                      <span className="text-3xl sm:text-4xl font-extrabold text-neutral-900 dark:text-white tracking-tight">{plan.price}</span>
+                      <span className="text-xs text-neutral-500 dark:text-neutral-400 font-mono">{plan.periodText}</span>
                     </div>
                     <div className="mt-2 flex items-center justify-between text-xs">
-                      <span className="text-cyan-400 font-mono font-medium">{plan.storage} Storage</span>
+                      <span className="text-cyan-700 dark:text-cyan-400 font-mono font-medium">{plan.storage} Storage</span>
                       {billingCycle === 'annual' && plan.savings && (
-                        <span className="text-emerald-400 font-mono">{plan.savings}</span>
+                        <span className="text-emerald-600 dark:text-emerald-400 font-mono">{plan.savings}</span>
                       )}
                     </div>
                   </div>
@@ -996,8 +997,8 @@ export default function Pricing() {
                     <span className="text-[11px] font-mono uppercase text-neutral-500 tracking-wider">Included Capacity</span>
                     <ul className="space-y-2.5">
                       {plan.features.map((feature, idx) => (
-                        <li key={idx} className="flex items-start gap-2.5 text-xs text-neutral-300">
-                          <Check size={14} className="text-cyan-400 mt-0.5 shrink-0" />
+                        <li key={idx} className="flex items-start gap-2.5 text-xs text-neutral-700 dark:text-neutral-300">
+                          <Check size={14} className="text-cyan-600 dark:text-cyan-400 mt-0.5 shrink-0" />
                           <span>{feature}</span>
                         </li>
                       ))}
@@ -1026,8 +1027,8 @@ export default function Pricing() {
                       onClick={(e) => e.preventDefault()}
                       className={
                         plan.ctaText === 'Active in Vault'
-                          ? 'w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-center transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu inline-flex items-center justify-center gap-2 bg-neutral-800 text-white border border-neutral-700 cursor-not-allowed opacity-75 select-none pointer-events-none'
-                          : 'w-full py-2.5 px-4 rounded-xl text-xs font-semibold bg-neutral-900/60 text-neutral-500 border border-neutral-800 cursor-not-allowed flex items-center justify-center gap-1.5 select-none pointer-events-none'
+                          ? 'w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-center transition-[transform,opacity,background-color,border-color] duration-150 ease-out transform-gpu inline-flex items-center justify-center gap-2 bg-neutral-100 dark:bg-neutral-800 text-neutral-800 dark:text-white border border-neutral-300 dark:border-neutral-700 cursor-not-allowed opacity-75 select-none pointer-events-none'
+                          : 'w-full py-2.5 px-4 rounded-xl text-xs font-semibold bg-neutral-100 dark:bg-neutral-900/60 text-neutral-500 border border-neutral-200 dark:border-neutral-800 cursor-not-allowed flex items-center justify-center gap-1.5 select-none pointer-events-none'
                       }
                     >
                       <span>{plan.ctaText}</span>
@@ -1040,11 +1041,11 @@ export default function Pricing() {
                         <button
                           disabled={true}
                           type="button"
-                          className="w-full py-2.5 rounded-xl text-xs font-semibold bg-neutral-800/80 text-neutral-400 border border-neutral-700/60 cursor-not-allowed opacity-75 select-none"
+                          className="w-full py-2.5 rounded-xl text-xs font-semibold bg-neutral-200 dark:bg-neutral-800/80 text-neutral-600 dark:text-neutral-400 border border-neutral-300 dark:border-neutral-700/60 cursor-not-allowed opacity-75 select-none"
                         >
                           <span>Switches at Renewal ({formattedExpiryDate})</span>
                         </button>
-                        <p className="text-[11px] text-neutral-400 text-center mt-2 leading-relaxed">
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 text-center mt-2 leading-relaxed">
                           Annual plans remain active until expiry. Need more storage today? Switch to Annual billing above.
                         </p>
                       </div>
@@ -1057,7 +1058,7 @@ export default function Pricing() {
                         disabled={true}
                         type="button"
                         onClick={(e) => e.preventDefault()}
-                        className="w-full py-2.5 rounded-xl text-xs font-semibold bg-neutral-800/80 text-emerald-400 border border-emerald-500/30 cursor-not-allowed opacity-75 select-none pointer-events-none flex items-center justify-center gap-1.5"
+                        className="w-full py-2.5 rounded-xl text-xs font-semibold bg-emerald-50 dark:bg-neutral-800/80 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 cursor-not-allowed opacity-75 select-none pointer-events-none flex items-center justify-center gap-1.5"
                       >
                         <span>✓ Current Plan</span>
                       </button>
@@ -1131,13 +1132,13 @@ export default function Pricing() {
         </div>
 
         {/* Uniform Security Standard Section */}
-        <section className="mb-16 bg-[#141414] border border-[#262626] rounded-2xl p-6 sm:p-8 lg:p-10">
+        <section className="mb-16 bg-white dark:bg-[#141414] border border-neutral-200 dark:border-[#262626] rounded-2xl p-6 sm:p-8 lg:p-10 shadow-sm dark:shadow-none">
           <div className="max-w-2xl mb-8">
-            <span className="text-xs font-mono uppercase text-cyan-400 tracking-wider">Uniform Platform Standard</span>
-            <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight mt-1">
+            <span className="text-xs font-mono uppercase text-cyan-700 dark:text-cyan-400 tracking-wider">Uniform Platform Standard</span>
+            <h2 className="text-2xl sm:text-3xl font-bold text-neutral-900 dark:text-white tracking-tight mt-1">
               Enterprise Security Built Into Every Single Byte
             </h2>
-            <p className="text-xs sm:text-sm text-neutral-400 mt-2 leading-relaxed">
+            <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-400 mt-2 leading-relaxed">
               We never gate encryption protocols, bandwidth speeds, or malware scanning behind higher tiers. 
               The identical security architecture shields every account from Day 1.
             </p>
@@ -1147,12 +1148,12 @@ export default function Pricing() {
             {UNIFORM_SECURITY_FEATURES.map((item, idx) => {
               const Icon = item.icon;
               return (
-                <div key={idx} className="p-5 rounded-xl bg-[#0a0a0a] border border-[#262626] flex flex-col justify-start">
-                  <div className="w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400 mb-3">
+                <div key={idx} className="p-5 rounded-xl bg-neutral-50 dark:bg-[#0a0a0a] border border-neutral-200/80 dark:border-[#262626] flex flex-col justify-start">
+                  <div className="w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-700 dark:text-cyan-400 mb-3">
                     <Icon size={16} />
                   </div>
-                  <h3 className="text-sm font-semibold text-white mb-1.5">{item.title}</h3>
-                  <p className="text-xs text-neutral-400 leading-relaxed">{item.desc}</p>
+                  <h3 className="text-sm font-semibold text-neutral-900 dark:text-white mb-1.5">{item.title}</h3>
+                  <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">{item.desc}</p>
                 </div>
               );
             })}
@@ -1161,18 +1162,18 @@ export default function Pricing() {
 
         {/* Zero-Parking Policy Notice Box */}
         <section className="mb-16">
-          <div className="p-6 sm:p-8 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex flex-col md:flex-row items-start gap-5">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+          <div className="p-6 sm:p-8 bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 rounded-2xl flex flex-col md:flex-row items-start gap-5">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 dark:bg-amber-500/20 border border-amber-400/40 dark:border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
               <AlertTriangle size={20} />
             </div>
             <div className="space-y-2">
-              <h3 className="text-base font-semibold text-amber-300 tracking-tight">
+              <h3 className="text-base font-semibold text-amber-900 dark:text-amber-300 tracking-tight">
                 Zero Forever-Free Policy
               </h3>
-              <p className="text-xs sm:text-sm text-amber-200/90 leading-relaxed">
+              <p className="text-xs sm:text-sm text-amber-900/80 dark:text-amber-200/90 leading-relaxed">
                 Unpaid vaults are never held indefinitely. Accounts that do not upgrade within the 14-day trial receive a 7-day read-only grace period to download assets before an automated, irreversible cryptographic purge to ₹0.00 storage cost.
               </p>
-              <div className="pt-2 flex flex-wrap gap-4 text-xs font-mono text-amber-400/90">
+              <div className="pt-2 flex flex-wrap gap-4 text-xs font-mono text-amber-700 dark:text-amber-400/90">
                 <Link to="/terms#section-2" className="hover:underline">Read Terms &amp; Conditions &rarr;</Link>
                 <Link to="/refund-policy" className="hover:underline">Review Refund Policy &rarr;</Link>
               </div>

@@ -16,7 +16,7 @@ import {
   Bug,
 } from 'lucide-react';
 import CloudGuardLogo from '../CloudGuardLogo';
-import Footer from '../components/Footer';
+import Footer, { PublicThemeToggle } from '../components/Footer';
 
 export default function SecurityTrust() {
   useEffect(() => {
@@ -40,6 +40,7 @@ export default function SecurityTrust() {
             </div>
           </Link>
           <div className="flex items-center gap-2.5 shrink-0">
+            <PublicThemeToggle />
             <Link
               to="/privacy"
               className="text-xs font-mono text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors border border-neutral-200 dark:border-[#262626] px-3 py-1.5 rounded hover:border-neutral-300 dark:hover:border-neutral-700 shrink-0 whitespace-nowrap"

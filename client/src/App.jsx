@@ -1023,8 +1023,27 @@ function AppContent() {
     } else {
       root.classList.remove('dark');
     }
-    localStorage.setItem('theme', theme);
+    try {
+      localStorage.setItem('theme', theme);
+    } catch (_) {}
+    window.dispatchEvent(new CustomEvent('cloudguard:theme-changed', { detail: theme }));
   }, [theme]);
+
+  useEffect(() => {
+    const syncTheme = (e) => {
+      if (e?.type === 'cloudguard:theme-changed' && (e.detail === 'light' || e.detail === 'dark')) {
+        setTheme((prev) => (prev === e.detail ? prev : e.detail));
+      } else if (e?.type === 'storage' && e.key === 'theme' && (e.newValue === 'light' || e.newValue === 'dark')) {
+        setTheme((prev) => (prev === e.newValue ? prev : e.newValue));
+      }
+    };
+    window.addEventListener('cloudguard:theme-changed', syncTheme);
+    window.addEventListener('storage', syncTheme);
+    return () => {
+      window.removeEventListener('cloudguard:theme-changed', syncTheme);
+      window.removeEventListener('storage', syncTheme);
+    };
+  }, []);
 
   // Dynamic token verification helper (supports legacy token & HttpOnly cookie session):
   const getActiveToken = () => {
@@ -2307,7 +2326,11 @@ function AppContent() {
           status: err.response.status,
           url: `${API_BASE_URL}/api/files`,
         });
+        const savedTheme = localStorage.getItem('theme');
         localStorage.clear();
+        if (savedTheme === 'light' || savedTheme === 'dark') {
+          localStorage.setItem('theme', savedTheme);
+        }
         sessionStorage.clear();
         window.location.href = '/login?expired=true';
         return;

@@ -8,17 +8,15 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Moon,
   PlusSquare,
   Share,
   ShieldCheck,
   Smartphone,
   Sparkles,
-  Sun,
   X,
 } from 'lucide-react';
 import CloudGuardLogo from '../CloudGuardLogo';
-import Footer from '../components/Footer';
+import Footer, { PublicThemeToggle } from '../components/Footer';
 import { API_BASE_URL } from '../config';
 
 const DEFAULT_ANDROID_INFO = {
@@ -78,13 +76,6 @@ export default function DownloadApp() {
 
   const [activeTab, setActiveTab] = useState(() => (isIosVisitor ? 'ios' : 'android'));
   const [hasSession, setHasSession] = useState(() => isUserSignedIn());
-  const [theme, setTheme] = useState(() => {
-    try {
-      return localStorage.getItem('theme') || 'dark';
-    } catch (_) {
-      return 'dark';
-    }
-  });
 
   const [versionInfo, setVersionInfo] = useState({
     android: DEFAULT_ANDROID_INFO,
@@ -99,18 +90,6 @@ export default function DownloadApp() {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
     document.title = 'Download CloudGuard – Android App & iOS Web App';
   }, []);
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-    try {
-      localStorage.setItem('theme', theme);
-    } catch (_) {}
-  }, [theme]);
 
   useEffect(() => {
     let isMounted = true;
@@ -219,19 +198,7 @@ export default function DownloadApp() {
           </Link>
 
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-              aria-label="Toggle theme"
-              title="Toggle theme"
-              className="p-2 rounded-lg text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
-            >
-              {theme === 'dark' ? (
-                <Sun className="w-4 h-4 text-amber-400" />
-              ) : (
-                <Moon className="w-4 h-4 text-neutral-700" />
-              )}
-            </button>
+            <PublicThemeToggle />
 
             <Link
               to={hasSession ? '/dashboard' : '/login'}
