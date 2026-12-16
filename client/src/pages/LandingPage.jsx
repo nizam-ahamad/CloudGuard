@@ -8,10 +8,12 @@ import {
   ArrowRight,
   Sparkles,
   Lock,
-  PlayCircle
+  PlayCircle,
+  Smartphone
 } from 'lucide-react';
 import CloudGuardLogo from '../CloudGuardLogo';
 import Footer from '../components/Footer';
+import { isInstalledAppEnvironment } from '../utils/appInstallDetect';
 
 export default function LandingPage() {
   const [heroText, setHeroText] = useState('');
@@ -112,7 +114,10 @@ export default function LandingPage() {
               CloudGuard
             </span>
           </div>
-          <div className="ml-auto flex items-center gap-3 sm:gap-5 shrink-0">
+          <div className="ml-auto flex items-center gap-2.5 sm:gap-5 shrink-0">
+            <Link to="/download" className="text-xs font-mono uppercase tracking-widest text-neutral-600 dark:text-slate-300 hover:text-neutral-900 dark:hover:text-white transition-[opacity,color] duration-150 ease-out shrink-0 whitespace-nowrap">
+              Download App
+            </Link>
             <Link to="/pricing" className="text-xs font-mono uppercase tracking-widest text-neutral-600 dark:text-slate-300 hover:text-neutral-900 dark:hover:text-white transition-[opacity,color] duration-150 ease-out shrink-0 whitespace-nowrap">
               Pricing
             </Link>
@@ -145,14 +150,23 @@ export default function LandingPage() {
           <p className="text-xl text-[#888] max-w-xl mb-12 font-light leading-relaxed">
             A secure cloud file vault with real-time malware defense. Store, preview, and share your personal and enterprise files with full privacy.
           </p>
-          <div className="flex items-center justify-start gap-4 w-full">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-start gap-3 sm:gap-4 w-full">
             <Link 
               to="/login" 
-              className="w-full sm:w-auto inline-flex items-center justify-center py-3.5 px-6 sm:px-6 sm:py-3 bg-[#e3e3e3] text-black hover:bg-[#c4c7c5] transition-[transform,opacity,background-color,border-color] duration-150 ease-out active:scale-[0.985] transform-gpu rounded font-medium text-lg shadow-[0_0_30px_rgba(227,227,227,0.15)] gap-2"
+              className="w-full sm:w-auto inline-flex items-center justify-center py-3.5 px-6 sm:px-6 sm:py-3 bg-[#e3e3e3] text-black hover:bg-[#c4c7c5] transition-[transform,opacity,background-color,border-color] duration-150 ease-out active:scale-[0.985] transform-gpu rounded font-medium text-lg shadow-[0_0_30px_rgba(227,227,227,0.15)] gap-2 whitespace-nowrap"
             >
               <span>Initialize Vault</span>
               <ArrowRight size={18} />
             </Link>
+            {!isInstalledAppEnvironment() && (
+              <Link
+                to="/download"
+                className="w-full sm:w-auto inline-flex items-center justify-center py-3.5 px-6 sm:px-6 sm:py-3 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:border-neutral-900 dark:hover:border-white hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-white/5 transition-[transform,opacity,background-color,border-color] duration-150 ease-out active:scale-[0.985] transform-gpu rounded font-medium text-lg gap-2 whitespace-nowrap"
+              >
+                <Smartphone className="w-4 h-4 shrink-0" />
+                <span>Get Mobile App</span>
+              </Link>
+            )}
           </div>
         </div>
 

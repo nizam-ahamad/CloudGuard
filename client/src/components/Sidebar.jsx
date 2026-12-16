@@ -1,7 +1,8 @@
 import React from 'react';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
-import { Settings, Folder, Clock, Image } from 'lucide-react';
+import { Settings, Folder, Clock, Image, Smartphone } from 'lucide-react';
 import { SidebarUpgradeCard } from './TrialBanner';
+import { isInstalledAppEnvironment } from '../utils/appInstallDetect';
 
 export default function Sidebar({ user, isCollapsed = false, onClose, setShowSettings, setActiveTab, setCurrentFolder }) {
   const navigate = useNavigate();
@@ -182,7 +183,33 @@ export default function Sidebar({ user, isCollapsed = false, onClose, setShowSet
       <SidebarUpgradeCard user={user} isCollapsed={isCollapsed} />
 
       {/* Bottom Settings Button in Sidebar */}
-      <div className="mt-auto pt-4 border-t border-slate-200 dark:border-zinc-800">
+      <div className="mt-auto pt-4 border-t border-slate-200 dark:border-zinc-800 space-y-1">
+        {!isInstalledAppEnvironment() && (
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof onClose === 'function') onClose();
+              navigate('/download');
+            }}
+            className="group relative flex items-center w-full h-12 rounded-full font-medium transition-colors cursor-pointer text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800/60 hover:text-neutral-900 dark:hover:text-white"
+          >
+            <div className="min-w-[3rem] flex justify-center items-center">
+              <Smartphone className="w-4 h-4 shrink-0" />
+            </div>
+            <span
+              className={`font-semibold font-body-md text-body-md overflow-hidden whitespace-nowrap transition-all duration-300 ${
+                isCollapsed ? 'w-0 opacity-0' : 'opacity-100'
+              }`}
+            >
+              Get Mobile App
+            </span>
+            {!isCollapsed && (
+              <span className="hidden md:inline-flex ml-auto mr-3 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">
+                APK / iOS
+              </span>
+            )}
+          </button>
+        )}
         <button
           type="button"
           onClick={handleOpenSettings}

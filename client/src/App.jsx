@@ -37,6 +37,8 @@ import RefundPolicy from './pages/RefundPolicy';
 import ContactUs from './pages/ContactUs';
 import DownloadApp from './pages/DownloadApp';
 import AppUpdateBanner from './components/AppUpdateBanner';
+import MobileAppPrompt from './components/MobileAppPrompt';
+import { isInstalledAppEnvironment } from './utils/appInstallDetect';
 import AdminMonitor from './pages/AdminMonitor';
 import PublicShareView from './pages/PublicShareView';
 import PublicDropView from './pages/PublicDropView';
@@ -59,7 +61,7 @@ import {
   useNotifications,
 } from './context/NotificationContext';
 import { getCachedAccessUrl, fetchAccessUrl, prefetchAccessUrl, evictCachedAccessUrl } from './utils/accessUrlCache';
-import { Folder, FolderInput, X, Search, MoreVertical, Pencil, Info, LayoutGrid, List, Check, Trash2, Image, Play, ChevronLeft, ChevronRight, Download, Clock, UploadCloud, FolderPlus, Menu, Sun, Moon, Loader2, FileText, ChevronDown, FileUp, FolderUp, ArrowUp, ArrowDown, ShieldCheck, Users, Share2, Lock, Sparkles } from 'lucide-react';
+import { Folder, FolderInput, X, Search, MoreVertical, Pencil, Info, LayoutGrid, List, Check, Trash2, Image, Play, ChevronLeft, ChevronRight, Download, Clock, UploadCloud, FolderPlus, Menu, Sun, Moon, Loader2, FileText, ChevronDown, FileUp, FolderUp, ArrowUp, ArrowDown, ShieldCheck, Users, Share2, Lock, Sparkles, Smartphone } from 'lucide-react';
 import { extractDroppedItems, createFolderHierarchy } from './utils/folderUpload';
 
 import { API_BASE_URL } from "./config";
@@ -4873,6 +4875,7 @@ function AppContent() {
         <GoogleAnalytics />
         <RouteSeo />
         <AppUpdateBanner />
+        <MobileAppPrompt />
       </>
     );
   }
@@ -5121,6 +5124,29 @@ function AppContent() {
 
         {/* Footer Navigation */}
         <div className="flex flex-col gap-0.5 mt-auto border-t border-slate-200 dark:border-zinc-800 pt-2 px-3 shrink-0">
+          {!isInstalledAppEnvironment() && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsSidebarOpen(false);
+                navigate('/download');
+              }}
+              title={isCollapsed ? 'Get Mobile App' : undefined}
+              className="group relative w-full h-10 flex items-center px-3.5 rounded-full font-semibold cursor-pointer active:opacity-80 transition-colors duration-200 text-left text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800/60 hover:text-neutral-900 dark:hover:text-white"
+            >
+              <span className="w-5 h-5 shrink-0 flex items-center justify-center">
+                <Smartphone className="w-4 h-4 shrink-0" />
+              </span>
+              <span className={`font-semibold text-[13px] sm:text-sm whitespace-nowrap overflow-hidden transition-[max-width,opacity,transform,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${isCollapsed ? 'max-w-0 opacity-0 -translate-x-1 ml-0 pointer-events-none' : 'max-w-[160px] opacity-100 translate-x-0 ml-3'}`}>
+                Get Mobile App
+              </span>
+              {!isCollapsed && (
+                <span className="hidden md:inline-flex ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">
+                  APK / iOS
+                </span>
+              )}
+            </button>
+          )}
           {isAdmin === true && (
             <button 
               type="button"
@@ -7975,6 +8001,7 @@ function AppContent() {
       <GoogleAnalytics />
       <RouteSeo />
       <AppUpdateBanner />
+      <MobileAppPrompt />
       <QuotaUpgradeModal
         quotaData={quotaUpgradeState}
         onResume={resumePausedUpload}
