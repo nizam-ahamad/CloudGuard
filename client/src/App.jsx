@@ -1251,10 +1251,13 @@ function AppContent() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Automatically close mobile search on navigation or Escape key
+  // Automatically close mobile search and clear query on Escape key or navigation
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') setIsMobileSearchOpen(false);
+      if (e.key === 'Escape') {
+        setSearchQuery('');
+        setIsMobileSearchOpen(false);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -1592,6 +1595,14 @@ function AppContent() {
   const isRecentActive = location.pathname === '/dashboard' && !searchParams.get('view') && (searchParams.get('tab') === 'recent' || viewMode === 'recent');
   const isBinActive = location.pathname === '/dashboard' && (searchParams.get('view') === 'bin' || searchParams.get('tab') === 'bin' || viewMode === 'bin');
   const isPhotosActive = location.pathname === '/dashboard/photos';
+  const isSearchSupportedView = isFilesActive || isRecentActive;
+
+  useEffect(() => {
+    if (!isSearchSupportedView) {
+      setSearchQuery('');
+      setIsMobileSearchOpen(false);
+    }
+  }, [isSearchSupportedView, location.pathname, searchParams]);
 
   // Automatically synchronize viewMode with route and query params
   useEffect(() => {
@@ -5173,45 +5184,67 @@ function AppContent() {
             </div>
           </div>
 
-          {/* 2. Center: Desktop Search (Hidden on mobile to avoid squeezing the brand or actions) */}
+          {/* 2. Center: Desktop Search (Hidden on mobile and outside My Files / Recent) */}
           <div className="hidden md:flex flex-1 max-w-md mx-4">
-            <div className="relative w-full focus-within:ring-2 focus-within:ring-secondary rounded-xl transition-all">
-              <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-sm">search</span>
-              <input 
-                value={searchQuery} 
-                onChange={(e) => setSearchQuery(e.target.value)}
-                maxLength={100}
-                className="w-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-900 dark:text-white border border-neutral-200 dark:border-neutral-700/60 rounded-xl pl-9 pr-9 py-2 text-xs outline-none placeholder-neutral-400 focus:ring-2 focus:ring-blue-500/40 transition-all" 
-                placeholder="Search files, folders..." 
-                type="text" 
-              />
-              {searchQuery && (
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 transition-colors cursor-pointer"
-                >
-                  <X size={14} strokeWidth={2} />
-                </button>
-              )}
-            </div>
+            {isSearchSupportedView && (
+              <div className="relative w-full focus-within:ring-2 focus-within:ring-secondary rounded-xl transition-all">
+                <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-sm">search</span>
+                <input 
+                  value={searchQuery} 
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setSearchQuery('');
+                      setIsMobileSearchOpen(false);
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  maxLength={100}
+                  className="w-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-900 dark:text-white border border-neutral-200 dark:border-neutral-700/60 rounded-xl pl-9 pr-9 py-2 text-xs outline-none placeholder-neutral-400 focus:ring-2 focus:ring-blue-500/40 transition-all" 
+                  placeholder="Search files, folders..." 
+                  type="text" 
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    title="Clear search"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 transition-colors cursor-pointer"
+                  >
+                    <X size={14} strokeWidth={2} />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 3. Right: Header Action Group (Strictly in-flow flex items, zero absolute positioning) */}
           <div className="flex items-center gap-1 sm:gap-3 shrink-0">
-            {/* Mobile Search Toggle Button */}
-            <button
-              type="button"
-              onClick={() => setIsMobileSearchOpen((prev) => !prev)}
-              className="md:hidden p-1.5 sm:p-2 rounded-xl text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-              aria-label="Toggle Search"
-              title="Search files and folders"
-            >
-              {isMobileSearchOpen ? (
-                <X className="w-5 h-5 text-neutral-700 dark:text-neutral-300"/>
-              ) : (
-                <Search className="w-5 h-5 text-neutral-700 dark:text-neutral-300"/>
-              )}
-            </button>
+            {/* Mobile Search Toggle Button (Only on My Files & Recent) */}
+            {isSearchSupportedView && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isMobileSearchOpen) {
+                    setSearchQuery('');
+                    setIsMobileSearchOpen(false);
+                  } else {
+                    setIsMobileSearchOpen(true);
+                  }
+                }}
+                className="md:hidden p-1.5 sm:p-2 rounded-xl text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                aria-label={isMobileSearchOpen ? 'Clear and close search' : 'Toggle Search'}
+                title={isMobileSearchOpen ? 'Clear and close search' : 'Search files and folders'}
+              >
+                {isMobileSearchOpen ? (
+                  <X className="w-5 h-5 text-neutral-700 dark:text-neutral-300"/>
+                ) : (
+                  <Search className="w-5 h-5 text-neutral-700 dark:text-neutral-300"/>
+                )}
+              </button>
+            )}
 
             {/* Header Upload Tray */}
             <HeaderUploadButton />
@@ -5307,7 +5340,7 @@ function AppContent() {
         </div>
 
         {/* Collapsible Mobile Search Sub-Bar */}
-        {isMobileSearchOpen && (
+        {isSearchSupportedView && isMobileSearchOpen && (
           <div className="md:hidden w-full px-4 py-2.5 bg-white/95 dark:bg-black/95 border-b border-neutral-200 dark:border-neutral-800/80 backdrop-blur-md transition-colors duration-200">
             <div className="relative flex items-center w-full">
               <Search className="absolute left-3.5 w-4 h-4 text-neutral-400 dark:text-neutral-400 pointer-events-none"/>
@@ -5317,14 +5350,27 @@ function AppContent() {
                 maxLength={100}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setSearchQuery('');
+                    setIsMobileSearchOpen(false);
+                    e.currentTarget.blur();
+                  }
+                }}
                 placeholder="Search files, folders..."
                 className="w-full pl-10 pr-10 py-2 text-sm bg-neutral-100 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 placeholder-neutral-400 dark:placeholder-neutral-500 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-blue-500/80 focus:ring-1 focus:ring-blue-500/80 transition-colors"
               />
-              {searchQuery && (
+              {(searchQuery || isMobileSearchOpen) && (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-3 p-1 rounded-md text-neutral-400 hover:text-neutral-700 dark:hover:text-white transition-colors"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setIsMobileSearchOpen(false);
+                  }}
+                  aria-label="Clear and close search"
+                  title="Clear and close search"
+                  className="absolute right-3 p-1 rounded-md text-neutral-400 hover:text-neutral-700 dark:hover:text-white transition-colors cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5"/>
                 </button>
