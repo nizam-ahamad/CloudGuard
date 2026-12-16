@@ -206,7 +206,7 @@ export default function LandingPage() {
         className="w-full max-w-[1400px] mx-auto pt-20 pb-24 px-8 border-t border-neutral-200 dark:border-[#222] relative z-10"
         style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 480px' }}
       >
-        <div className="max-w-2xl mb-16">
+        <div className="text-center max-w-2xl mx-auto mb-16">
           <h2 className="text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-neutral-900 dark:text-[#e3e3e3] mb-4">
             Security and simplicity, combined.
           </h2>
