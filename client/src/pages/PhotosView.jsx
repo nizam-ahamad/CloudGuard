@@ -211,6 +211,43 @@ const getDateHeader = (dateString) => {
   });
 };
 
+// Short Month + Year formatter for attached scrub pill (e.g. "Dec 2026")
+const getMonthYearLabel = (dateString) => {
+  if (!dateString) return 'Earlier';
+  const itemDate = new Date(dateString);
+  if (isNaN(itemDate.getTime())) return 'Earlier';
+  return itemDate.toLocaleDateString('en-US', {
+    month: 'short',
+    year: 'numeric',
+  });
+};
+
+/**
+ * Grid/list thumbnail with soft opacity fade-in once decoded.
+ */
+function FadeThumbnailImg({ src, alt, className, onError, crossOrigin }) {
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef(null);
+
+  useEffect(() => {
+    setLoaded(Boolean(imgRef.current?.complete && imgRef.current?.naturalWidth > 0));
+  }, [src]);
+
+  return (
+    <img
+      ref={imgRef}
+      src={src}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      crossOrigin={crossOrigin}
+      onLoad={() => setLoaded(true)}
+      onError={onError}
+      className={`${className} transition-opacity duration-150 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+    />
+  );
+}
+
 // Helper to normalize media items for DownloadContext
 const prepareDownloadPayload = (item) => ({
   ...item,
@@ -447,6 +484,7 @@ export default function PhotosView({ token: propToken }) {
   const pendingScrollYRef = useRef(null);
   const inactivityTimerRef = useRef(null);
   const lastDateLabelRef = useRef('');
+  const lastMonthLabelRef = useRef('');
   const thumbYRef = useRef(80);
   const scrollTargetRef = useRef(null);
 
@@ -454,6 +492,7 @@ export default function PhotosView({ token: propToken }) {
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [canScrub, setCanScrub] = useState(false);
   const [activeDateLabel, setActiveDateLabel] = useState('');
+  const [activeMonthLabel, setActiveMonthLabel] = useState('');
 
   // Native CloudGuard Pill Toast (Theme-Aware & Responsive)
   const showPillToast = useCallback(({ message, actionText = null, onAction = null, duration = 6000 }) => {
@@ -614,16 +653,15 @@ export default function PhotosView({ token: propToken }) {
     const targetRoot = root || scrollTargetRef.current || detectScrollRoot(gridContainerRef.current);
     const scrollEl = targetRoot?.el || document.scrollingElement || document.documentElement;
     const maxScroll = scrollEl ? Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight) : 0;
-    const clampedTop = Math.min(maxScroll, Math.max(0, Number(top) || 0));
+    const clamped = Math.min(maxScroll, Math.max(0, Number(top) || 0));
     if (!targetRoot || targetRoot.isWindow) {
-      window.scrollTo({ top: clampedTop, behavior: 'auto' });
+      if (scrollEl) {
+        scrollEl.scrollTop = clamped;
+      }
+      window.scrollTo({ top: clamped, behavior: 'instant' });
       return;
     }
-    if (typeof targetRoot.el.scrollTo === 'function') {
-      targetRoot.el.scrollTo({ top: clampedTop, behavior: 'auto' });
-    } else {
-      targetRoot.el.scrollTop = clampedTop;
-    }
+    targetRoot.el.scrollTop = clamped;
   }, [detectScrollRoot]);
 
   const recomputeGroupOffsets = useCallback(() => {
@@ -661,9 +699,11 @@ export default function PhotosView({ token: propToken }) {
     for (let i = 0; i < nodes.length; i++) {
       const el = nodes[i];
       const label = el.getAttribute('data-date-label') || '';
+      const monthLabel = el.getAttribute('data-month-label') || '';
       if (!label) continue;
       offsets.push({
         label,
+        monthLabel,
         offsetTop: Math.max(0, el.getBoundingClientRect().top - containerTopOffset + scrollTop),
       });
     }
@@ -671,9 +711,9 @@ export default function PhotosView({ token: propToken }) {
     groupOffsetsRef.current = offsets;
   }, [detectScrollRoot, mediaList.length, readScrollTop]);
 
-  const resolveActiveDateAtScroll = useCallback((currentScrollTop) => {
+  const resolveActiveSectionAtScroll = useCallback((currentScrollTop) => {
     const offsets = groupOffsetsRef.current;
-    if (!offsets || offsets.length === 0) return '';
+    if (!offsets || offsets.length === 0) return { label: '', monthLabel: '' };
     const target = currentScrollTop + 96;
     let lo = 0;
     let hi = offsets.length - 1;
@@ -687,7 +727,11 @@ export default function PhotosView({ token: propToken }) {
         hi = mid - 1;
       }
     }
-    return offsets[matchIdx]?.label || '';
+    const match = offsets[matchIdx];
+    return {
+      label: match?.label || '',
+      monthLabel: match?.monthLabel || '',
+    };
   }, []);
 
   const scheduleIdleFadeOut = useCallback(() => {
@@ -764,10 +808,14 @@ export default function PhotosView({ token: propToken }) {
           thumbRef.current.style.transform = `translate3d(0, ${y}px, 0)`;
         }
 
-        const nextLabel = resolveActiveDateAtScroll(scrollTop);
+        const { label: nextLabel, monthLabel: nextMonth } = resolveActiveSectionAtScroll(scrollTop);
         if (nextLabel && nextLabel !== lastDateLabelRef.current) {
           lastDateLabelRef.current = nextLabel;
           setActiveDateLabel(nextLabel);
+        }
+        if (nextMonth && nextMonth !== lastMonthLabelRef.current) {
+          lastMonthLabelRef.current = nextMonth;
+          setActiveMonthLabel(nextMonth);
         }
         if (!isScrollingVisibleRef.current) {
           isScrollingVisibleRef.current = true;
@@ -794,7 +842,7 @@ export default function PhotosView({ token: propToken }) {
         inactivityTimerRef.current = null;
       }
     };
-  }, [detectScrollRoot, getLiveMaxScroll, loading, mediaList.length, previewIndex, readScrollTop, resolveActiveDateAtScroll, scheduleIdleFadeOut]);
+  }, [detectScrollRoot, getLiveMaxScroll, loading, mediaList.length, previewIndex, readScrollTop, resolveActiveSectionAtScroll, scheduleIdleFadeOut]);
 
   const updateScrubFromPointerY = useCallback((clientY) => {
     const topBound = 76;
@@ -817,10 +865,14 @@ export default function PhotosView({ token: propToken }) {
       Math.max(0, startY + ratio * Math.max(0, effectiveEndY - startY)),
     );
 
-    const nextLabel = resolveActiveDateAtScroll(targetScrollY);
+    const { label: nextLabel, monthLabel: nextMonth } = resolveActiveSectionAtScroll(targetScrollY);
     if (nextLabel && nextLabel !== lastDateLabelRef.current) {
       lastDateLabelRef.current = nextLabel;
       setActiveDateLabel(nextLabel);
+    }
+    if (nextMonth && nextMonth !== lastMonthLabelRef.current) {
+      lastMonthLabelRef.current = nextMonth;
+      setActiveMonthLabel(nextMonth);
     }
 
     pendingScrollYRef.current = targetScrollY;
@@ -834,7 +886,7 @@ export default function PhotosView({ token: propToken }) {
         scrollRootTo(liveRoot, Math.min(liveMaxScroll, Math.max(0, target)));
       });
     }
-  }, [detectScrollRoot, getLiveMaxScroll, resolveActiveDateAtScroll, scrollRootTo]);
+  }, [detectScrollRoot, getLiveMaxScroll, resolveActiveSectionAtScroll, scrollRootTo]);
 
   const handleThumbPointerDown = useCallback((e) => {
     if (!canScrub) return;
@@ -1542,6 +1594,7 @@ export default function PhotosView({ token: propToken }) {
             <section
               key={dateGroup}
               data-date-label={dateGroup}
+              data-month-label={getMonthYearLabel(items[0]?.createdAt || items[0]?.uploadedAt)}
               className="space-y-2.5"
             >
               <div className="sticky top-0 z-10 py-1.5 bg-zinc-50/90 dark:bg-[#09090b]/90 backdrop-blur-md flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/60 transition-colors">
@@ -1603,11 +1656,9 @@ export default function PhotosView({ token: propToken }) {
                             );
                           }
                           return (
-                            <img
+                            <FadeThumbnailImg
                               src={displayThumbnail}
                               alt={item.name || ''}
-                              loading="lazy"
-                              decoding="async"
                               crossOrigin={typeof displayThumbnail === 'string' && (displayThumbnail.startsWith('https://files.cloudguard.site') || displayThumbnail.includes('files.cloudguard.site')) ? 'use-credentials' : undefined}
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                               onError={() => markThumbBroken(item._id)}
@@ -1643,6 +1694,7 @@ export default function PhotosView({ token: propToken }) {
             <section
               key={dateGroup}
               data-date-label={dateGroup}
+              data-month-label={getMonthYearLabel(items[0]?.createdAt || items[0]?.uploadedAt)}
               className="space-y-2"
             >
               <div className="sticky top-0 z-10 py-1.5 bg-zinc-50/90 dark:bg-[#09090b]/90 backdrop-blur-md flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/60 transition-colors">
@@ -1703,11 +1755,9 @@ export default function PhotosView({ token: propToken }) {
                               );
                             }
                             return (
-                              <img
+                              <FadeThumbnailImg
                                 src={displayThumbnail}
                                 alt={item.name || ''}
-                                loading="lazy"
-                                decoding="async"
                                 crossOrigin={typeof displayThumbnail === 'string' && (displayThumbnail.startsWith('https://files.cloudguard.site') || displayThumbnail.includes('files.cloudguard.site')) ? 'use-credentials' : undefined}
                                 className="w-full h-full object-cover object-center"
                                 onError={() => markThumbBroken(item._id)}
@@ -1750,35 +1800,50 @@ export default function PhotosView({ token: propToken }) {
         </div>
       )}
 
-      {/* Single Unified Floating Scrollbar Pill on Right Edge */}
+      {/* Google Photos 3-Part Fast Scrubber: Top Date Pill + Right Thumb + Attached Month-Year Badge */}
       {canScrub && previewIndex === null && !loading && (
-        <button
-          ref={thumbRef}
-          type="button"
-          onPointerDown={handleThumbPointerDown}
-          onPointerMove={handleThumbPointerMove}
-          onPointerUp={handleThumbPointerEnd}
-          onPointerCancel={handleThumbPointerEnd}
-          aria-label="Fast scroll timeline"
-          style={{
-            touchAction: 'none',
-            transform: `translate3d(0, ${thumbYRef.current}px, 0)`,
-          }}
-          className={`fixed right-3 top-0 z-30 select-none will-change-transform rounded-full bg-neutral-900/95 dark:bg-neutral-800/95 text-white border border-neutral-700/80 shadow-xl flex items-center justify-center transition-opacity duration-200 ${
-            isScrubbing
-              ? 'h-10 px-3.5 gap-2.5 text-xs font-semibold cursor-grabbing'
-              : 'w-10 h-10 cursor-grab'
-          } ${
-            isScrolling || isScrubbing
-              ? 'opacity-100 pointer-events-auto'
-              : 'opacity-0 pointer-events-none'
-          }`}
-        >
-          {isScrubbing && activeDateLabel && (
-            <span className="whitespace-nowrap">{activeDateLabel}</span>
+        <>
+          {activeDateLabel && (
+            <div
+              className={`fixed top-16 left-1/2 -translate-x-1/2 z-30 mt-2 px-3.5 py-1 rounded-full bg-neutral-900/90 dark:bg-neutral-800/95 text-white border border-neutral-700/60 text-xs font-medium shadow-lg backdrop-blur-md pointer-events-none transition-opacity duration-200 whitespace-nowrap ${
+                isScrolling || isScrubbing ? 'opacity-100' : 'opacity-0'
+              }`}
+            >
+              {activeDateLabel}
+            </div>
           )}
-          <ChevronsUpDown className="w-4 h-4 shrink-0" />
-        </button>
+
+          <div
+            ref={thumbRef}
+            style={{
+              touchAction: 'none',
+              transform: `translate3d(0, ${thumbYRef.current}px, 0)`,
+            }}
+            className={`fixed right-3 top-0 z-30 w-10 h-10 select-none will-change-transform transition-opacity duration-200 ${
+              isScrolling || isScrubbing
+                ? 'opacity-100 pointer-events-auto'
+                : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            {isScrubbing && activeMonthLabel && (
+              <div className="absolute right-14 top-1/2 -translate-y-1/2 px-3 py-1.5 rounded-full bg-neutral-900/95 dark:bg-neutral-800/95 text-white border border-neutral-700/80 shadow-xl text-xs font-semibold whitespace-nowrap pointer-events-none">
+                {activeMonthLabel}
+              </div>
+            )}
+            <button
+              type="button"
+              onPointerDown={handleThumbPointerDown}
+              onPointerMove={handleThumbPointerMove}
+              onPointerUp={handleThumbPointerEnd}
+              onPointerCancel={handleThumbPointerEnd}
+              aria-label="Fast scroll timeline"
+              style={{ touchAction: 'none' }}
+              className="w-10 h-10 rounded-full bg-neutral-900/95 dark:bg-neutral-800/95 text-white border border-neutral-700/80 shadow-xl flex items-center justify-center cursor-grab active:cursor-grabbing"
+            >
+              <ChevronsUpDown className="w-4 h-4 shrink-0" />
+            </button>
+          </div>
+        </>
       )}
 
       {/* Centralized Floating Action Bar */}

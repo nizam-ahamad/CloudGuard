@@ -10,12 +10,6 @@
   html {
     overflow-y: auto;
     overflow-x: clip;
-    scroll-behavior: smooth;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    html {
-      scroll-behavior: auto;
-    }
   }
   body {
     @apply bg-surface text-on-surface font-body-md min-h-screen;
