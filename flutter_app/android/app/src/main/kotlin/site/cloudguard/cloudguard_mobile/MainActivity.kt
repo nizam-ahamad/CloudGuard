@@ -2130,6 +2130,10 @@ class MainActivity : FlutterActivity() {
         if (view is WebView) {
             val id = System.identityHashCode(view)
             if (configuredWebViewIds.add(id)) {
+                view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                view.isVerticalScrollBarEnabled = true
+                view.isScrollbarFadingEnabled = true
+                view.scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
                 view.settings.domStorageEnabled = true
                 view.settings.databaseEnabled = true
                 view.settings.javaScriptEnabled = true

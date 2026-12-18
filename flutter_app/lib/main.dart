@@ -150,16 +150,6 @@ class _CachedGalleryAccess {
   final int expiresAtMs;
 }
 
-class _FastScrollSection {
-  const _FastScrollSection({
-    required this.frac,
-    required this.label,
-  });
-
-  final double frac;
-  final String label;
-}
-
 class CloudGuardWebShell extends StatefulWidget {
   const CloudGuardWebShell({super.key});
 
@@ -3942,7 +3932,6 @@ window.__CG_NATIVE_APP__ = true;
   var idlePrewarmScheduleTimer = null;
 
   function isIdlePrewarmAllowed() {
-    if (window.__cgFastScrubbing) return false;
     if (isUserInteracting) return false;
     if (Date.now() < idlePrewarmPausedUntil) return false;
     if (document.getElementById('cg-fullscreen-media-lightbox')) return false;
@@ -7328,7 +7317,6 @@ window.__CG_NATIVE_APP__ = true;
   };
 
   function drainThumbRecoveryQueue() {
-    if (window.__cgFastScrubbing) return;
     while (thumbRecoveryActiveCount < MAX_THUMB_RECOVERY_CONCURRENCY && thumbRecoveryQueue.length > 0) {
       var task = thumbRecoveryQueue.shift();
       if (!task || !task.fileId) continue;
@@ -7495,7 +7483,6 @@ window.__CG_NATIVE_APP__ = true;
   var cardMetaWeakMap = new WeakMap();
   var thumbIntersectionObserver = typeof IntersectionObserver === 'function'
     ? new IntersectionObserver(function(entries) {
-        if (window.__cgFastScrubbing) return;
         for (var i = 0; i < entries.length; i++) {
           var ent = entries[i];
           if (!ent.isIntersecting) continue;
@@ -8137,262 +8124,6 @@ window.__CG_NATIVE_APP__ = true;
     } catch (_) {}
   })();
 
-  // --- Google Photos-Style Fast Scrollbar & Date Section Observer ---
-  (function setupGooglePhotosFastScrollObserver() {
-    window.__cgFastScrubbing = false;
-    var fastScrollTargetFrac = null;
-    var fastScrollRafId = 0;
-    var fastScrollEmitTimer = 0;
-    var lastEmittedSignature = '';
-    var pendingUserScrollFlag = false;
-    var cachedRawSections = [];
-    var cachedSectionsList = [];
-    var cachedMarkersList = [];
-    var cachedIsPhotosRoute = false;
-    var cachedSectionsPath = '';
-    var cachedSectionsMaxScroll = -1;
-    var cachedSectionsAt = 0;
-    var sectionsDirty = true;
-
-    function getScrollMetrics() {
-      var se = document.scrollingElement || document.documentElement || document.body;
-      var viewportH = window.innerHeight || document.documentElement.clientHeight || 700;
-      var scrollH = (se && se.scrollHeight) || 0;
-      var scrollY = window.scrollY || (se && se.scrollTop) || 0;
-      var maxScroll = Math.max(0, scrollH - viewportH);
-      return { se: se, viewportH: viewportH, scrollH: scrollH, scrollY: scrollY, maxScroll: maxScroll };
-    }
-
-    function extractMarkerLabel(rawLabel) {
-      var text = String(rawLabel || '').trim();
-      if (!text) return '';
-      if (text === 'Today' || text === 'Yesterday') {
-        try {
-          return new Date().toLocaleDateString('en-US', { month: 'short' });
-        } catch (_) {
-          return 'Now';
-        }
-      }
-      var yearMatch = text.match(/\b(19|20)\d{2}\b/);
-      var monthMatch = text.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/i);
-      if (yearMatch) {
-        return yearMatch[0];
-      }
-      if (monthMatch) {
-        return monthMatch[1].charAt(0).toUpperCase() + monthMatch[1].slice(1, 3).toLowerCase();
-      }
-      return text.length > 8 ? text.slice(0, 8) : text;
-    }
-
-    function collectSections(metrics) {
-      var path = window.location.pathname || '';
-      var isPhotosRoute = path === '/dashboard/photos' || path.indexOf('/photos') !== -1;
-      var maxScroll = metrics.maxScroll;
-      var scrollY = metrics.scrollY;
-      var now = Date.now();
-      var needsSectionScan = sectionsDirty ||
-        path !== cachedSectionsPath ||
-        Math.abs(maxScroll - cachedSectionsMaxScroll) > 4 ||
-        (now - cachedSectionsAt) > 1500;
-
-      if (needsSectionScan) {
-        var mainEl = document.querySelector('main') || document;
-        var headings = mainEl.querySelectorAll('section h2, [data-cg-date-section]');
-        var rawSections = [];
-        for (var i = 0; i < headings.length; i++) {
-          var h = headings[i];
-          var label = (h.textContent || '').trim();
-          if (!label || label.length > 48) continue;
-          var rectAnchor = h.closest ? (h.closest('section') || h) : h;
-          if (!rectAnchor || typeof rectAnchor.getBoundingClientRect !== 'function') continue;
-          var rect = rectAnchor.getBoundingClientRect();
-          if (rect.width === 0 && rect.height === 0) continue;
-          var docTop = Math.max(0, rect.top + scrollY);
-          var frac = maxScroll > 0 ? Math.max(0, Math.min(1, (docTop - 56) / maxScroll)) : 0;
-          rawSections.push({
-            docTop: docTop,
-            frac: Number(frac.toFixed(4)),
-            label: label,
-            marker: extractMarkerLabel(label)
-          });
-        }
-        rawSections.sort(function(a, b) { return a.docTop - b.docTop; });
-
-        var sections = [];
-        var markers = [];
-        var lastMarkerText = '';
-        var lastMarkerFrac = -1;
-        for (var s = 0; s < rawSections.length; s++) {
-          var sec = rawSections[s];
-          sections.push({ frac: sec.frac, label: sec.label });
-          if (sec.marker && (sec.marker !== lastMarkerText) && (lastMarkerFrac < 0 || (sec.frac - lastMarkerFrac) >= 0.10)) {
-            if (markers.length < 6) {
-              markers.push({ frac: sec.frac, label: sec.marker });
-              lastMarkerText = sec.marker;
-              lastMarkerFrac = sec.frac;
-            }
-          }
-        }
-        cachedRawSections = rawSections;
-        cachedSectionsList = sections;
-        cachedMarkersList = markers.length > 1 ? markers : [];
-        cachedIsPhotosRoute = isPhotosRoute;
-        cachedSectionsPath = path;
-        cachedSectionsMaxScroll = maxScroll;
-        cachedSectionsAt = now;
-        sectionsDirty = false;
-      }
-
-      var currentLabel = cachedRawSections.length > 0 ? cachedRawSections[0].label : '';
-      var probeTop = scrollY + Math.min(180, metrics.viewportH * 0.25);
-      for (var k = 0; k < cachedRawSections.length; k++) {
-        if (cachedRawSections[k].docTop <= probeTop) {
-          currentLabel = cachedRawSections[k].label;
-        } else {
-          break;
-        }
-      }
-
-      var hasBlockingOverlay = Boolean(
-        document.getElementById('cg-fullscreen-media-lightbox') ||
-        document.getElementById('cg-video-launching-backdrop') ||
-        document.querySelector('.fixed.inset-0.z-50')
-      );
-      var eligible = !hasBlockingOverlay &&
-        metrics.maxScroll > 60 &&
-        (cachedIsPhotosRoute || metrics.scrollH > metrics.viewportH * 1.5);
-
-      return {
-        eligible: eligible,
-        isPhotosRoute: cachedIsPhotosRoute,
-        frac: maxScroll > 0 ? Math.max(0, Math.min(1, scrollY / maxScroll)) : 0,
-        label: currentLabel,
-        sections: cachedSectionsList,
-        markers: cachedMarkersList
-      };
-    }
-
-    function emitFastScrollState(scrollActive) {
-      try {
-        if (!window.CloudGuardFastScroll) return;
-        var metrics = getScrollMetrics();
-        var data = collectSections(metrics);
-        var activeFlag = Boolean(scrollActive || pendingUserScrollFlag);
-        pendingUserScrollFlag = false;
-        var roundedFrac = Math.round(data.frac * 1000) / 1000;
-        var sig = [
-          data.eligible ? 1 : 0,
-          data.isPhotosRoute ? 1 : 0,
-          activeFlag ? 1 : 0,
-          roundedFrac,
-          data.label,
-          data.sections.length,
-          data.markers.length
-        ].join('|');
-        if (!activeFlag && sig === lastEmittedSignature) return;
-        lastEmittedSignature = sig;
-        window.CloudGuardFastScroll.postMessage(JSON.stringify({
-          eligible: data.eligible,
-          isPhotosRoute: data.isPhotosRoute,
-          scrollActive: activeFlag,
-          frac: data.frac,
-          label: data.label,
-          sections: data.sections,
-          markers: data.markers
-        }));
-      } catch (_) {}
-    }
-
-    function scheduleFastScrollEmit(scrollActive, delayMs) {
-      if (scrollActive) pendingUserScrollFlag = true;
-      if (fastScrollEmitTimer) return;
-      fastScrollEmitTimer = setTimeout(function() {
-        fastScrollEmitTimer = 0;
-        emitFastScrollState(pendingUserScrollFlag);
-      }, delayMs || 32);
-    }
-
-    window.__cgFastScrollToFraction = function(frac) {
-      fastScrollTargetFrac = Math.max(0, Math.min(1, Number(frac) || 0));
-      if (fastScrollRafId) return;
-      fastScrollRafId = requestAnimationFrame(function() {
-        fastScrollRafId = 0;
-        if (fastScrollTargetFrac === null) return;
-        var metrics = getScrollMetrics();
-        if (metrics.maxScroll <= 0) return;
-        var targetY = Math.round(fastScrollTargetFrac * metrics.maxScroll);
-        window.scrollTo(0, targetY);
-      });
-    };
-
-    window.__cgTriggerVisibleThumbScan = function() {
-      try {
-        if (typeof drainThumbRecoveryQueue === 'function') drainThumbRecoveryQueue();
-        if (typeof window.__cgScheduleThumbScan === 'function') window.__cgScheduleThumbScan();
-        var mainEl = document.querySelector('main');
-        if (mainEl) {
-          var vh = window.innerHeight || 700;
-          var photosGridList = mainEl.querySelectorAll('div.group.relative.aspect-square');
-          var photosListRows = mainEl.querySelectorAll('div.divide-y > div');
-          var cards = mainEl.querySelectorAll('div.group.relative.aspect-square, div.group.relative.rounded-xl, div.divide-y > div, tbody tr');
-          for (var i = 0; i < cards.length; i++) {
-            var c = cards[i];
-            if (!c || typeof c.getBoundingClientRect !== 'function') continue;
-            var r = c.getBoundingClientRect();
-            if (r.bottom >= -150 && r.top <= vh + 150) {
-              if (typeof inspectThumbCardNeed === 'function') {
-                inspectThumbCardNeed(c, photosGridList, photosListRows);
-              }
-              if (typeof queueThumbRecoveryForCard === 'function' && !c.querySelector('img:not([data-cg-thumb-failed="1"])')) {
-                queueThumbRecoveryForCard(c, photosGridList, photosListRows);
-              }
-            }
-          }
-        }
-        if (typeof drainIdlePrewarmQueue === 'function') drainIdlePrewarmQueue();
-        if (typeof enqueueVisibleAndUpcomingPrewarm === 'function') enqueueVisibleAndUpcomingPrewarm();
-      } catch (_) {}
-    };
-
-    window.__cgSetFastScrubbing = function(active) {
-      window.__cgFastScrubbing = Boolean(active);
-      if (window.__cgFastScrubbing) {
-        if (typeof window.__cgPauseIdlePrewarm === 'function') {
-          window.__cgPauseIdlePrewarm(1200);
-        }
-      } else {
-        window.__cgTriggerVisibleThumbScan();
-        scheduleFastScrollEmit(false, 40);
-      }
-    };
-
-    window.addEventListener('scroll', function() {
-      if (!window.__cgFastScrubbing) {
-        scheduleFastScrollEmit(true, 64);
-      }
-    }, { passive: true });
-
-    window.addEventListener('resize', function() {
-      sectionsDirty = true;
-      scheduleFastScrollEmit(false, 120);
-    }, { passive: true });
-
-    if (typeof MutationObserver === 'function') {
-      var obsRoot = document.body || document.documentElement;
-      if (obsRoot) {
-        var fastScrollDomObserver = new MutationObserver(function() {
-          sectionsDirty = true;
-          scheduleFastScrollEmit(false, 220);
-        });
-        fastScrollDomObserver.observe(obsRoot, { childList: true, subtree: true });
-      }
-    }
-
-    setTimeout(function() {
-      emitFastScrollState(false);
-    }, 350);
-  })();
-
   // --- Native Android Google Account Picker & Sign-Out Bridge ---
   (function setupNativeGoogleAuthInterceptor() {
     var attachScheduled = false;
@@ -8855,19 +8586,6 @@ window.__CG_NATIVE_APP__ = true;
       ValueNotifier<NativeVideoSource?>(null);
   DateTime? _lastBackPressedAt;
 
-  // --- Google Photos-Style Fast Scrollbar State ---
-  bool _fastScrollEligible = false;
-  bool _fastScrollVisible = false;
-  bool _isFastScrubbing = false;
-  double _fastScrollFraction = 0.0;
-  double _fastScrollDragY = 0.0;
-  String _fastScrollLabel = '';
-  List<_FastScrollSection> _fastScrollSections = const <_FastScrollSection>[];
-  List<_FastScrollSection> _fastScrollMarkers = const <_FastScrollSection>[];
-  Timer? _fastScrollHideTimer;
-  bool _fastScrollJsInFlight = false;
-  double? _pendingFastScrollFrac;
-
   // --- Android System Share, Background Transfer & Native Google Auth State ---
   late final BackgroundTransferService _backgroundTransferService;
   late final ShareUploadService _shareUploadService;
@@ -8997,8 +8715,6 @@ window.__CG_NATIVE_APP__ = true;
     }
     _activeDownloadClients.clear();
     _cancelledDownloadIds.clear();
-    _fastScrollHideTimer?.cancel();
-    _fastScrollHideTimer = null;
     _shareAuthPollTimer?.cancel();
     _shareAuthPollTimer = null;
     _transferEventSub?.cancel();
@@ -9365,10 +9081,6 @@ window.__CG_NATIVE_APP__ = true;
       ..addJavaScriptChannel(
         'CloudGuardPrint',
         onMessageReceived: _handlePrintChannelMessage,
-      )
-      ..addJavaScriptChannel(
-        'CloudGuardFastScroll',
-        onMessageReceived: _handleFastScrollChannelMessage,
       )
       ..addJavaScriptChannel(
         'CloudGuardGoogleAuth',
@@ -11727,146 +11439,6 @@ window.__CG_NATIVE_APP__ = true;
     }
   }
 
-  void _handleFastScrollChannelMessage(JavaScriptMessage message) {
-    if (!mounted) return;
-    try {
-      final decoded = jsonDecode(message.message);
-      if (decoded is! Map) return;
-      final eligible = decoded['eligible'] == true;
-      final scrollActive = decoded['scrollActive'] == true;
-      final frac = (decoded['frac'] is num)
-          ? (decoded['frac'] as num).toDouble().clamp(0.0, 1.0)
-          : _fastScrollFraction;
-      final label = (decoded['label'] ?? '').toString().trim();
-
-      final nextSections = <_FastScrollSection>[];
-      final rawSections = decoded['sections'];
-      if (rawSections is List) {
-        for (final entry in rawSections) {
-          if (entry is Map) {
-            final sFrac = (entry['frac'] is num)
-                ? (entry['frac'] as num).toDouble().clamp(0.0, 1.0)
-                : 0.0;
-            final sLabel = (entry['label'] ?? '').toString().trim();
-            if (sLabel.isNotEmpty) {
-              nextSections.add(_FastScrollSection(frac: sFrac, label: sLabel));
-            }
-          }
-        }
-      }
-
-      final nextMarkers = <_FastScrollSection>[];
-      final rawMarkers = decoded['markers'];
-      if (rawMarkers is List) {
-        for (final entry in rawMarkers) {
-          if (entry is Map) {
-            final mFrac = (entry['frac'] is num)
-                ? (entry['frac'] as num).toDouble().clamp(0.0, 1.0)
-                : 0.0;
-            final mLabel = (entry['label'] ?? '').toString().trim();
-            if (mLabel.isNotEmpty) {
-              nextMarkers.add(_FastScrollSection(frac: mFrac, label: mLabel));
-            }
-          }
-        }
-      }
-
-      if (!eligible) {
-        _fastScrollHideTimer?.cancel();
-        if (_fastScrollEligible || _fastScrollVisible) {
-          setState(() {
-            _fastScrollEligible = false;
-            _fastScrollVisible = false;
-            _isFastScrubbing = false;
-            _fastScrollSections = const <_FastScrollSection>[];
-            _fastScrollMarkers = const <_FastScrollSection>[];
-          });
-        }
-        return;
-      }
-
-      setState(() {
-        _fastScrollEligible = true;
-        if (!_isFastScrubbing) {
-          _fastScrollFraction = frac;
-          if (label.isNotEmpty) {
-            _fastScrollLabel = label;
-          } else if (nextSections.isNotEmpty) {
-            _fastScrollLabel = _resolveLabelForFraction(frac, nextSections);
-          } else {
-            _fastScrollLabel = '';
-          }
-        }
-        _fastScrollSections = nextSections;
-        _fastScrollMarkers = nextMarkers;
-        if (scrollActive) {
-          _fastScrollVisible = true;
-        }
-      });
-
-      if (scrollActive && !_isFastScrubbing) {
-        _scheduleFastScrollAutoHide();
-      }
-    } catch (_) {}
-  }
-
-  String _resolveLabelForFraction(
-    double frac,
-    List<_FastScrollSection> sections,
-  ) {
-    if (sections.isEmpty) return '';
-    var resolved = sections.first.label;
-    for (final s in sections) {
-      if (s.frac <= frac + 0.008) {
-        resolved = s.label;
-      } else {
-        break;
-      }
-    }
-    return resolved;
-  }
-
-  void _scheduleFastScrollAutoHide() {
-    _fastScrollHideTimer?.cancel();
-    _fastScrollHideTimer = Timer(const Duration(milliseconds: 1500), () {
-      if (!mounted || _isFastScrubbing) return;
-      setState(() {
-        _fastScrollVisible = false;
-      });
-    });
-  }
-
-  void _dispatchWebFastScroll(double frac) {
-    final clamped = frac.clamp(0.0, 1.0);
-    if (_fastScrollJsInFlight) {
-      _pendingFastScrollFrac = clamped;
-      return;
-    }
-    _fastScrollJsInFlight = true;
-    _controller
-        .runJavaScript(
-          'window.__cgFastScrollToFraction && '
-          'window.__cgFastScrollToFraction(${clamped.toStringAsFixed(5)});',
-        )
-        .whenComplete(() {
-      _fastScrollJsInFlight = false;
-      final queued = _pendingFastScrollFrac;
-      _pendingFastScrollFrac = null;
-      if (queued != null && mounted) {
-        _dispatchWebFastScroll(queued);
-      }
-    });
-  }
-
-  void _setWebFastScrubbing(bool active) {
-    unawaited(
-      _controller.runJavaScript(
-        'window.__cgSetFastScrubbing && '
-        'window.__cgSetFastScrubbing(${active ? 'true' : 'false'});',
-      ),
-    );
-  }
-
   Future<String?> _readWebViewLocalToken() async {
     try {
       final raw = await _controller.runJavaScriptReturningResult(
@@ -12451,12 +12023,6 @@ window.__CG_NATIVE_APP__ = true;
                     _buildOfflineView()
                   else
                     _buildWebView(),
-                  if (!_hasNetworkError &&
-                      !_isVideoOverlayOpen &&
-                      !_isGalleryOverlayOpen &&
-                      !_showShareUploadSheet &&
-                      _fastScrollEligible)
-                    _buildFastScrollOverlay(),
                   if (_awaitingShareSignIn &&
                       !_showShareUploadSheet &&
                       _stagedShareItems.isNotEmpty)
@@ -12618,227 +12184,6 @@ window.__CG_NATIVE_APP__ = true;
         ),
       ),
     ),
-    );
-  }
-
-  Widget _buildFastScrollOverlay() {
-    const double thumbHitSize = 48.0;
-    const double thumbVisualSize = 40.0;
-    final bool showRail = _fastScrollVisible || _isFastScrubbing;
-
-    return Positioned(
-      top: 66,
-      bottom: 24,
-      right: 0,
-      width: 240,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final double maxH = constraints.maxHeight;
-          if (maxH <= thumbHitSize) {
-            return const SizedBox.shrink();
-          }
-          final double usableH = maxH - thumbHitSize;
-          final double thumbTop =
-              (_fastScrollFraction.clamp(0.0, 1.0) * usableH).clamp(0.0, usableH);
-          final double thumbCenterY = thumbTop + thumbHitSize / 2;
-          final String activeLabel = _fastScrollLabel.isNotEmpty
-              ? _fastScrollLabel
-              : _resolveLabelForFraction(
-                  _fastScrollFraction,
-                  _fastScrollSections,
-                );
-
-          void applyDragTop(double nextTop) {
-            final double clampedTop = nextTop.clamp(0.0, usableH);
-            final double nextFrac = (clampedTop / usableH).clamp(0.0, 1.0);
-            final String nextLabel = _fastScrollSections.isNotEmpty
-                ? _resolveLabelForFraction(nextFrac, _fastScrollSections)
-                : _fastScrollLabel;
-            setState(() {
-              _fastScrollVisible = true;
-              _fastScrollDragY = clampedTop;
-              _fastScrollFraction = nextFrac;
-              _fastScrollLabel = nextLabel;
-            });
-            _dispatchWebFastScroll(nextFrac);
-          }
-
-          return Stack(
-            clipBehavior: Clip.none,
-            children: [
-              // Non-interactive rail track, section markers, and active date bubble
-              Positioned.fill(
-                child: IgnorePointer(
-                  ignoring: true,
-                  child: AnimatedOpacity(
-                    opacity: showRail ? 1.0 : 0.0,
-                    duration: Duration(milliseconds: showRail ? 160 : 240),
-                    curve: Curves.easeOut,
-                    child: Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        if (_isFastScrubbing)
-                          Positioned(
-                            top: thumbHitSize / 2,
-                            bottom: thumbHitSize / 2,
-                            right: 21,
-                            width: 2,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(1),
-                              ),
-                            ),
-                          ),
-                        if (_fastScrollMarkers.isNotEmpty && _isFastScrubbing)
-                          for (final marker in _fastScrollMarkers)
-                            if (((marker.frac * usableH + thumbHitSize / 2) -
-                                        thumbCenterY)
-                                    .abs() >
-                                28)
-                              Positioned(
-                                top: (marker.frac * usableH +
-                                        thumbHitSize / 2 -
-                                        9)
-                                    .clamp(0.0, maxH - 18),
-                                right: 48,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xCC18181B),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: Colors.white.withValues(alpha: 0.10),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    marker.label,
-                                    style: const TextStyle(
-                                      color: Color(0xFFD4D4D8),
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w600,
-                                      height: 1.2,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                        if (_isFastScrubbing && activeLabel.isNotEmpty)
-                          Positioned(
-                            top: (thumbCenterY - 18).clamp(0.0, maxH - 36),
-                            right: 54,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xF218181B),
-                                borderRadius: BorderRadius.circular(20),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.16),
-                                ),
-                                boxShadow: const [
-                                  BoxShadow(
-                                    color: Color(0x73000000),
-                                    blurRadius: 12,
-                                    offset: Offset(0, 4),
-                                  ),
-                                ],
-                              ),
-                              child: Text(
-                                activeLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  letterSpacing: 0.1,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              // Strictly isolated 48x48 draggable thumb target (only active when visible)
-              if (showRail)
-                Positioned(
-                  top: thumbTop,
-                  right: 2,
-                  width: thumbHitSize,
-                  height: thumbHitSize,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onVerticalDragStart: (_) {
-                      _fastScrollHideTimer?.cancel();
-                      HapticFeedback.selectionClick();
-                      setState(() {
-                        _isFastScrubbing = true;
-                        _fastScrollVisible = true;
-                        _fastScrollDragY = thumbTop;
-                      });
-                      _setWebFastScrubbing(true);
-                    },
-                    onVerticalDragUpdate: (details) {
-                      applyDragTop(_fastScrollDragY + details.delta.dy);
-                    },
-                    onVerticalDragEnd: (_) {
-                      setState(() {
-                        _isFastScrubbing = false;
-                      });
-                      _setWebFastScrubbing(false);
-                      _scheduleFastScrollAutoHide();
-                    },
-                    onVerticalDragCancel: () {
-                      setState(() {
-                        _isFastScrubbing = false;
-                      });
-                      _setWebFastScrubbing(false);
-                      _scheduleFastScrollAutoHide();
-                    },
-                    child: Center(
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 120),
-                        width: thumbVisualSize,
-                        height: thumbVisualSize,
-                        decoration: BoxDecoration(
-                          color: _isFastScrubbing
-                              ? const Color(0xFF1F2937)
-                              : const Color(0xEB27272A),
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: _isFastScrubbing
-                                ? _emerald.withValues(alpha: 0.85)
-                                : Colors.white.withValues(alpha: 0.18),
-                            width: _isFastScrubbing ? 1.5 : 1.0,
-                          ),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0x80000000),
-                              blurRadius: 10,
-                              offset: Offset(0, 3),
-                            ),
-                          ],
-                        ),
-                        child: Icon(
-                          Icons.unfold_more_rounded,
-                          size: 21,
-                          color: _isFastScrubbing ? _emerald : Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          );
-        },
-      ),
     );
   }
 
