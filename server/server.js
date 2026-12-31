@@ -517,9 +517,26 @@ async function reconcileExpiredSubscriptions() {
           const targetPlanName = targetCatalog ? targetCatalog.name : 'Free Vault (5 GB)';
           const currentStorageUsed = user.storageUsed || 0;
 
+          let shouldEnterGracePeriod = false;
+          if (targetPlanId === 'free') {
+            let hasStoredData = currentStorageUsed > 0;
+            if (!hasStoredData) {
+              const uId = user._id;
+              const ownerFilter = { $or: [{ userId: uId }, { userId: String(uId) }, { user: uId }] };
+              const [hasFile, hasFolder] = await Promise.all([
+                File.exists(ownerFilter),
+                Folder.exists(ownerFilter),
+              ]);
+              hasStoredData = Boolean(hasFile || hasFolder);
+            }
+            shouldEnterGracePeriod = hasStoredData;
+          } else {
+            shouldEnterGracePeriod = currentStorageUsed > targetQuotaBytes;
+          }
+
           // --- THE QUOTA GATE EVALUATION ---
-          if (currentStorageUsed <= targetQuotaBytes) {
-            // CASE A: Storage fits within target tier quota -> Execute downgrade cleanly (Scenario 5)
+          if (!shouldEnterGracePeriod) {
+            // CASE A: Empty non-renewal vault (targetPlanId === 'free' with 0 data) OR scheduled paid downgrade within quota
             user.plan = targetPlanId;
             user.storageLimit = targetQuotaBytes;
             user.subscription.planId = targetPlanId;
@@ -544,14 +561,18 @@ async function reconcileExpiredSubscriptions() {
               console.error('[Quota Gate Pass Email Error]:', e.message);
             });
           } else {
-            // CASE B: Storage EXCEEDS target quota -> Downgrade blocked, activate write-lock + 7-day grace period
+            // CASE B: Non-renewal with stored data OR downgrade exceeding target quota -> activate write-lock + 7-day grace period
             const graceEnd = new Date(now.getTime() + 7 * 86400000);
             user.subscription.status = 'past_due';
             user.subscription.gracePeriodExpiresAt = graceEnd;
             user.subscription.dunningStep = 4;
             await user.save();
 
-            console.warn(`[Subscription Manager] Step 4: Downgrade BLOCKED for ${user.email}. Storage ${currentStorageUsed} exceeds ${targetQuotaBytes}. Past due grace set.`);
+            console.warn(
+              targetPlanId === 'free'
+                ? `[Subscription Manager] Step 4: Paid plan expired for ${user.email} with stored data (${currentStorageUsed} B). Set to past_due with 7-day grace.`
+                : `[Subscription Manager] Step 4: Downgrade BLOCKED for ${user.email}. Storage ${currentStorageUsed} exceeds ${targetQuotaBytes}. Past due grace set.`
+            );
             await sendGracePeriodStartedEmail(user, graceEnd);
           }
         } catch (userErr) {
@@ -644,6 +665,7 @@ async function reconcileExpiredSubscriptions() {
         console.warn(`[Subscription Manager] Executing Day 7 Hard Cloud Purge on verified delinquent account: ${delinquentUser.email}`);
         const uId = delinquentUser._id;
         const prefixes = [`uploads/${uId}/`, `thumbnails/${uId}/`];
+        let b2PurgeFailed = false;
 
         // Batch delete S3/B2 object versions under user prefixes
         for (const prefix of prefixes) {
@@ -697,8 +719,14 @@ async function reconcileExpiredSubscriptions() {
               }
             }
           } catch (s3PurgeErr) {
+            b2PurgeFailed = true;
             console.error(`[Subscription Manager B2 Purge Error] for ${delinquentUser.email} (prefix: ${prefix}):`, s3PurgeErr.message);
           }
+        }
+
+        if (b2PurgeFailed) {
+          console.warn(`[Subscription Manager] Aborting MongoDB purge and keeping ${delinquentUser.email} in past_due due to Backblaze B2 purge failure; will retry on next reconciliation cycle.`);
+          continue;
         }
 
         // Delete MongoDB File and Folder records
