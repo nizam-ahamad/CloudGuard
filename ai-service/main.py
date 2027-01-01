@@ -52,6 +52,11 @@ ANTIGRAVITY_HASH_WHITELIST = {
     os.getenv("ANTIGRAVITY_SHA256", "").lower().strip()
 } - {""}
 
+# Canonical 68-byte EICAR test file SHA-256 (offline fallback when external APIs fail or time out)
+KNOWN_TEST_THREAT_SHA256 = {
+    "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f",
+}
+
 class ScanRequest(BaseModel):
     s3Key: Optional[str] = None
     fileKey: Optional[str] = None
@@ -245,10 +250,19 @@ async def scan_file(payload: ScanRequest):
             "confidenceScore": 0.0
         }
 
+    # 0.5 Local Known Test Threat SHA-256 (Canonical 68-byte EICAR)
+    if sha256 and sha256 in KNOWN_TEST_THREAT_SHA256:
+        return {
+            "isMalicious": True,
+            "status": "malicious",
+            "threatVerdict": "malicious",
+            "reason": "EICAR test signature (SHA-256)",
+            "confidenceScore": 1.0
+        }
+
     # 1. Immediate Test Signature & Heuristic Blocklist
     if (
-        "eicar" in file_name
-        or "test virus" in file_name
+        "test virus" in file_name
         or file_name == "nfs13.exe"
         or "preactivated" in file_name
         or ("idm" in file_name and ("crack" in file_name or "patch" in file_name or "repack" in file_name))

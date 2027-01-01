@@ -106,7 +106,7 @@ export const ToastProvider = ({ children }) => {
                 )}
 
                 {/* Message */}
-                <span className="text-left whitespace-normal break-words break-all line-clamp-2 leading-snug overflow-hidden flex-1">
+                <span className="text-left whitespace-normal break-words line-clamp-2 leading-snug overflow-hidden flex-1">
                   {t.message}
                 </span>
               </div>

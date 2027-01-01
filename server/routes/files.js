@@ -126,6 +126,11 @@ const ANTIGRAVITY_HASH_WHITELIST = new Set([
   process.env.ANTIGRAVITY_SHA256?.toLowerCase().trim(),
 ].filter(Boolean));
 
+// Canonical 68-byte EICAR test file SHA-256 (offline fallback when external APIs fail or time out)
+const KNOWN_TEST_THREAT_SHA256 = new Set([
+  '275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f',
+]);
+
 // Ensure S3Client is configured with credentials and region
 const s3Client = new S3Client({
   region: process.env.AWS_REGION || 'eu-central-003',
@@ -2028,16 +2033,23 @@ router.post('/finalize-upload', authMiddleware, async (req, res) => {
     let isMalicious = false;
     let threatReason = '';
 
+    const normalizedThreatHash = String(normalizedHash || sha256 || '').toLowerCase().trim();
+    if (normalizedThreatHash && KNOWN_TEST_THREAT_SHA256.has(normalizedThreatHash)) {
+      isMalicious = true;
+      threatReason = 'EICAR test signature (SHA-256)';
+    }
+
     const lowerName = (file.name || '').toLowerCase();
 
     // 1. Signature / Test Pattern Intercept
     if (
-      lowerName.includes('eicar') ||
-      lowerName.includes('test virus') ||
-      lowerName === 'nfs13.exe' ||
-      lowerName.includes('preactivated') ||
-      (lowerName.includes('idm') && (lowerName.includes('crack') || lowerName.includes('patch') || lowerName.includes('repack'))) ||
-      lowerName.includes('trojan')
+      !isMalicious && (
+        lowerName.includes('test virus') ||
+        lowerName === 'nfs13.exe' ||
+        lowerName.includes('preactivated') ||
+        (lowerName.includes('idm') && (lowerName.includes('crack') || lowerName.includes('patch') || lowerName.includes('repack'))) ||
+        lowerName.includes('trojan')
+      )
     ) {
       isMalicious = true;
       threatReason = 'Known malicious test signature / pirated crack pattern';
